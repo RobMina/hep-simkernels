@@ -14,9 +14,13 @@ G4EmStandardPhysics (option 0, the ShieldingM default outside a tracker region w
 * **compt** (G4ComptonScattering -> G4KleinNishinaCompton): Storm-Israel's empirical per-atom cross section; the
   scattered-photon energy fraction by Butcher-Messel; the electron along the momentum balance.
 
-Option 4 (the tracker region of ShieldingM with useEmOption4InTracker) uses G4BetheHeitler5D for conversion, whose
-energy sharing is the same Bethe-Heitler DCS and whose lepton angles differ from Tsai's at the 1/E level; it is not
-here (a choice for the caller, recorded as an approximation of the fast simulation).
+* **conv, option 4** (`sample_conv(..., model="option4")`; G4EmStandardPhysics_option4 and G4EmModelActivator give
+  G4GammaConversion the G4BetheHeitler5DModel, which ShieldingM with useEmOption4InTracker uses in the tracker
+  region): the model derives from G4PairProductionRelModel, so the cross sections and the element choice are those
+  above; the final state is drawn from the 5D Bethe-Heitler DCS in the Born approximation (Bernard's formula with a
+  screening form factor, no Coulomb correction): energy sharing, both lepton directions and the recoil (the nucleus,
+  or for a triplet, with probability 1/(Z+1) above 4 m_e, the atomic electron) in one rejection loop. The leptons'
+  angles differ from Tsai's (test_gammasec_option4 measures by how much).
 
 Units: MeV, mm. Array functions: NumPy in, NumPy out; `rng` a numpy Generator. Photon energies are total energies.
 """
@@ -314,10 +318,7 @@ def _choose(rng, mat, eg, xs_fn):
     return np.array([Z for Z, A, nn in atoms], float), S._choose_element(rng, mat, partial)
 
 
-def sample_conv(rng, mat, eg, u=None):
-    """Conversion final state of photons of energy eg [n] (directions u [n, 3], default +z): dict of ke_minus,
-    ke_plus, dir_minus, dir_plus, omc_minus, omc_plus (1 - cos of each lepton's angle) and Z."""
-    eg = np.asarray(eg, float)
+def _sample_conv_option0(rng, mat, eg, u):
     n = eg.size
     el = e_lpm(mat)
     zs, iz = _choose(rng, mat, eg, lambda e, Z: conv_xs_atom(e, Z, el))
@@ -331,12 +332,314 @@ def sample_conv(rng, mat, eg, u=None):
     e_plus = eg - e_minus
     ke_m = np.maximum(e_minus - ME, 0.0)
     ke_p = np.maximum(e_plus - ME, 0.0)
-    u = np.tile([0.0, 0.0, 1.0], (n, 1)) if u is None else np.asarray(u, float)
     phi = 2.0 * np.pi * rng.random(n)
     (cm, wm), (cp, wp) = tsai_angle(rng, ke_m), tsai_angle(rng, ke_p)
     dm = S.direction(cm, phi, u, wm)
     dp = S.direction(cp, phi + np.pi, u, wp)
     return dict(ke_minus=ke_m, ke_plus=ke_p, dir_minus=dm, dir_plus=dp, omc_minus=wm, omc_plus=wp, Z=zs[iz])
+
+
+def sample_conv(rng, mat, eg, u=None, model="option0", conversion_type=0, explowlim_cut=True):
+    """Conversion final state of photons of energy eg [n] (directions u [n, 3], default +z): dict of ke_minus,
+    ke_plus, dir_minus, dir_plus, omc_minus, omc_plus (1 - cos of each lepton's angle) and Z.
+
+    model "option0": G4PairProductionRelModel with G4ModifiedTsai angles (EM option 0). model "option4":
+    G4BetheHeitler5DModel (EM option 4, the tracker region of ShieldingM with useEmOption4InTracker): the same cross
+    sections and element choice, the final state from the 5D Bethe-Heitler DCS (sample_bh5d); the dict also holds
+    ke_recoil, dir_recoil (the nucleus, or the atomic electron of a triplet) and triplet. conversion_type is
+    G4EmParameters::SetConversionType for option 4: 0 (default) triplets with probability 1/(Z+1), 1 nuclear only,
+    2 triplets only. explowlim_cut: Geant4 11.3's cut of the 5D proposal (BH5D_EXPLOWLIM); False as Geant4 11.2."""
+    eg = np.asarray(eg, float)
+    n = eg.size
+    u = np.tile([0.0, 0.0, 1.0], (n, 1)) if u is None else np.asarray(u, float)
+    if model == "option0":
+        return _sample_conv_option0(rng, mat, eg, u)
+    if model != "option4":
+        raise ValueError(f"model must be 'option0' or 'option4', not {model!r}")
+    el = e_lpm(mat)
+    zs, iz = _choose(rng, mat, eg, lambda e, Z: conv_xs_atom(e, Z, el))
+    masses = np.array([target_mass(Z, A) for Z, A, nn in _atoms(mat)])
+    out = None
+    for j, Z in enumerate(zs):
+        m = iz == j
+        if m.any():
+            d = sample_bh5d(rng, eg[m], Z, masses[j], u[m], conversion_type, explowlim_cut)
+            if out is None:
+                out = {k: np.empty((n,) + v.shape[1:], v.dtype) for k, v in d.items()}
+            for k, v in d.items():
+                out[k][m] = v
+    out["Z"] = zs[iz]
+    return out
+
+
+# --- option 4: G4BetheHeitler5DModel ----------------------------------------------------------------------------------
+#
+# SampleSecondaries for e+e- pairs and an unpolarised photon (fConvMode kEPair, GammaPolarizationMag 0, iraw false: the
+# G4EmParameters defaults). One rejection loop proposes the whole final state from six uniforms (the recoil angle in
+# the centre-of-mass frame on a log scale, the pair mass, the lepton direction in the pair frame, the recoil azimuth)
+# and accepts it with the 5D Bethe-Heitler DCS (with the model's screening form factor) over 1.5 times the model's fit
+# of its maximum. The pdf can exceed that bound in a small part of phase space; Geant4 then clips it, and so does
+# this port. The target mass is the element's mean atomic mass less Z electrons (Geant4 picks an isotope and takes
+# G4NucleiProperties' nuclear mass; the recoil mass changes the leptons at the 1e-5 level).
+#
+# BH5D_EXPLOWLIM: Geant4 11.3 (emstand-V11-02-06, "checks on arguments of G4Exp ... to avoid FPE problems") sets the
+# pdf to zero when the proposed z1 = ln(x0) is below expLowLim = -20, x1 = (1 + cos Theta_cms)/2 being the recoil
+# angle variable. z1 is proposed down to -16 - 2.95 ln(E_avail / MeV), and for E above about 100 MeV a large part of
+# the DCS sits below -20 (recoil transverse momenta below about 1e-4 E, where screening acts): Geant4 11.3.2 drops it
+# (about 35 % of the pdf integral at 1 GeV, 80 % at 10 GeV) and so samples recoils and leptons from what is left.
+# The port follows Geant4 11.3.2 (explowlim_cut=True); explowlim_cut=False samples the model as Geant4 11.2 did.
+
+AMU_C2 = 931.49410242                   # MeV
+BH5D_NU = (0.0227436, 0.0582046, 3.0322675, 2.8275065, -0.0034004, 1.1212766, 1.8989468, 68.3492750, 0.0211186, 14.4)
+BH5D_TR = (0.0332350, 4.3942537, 2.8515925, 2.6351695, -0.0031510, 1.5737305, 1.8104647, 20.6434021, -0.0272586, 28.9)
+BH5D_XU1 = (11.0, -1.17, -2.0)          # para[kEPair][.][0]: upper bound of z1 = ln(x0)
+BH5D_XL1 = (-16.0, -2.95, -0.5)         # para[kEPair][.][1]: lower bound
+BH5D_CORR_INDEX = 1.4
+BH5D_FACTOR = ALPHA * (RE_MM * RE_MM * 1.0e25) / (4.0 * np.pi * np.pi)     # alpha0 r02 / (twoPi twoPi)
+BH5D_FACTOR1 = 2.66134007899 / (8.0 * ALPHA * ME)
+BH5D_TR_THRESHOLD = 4.0 * ME            # 2 (m^2/m_e + m)
+BH5D_EXPLOWLIM = -20.0                  # expLowLim
+
+
+def target_mass(Z, A):
+    """Nuclear mass [MeV] of an element of atomic number Z and molar mass A [g/mol]."""
+    return A * AMU_C2 - Z * ME
+
+
+def bh5d_max_dcs(eg, Z, M, triplet):
+    """ymax = 1.5 MaxDiffCrossSection: the rejection bound of the 5D sampler [lane arrays]."""
+    thr = np.where(triplet, BH5D_TR_THRESHOLD, 2.0 * (ME * ME / M + ME))
+    e = eg - thr
+    le = np.log(e)
+    p = [np.where(triplet, t, v) for t, v in zip(BH5D_TR, BH5D_NU)]
+    q = e / p[9]
+    mx = (p[0] * np.exp((p[2] + le * p[4]) * le) / (p[1] + np.exp(p[3] * le) + np.exp(p[5] * le))
+          * (1.0 + p[7] * np.exp(p[8] * np.log(Z)) * q / (1.0 + q)))
+    return 1.5 * mx
+
+
+def bh5d_bounds(eg, M, triplet):
+    """(xl1, xu1): the range of z1 = ln(x0) the recoil angle is proposed on."""
+    thr = np.where(triplet, BH5D_TR_THRESHOLD, 2.0 * (ME * ME / M + ME))
+    le = np.log(eg - thr)
+    xu1 = np.where(le > BH5D_XU1[2], BH5D_XU1[0] + BH5D_XU1[1] * le, BH5D_XU1[0] + BH5D_XU1[2] * BH5D_XU1[1])
+    xl1 = np.where(le > BH5D_XL1[2], BH5D_XL1[0] + BH5D_XL1[1] * le, BH5D_XL1[0] + BH5D_XL1[2] * BH5D_XL1[1])
+    return xl1, xu1
+
+
+def _boost(v, b):
+    """HepLorentzVector::boost: v = (x, y, z, t) arrays, b = (bx, by, bz)."""
+    x, y, z, t = v
+    bx, by, bz = b
+    b2 = bx * bx + by * by + bz * bz
+    g = 1.0 / np.sqrt(1.0 - b2)
+    bp = bx * x + by * y + bz * z
+    g2 = np.where(b2 > 0, (g - 1.0) / np.where(b2 > 0, b2, 1.0), 0.0)
+    return x + g2 * bp * bx + g * bx * t, y + g2 * bp * by + g * by * t, z + g2 * bp * bz + g * bz * t, g * (t + bp)
+
+
+def _boost_z(v, bz):
+    """HepLorentzVector::boostZ."""
+    x, y, z, t = v
+    g = np.sqrt(1.0 / (1.0 - bz * bz))
+    return x, y, g * (z + bz * t), g * (t + bz * z)
+
+
+def _polar(v):
+    """E, |p|, cos theta, sin theta, cos phi, sin phi of a 4-vector as SampleSecondaries computes them."""
+    x, y, z, t = v
+    p = np.sqrt(x * x + y * y + z * z)
+    c = z / p
+    inside = (c < 1.0) & (c > -1.0)
+    s = np.where(inside, np.sqrt(np.clip((1.0 - c) * (1.0 + c), 0.0, None)), 0.0)
+    ps = np.where(inside, p * s, 1.0)
+    return t, p, c, s, np.where(inside, x / ps, np.nan), np.where(inside, y / ps, np.nan), inside
+
+
+def bh5d_dcs(eg, Z, triplet, lp, lm, rec):
+    """The DCS factor of the 5D pdf, betheheitler * FormFactor (Geant4's expression, term for term), from the lab
+    4-vectors (photon along +z) of e+, e- and the recoil."""
+    Ep, Pp, cp, sp, cfp, sfp, inp = _polar(lp)
+    Em, Pm, cm, sm, cfm, sfm, inm = _polar(lm)
+    cfp, sfp = np.where(inp, cfp, 0.0), np.where(inp, sfp, 1.0)      # Geant4's defaults off the axis
+    cfm, sfm = np.where(inm, cfm, 1.0), np.where(inm, sfm, 0.0)
+    m2 = ME * ME
+    dp = ((ME * cp) ** 2 + (Ep * sp) ** 2) / (Ep + Pp * cp)
+    dm = ((ME * cm) ** 2 + (Em * sm) ** 2) / (Em + Pm * cm)
+    cosdphi = cfp * cfm + sfp * sfm
+    prec = np.sqrt(rec[0] ** 2 + rec[1] ** 2 + rec[2] ** 2)
+    q2 = prec * prec
+    eg2 = eg * eg
+    bigphi = -m2 / (eg * eg2 * q2 * q2)
+    iz13 = Z ** (-1.0 / 3.0)
+    nun = BH5D_FACTOR1 * iz13 * iz13 * prec
+    ff_t = np.where(nun < 1.0, np.where(nun < 0.01, (13.8 - 55.4 * np.sqrt(nun)) * nun,
+                                        np.sqrt(np.clip(1.0 - (nun - 1.0) ** 2, 0.0, None))), 1.0)
+    aff = 1.0 / (1.0 + (217.0 * prec * iz13) ** 2)
+    ff = np.where(triplet, ff_t, (1.0 - aff) * (1.0 - aff))
+    pps, pms = Pp * sp, Pm * sm
+    a, b = pps / dp, pms / dm
+    dunpol = bigphi * (a * a * (4.0 * Em * Em - q2) + b * b * (4.0 * Ep * Ep - q2)
+                       + 2.0 * a * b * cosdphi * (4.0 * Ep * Em + q2 - 2.0 * eg2)
+                       - 2.0 * eg2 * (pps * pps + pms * pms) / (dm * dp))
+    return dunpol * BH5D_FACTOR * ff
+
+
+def bh5d_trial(r, eg, Z, M, triplet, explowlim_cut=True):
+    """One pass of SampleSecondaries' loop from the uniforms r [6, n]: dict of the lab 4-vectors lp, lm, rec (tuples
+    x, y, z, t; photon along +z, x the polarisation axis), the pdf and the bound ymax. Lane arrays eg, M, triplet.
+    explowlim_cut: Geant4 11.3's guard z1 > expLowLim = -20 (see BH5D_EXPLOWLIM); False samples as Geant4 11.2."""
+    m = ME
+    rm = np.where(triplet, ME, M)
+    s_cms = 2.0 * rm * eg + rm * rm
+    s_p = s_cms + rm * rm
+    sqrts = np.sqrt(s_cms)
+    isq2 = 1.0 / (2.0 * sqrts)
+    wmin = 2.0 * m
+    lnr = np.log((sqrts - rm) / wmin)
+    beta = eg / (eg + rm)
+    ymax = bh5d_max_dcs(eg, Z, M, triplet)
+    xl1, xu1 = bh5d_bounds(eg, M, triplet)
+    corr = 1.0 / (BH5D_CORR_INDEX + 1.0)
+    explow = BH5D_EXPLOWLIM
+    loglow = np.exp(explow / corr)
+    big0 = r[0] > loglow
+    z0 = np.where(big0, np.log(np.where(big0, r[0], 1.0)) * corr, explow)
+    X1 = np.where(z0 > explow, np.exp(z0), 0.0)
+    z1 = xl1 + (xu1 - xl1) * r[1]
+    big1 = (z1 > explow) if explowlim_cut else np.ones(np.shape(z1), bool)
+    x0 = np.where(big1, np.exp(z1), 0.0)
+    dum0 = np.where(big1, 1.0 / (1.0 + x0), 1.0)
+    x1 = dum0 * x0
+    cost = np.where(big1, -1.0 + 2.0 * x1, -1.0)
+    sint = np.where(big1, 2.0 * np.sqrt(x1 * (1.0 - x1)), 0.0)
+    z2 = X1 * X1 * lnr
+    w = wmin * np.where(z2 > 1e-3, np.exp(z2), 1.0 + z2 + 0.5 * z2 * z2)
+    ctl = np.cos(np.pi * r[2])
+    stl = np.sqrt((1.0 - ctl) * (1.0 + ctl))
+    cpl = np.cos(2.0 * np.pi * r[3] - np.pi)
+    spl = np.copysign(np.sqrt((1.0 - cpl) * (1.0 + cpl)), r[3] - 0.5)
+    cph = np.cos(2.0 * np.pi * r[4] - np.pi)
+    sph = np.copysign(np.sqrt((1.0 - cph) * (1.0 + cph)), r[4] - 0.5)
+    erec = (s_p - w * w) * isq2
+    le2 = 0.5 * w
+    abp = np.maximum((2.0 * eg * rm - w * w + 2.0 * w * rm) * (2.0 * eg * rm - w * w - 2.0 * w * rm), 0.0)
+    prec_cms = np.sqrt(abp) * isq2
+    rec = (prec_cms * sint * cph, prec_cms * sint * sph, prec_cms * cost, erec)
+    pl = np.sqrt((le2 - m) * (le2 + m))
+    lp = (pl * stl * cpl, pl * stl * spl, pl * ctl, le2)
+    lm = (-lp[0], -lp[1], -lp[2], le2)
+    norme = np.sqrt(rec[0] ** 2 + rec[1] ** 2 + rec[2] ** 2) * np.sqrt(lp[0] ** 2 + lp[1] ** 2 + lp[2] ** 2)
+    e_pair = sqrts - erec
+    b = (-rec[0] / e_pair, -rec[1] / e_pair, -rec[2] / e_pair)
+    lp, lm = _boost(lp, b), _boost(lm, b)
+    rec, lp, lm = _boost_z(rec, beta), _boost_z(lp, beta), _boost_z(lm, beta)
+    jac0 = x0 * dum0 * dum0
+    jac1 = 2.0 * X1 * lnr * w
+    jac2 = np.abs(stl)
+    cross = norme * jac0 * jac1 * jac2 * bh5d_dcs(eg, Z, triplet, lp, lm, rec) * rm / sqrts
+    pos = X1 > 0
+    pdf = np.where(pos, cross * (xu1 - xl1) / np.exp(BH5D_CORR_INDEX * np.log(np.where(pos, X1, 1.0))), 0.0)
+    return dict(lp=lp, lm=lm, rec=rec, pdf=pdf, ymax=ymax)
+
+
+def bh5d_choose_triplet(rng, eg, Z, conversion_type=0):
+    """The triplet flag per lane: above 4 m_e with probability 1/(Z+1) (conversion_type 0), never (1), always (2;
+    Geant4 then leaves photons at or below 4 m_e unconverted, here an error)."""
+    if conversion_type == 1:
+        return np.zeros(np.shape(eg), bool)
+    if conversion_type == 2:
+        if (np.asarray(eg) <= BH5D_TR_THRESHOLD).any():
+            raise ValueError("conversion_type 2 (triplet only) needs photons above 4 m_e")
+        return np.ones(np.shape(eg), bool)
+    if conversion_type != 0:
+        raise ValueError("conversion_type must be 0, 1 or 2")
+    return (eg > BH5D_TR_THRESHOLD) & (rng.random(np.shape(eg)) * (Z + 1.0) < 1.0)
+
+
+def orthogonal(u):
+    """CLHEP Hep3Vector::orthogonal for [n, 3] arrays."""
+    x, y, z = u[:, 0], u[:, 1], u[:, 2]
+    ax, ay, az = np.abs(x), np.abs(y), np.abs(z)
+    zero = np.zeros_like(x)
+    a = np.stack([zero, z, -y], -1)
+    b = np.stack([y, -x, zero], -1)
+    c = np.stack([-z, zero, x], -1)
+    return np.where((ax < ay)[:, None], np.where((ax < az)[:, None], a, b), np.where((ay < az)[:, None], c, b))
+
+
+def _to_world(v3, u):
+    """G4RotationMatrix(pol, dir x pol, dir) applied to v3 [n, 3], pol = dir.orthogonal().unit()."""
+    pol = orthogonal(u)
+    pol = pol / np.linalg.norm(pol, axis=1)[:, None]
+    yv = np.cross(u, pol)
+    return v3[:, :1] * pol + v3[:, 1:2] * yv + v3[:, 2:] * u
+
+
+BH5D_MAX_PROPOSALS = 10 ** 9           # per call, before an error (acceptance is 1e-4 at 100 GeV and above 3e-3 to 1 GeV)
+
+
+def _reject_batched(rng, n, propose, accept, batch=200_000):
+    """Rejection for a loop of low acceptance: each round proposes about `batch` candidates over the open lanes
+    (several per lane) and keeps each lane's first accepted one. The same distribution as one proposal per round."""
+    out = None
+    todo = np.arange(n)
+    spent = 0
+    while todo.size:
+        reps = max(1, batch // todo.size)
+        k = np.repeat(todo, reps)
+        cand = propose(k)
+        ok = accept(k, cand)
+        if out is None:
+            out = tuple(np.empty(n, c.dtype) for c in cand)
+        lane, first = np.unique(k[ok], return_index=True)
+        sel = np.flatnonzero(ok)[first]
+        for o, c in zip(out, cand):
+            o[lane] = c[sel]
+        todo = np.setdiff1d(todo, lane, assume_unique=True)
+        spent += k.size
+        if spent > BH5D_MAX_PROPOSALS:
+            raise RuntimeError("rejection sampling did not converge")
+    return out
+
+
+def sample_bh5d(rng, eg, Z, M, u=None, conversion_type=0, explowlim_cut=True):
+    """G4BetheHeitler5DModel::SampleSecondaries for photons eg [n] on an element (Z, nuclear mass M [MeV]): dict of
+    ke_minus, ke_plus, dir_minus, dir_plus, omc_minus, omc_plus (1 - cos to the photon), ke_recoil, dir_recoil and
+    triplet."""
+    eg = np.asarray(eg, float)
+    n = eg.size
+    if (eg <= 2.0 * (ME * ME / M + ME)).any():
+        raise ValueError("photon energy at or below the nuclear conversion threshold")
+    u = np.tile([0.0, 0.0, 1.0], (n, 1)) if u is None else np.asarray(u, float)
+    trip = bh5d_choose_triplet(rng, eg, Z, conversion_type)
+    Mn = np.full(n, float(M))
+
+    def prop(k):
+        t = bh5d_trial(rng.random((6, k.size)), eg[k], Z, Mn[k], trip[k], explowlim_cut)
+        return (*t["lp"], *t["lm"], *t["rec"], t["pdf"], t["ymax"] * rng.random(k.size))
+
+    c = _reject_batched(rng, n, prop, lambda k, c: ~(c[12] < c[13]))
+    out = dict(triplet=trip)
+    for name, i, mass in (("plus", 0, ME), ("minus", 4, ME), ("recoil", 8, None)):
+        p3 = np.stack(c[i:i + 3], -1)
+        pm = np.linalg.norm(p3, axis=1)
+        mass = np.where(trip, ME, M) if mass is None else mass
+        out["ke_" + name] = np.maximum(c[i + 3] - mass, 0.0)
+        out["dir_" + name] = _to_world(p3 / np.where(pm > 0, pm, 1.0)[:, None], u)
+        if name != "recoil":
+            out["omc_" + name] = omc_of(p3)
+    return out
+
+
+def omc_of(p):
+    """1 - cos of the angle of the momenta p [n, 3] to +z, without the cancellation: p_perp^2 / (|p| (|p| + p_z))
+    forward, (|p| - p_z) / |p| backward."""
+    pt2 = p[..., 0] ** 2 + p[..., 1] ** 2
+    pm = np.sqrt(pt2 + p[..., 2] ** 2)
+    fwd = p[..., 2] >= 0
+    den = np.where(fwd, pm * (pm + p[..., 2]), pm)
+    return np.where(fwd, pt2, pm - p[..., 2]) / np.where(den > 0, den, 1.0)
 
 
 # --- Compton ------------------------------------------------------------------------------------------------------------
