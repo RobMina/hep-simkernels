@@ -79,6 +79,9 @@ def test_conversion_distribution(tab, i, eg):
         assert _ks(d[k], r[k]) > 1e-3, k
     for k in ("dir_minus", "dir_plus"):
         assert _ks(_theta(d[k]), _theta(r[k])) > 1e-3, k
+    for k in ("omc_minus", "omc_plus"):
+        assert _ks(d[k], r[k]) > 1e-3, k
+    np.testing.assert_allclose(np.asarray(d["omc_minus"]), 1.0 - np.asarray(d["dir_minus"])[:, 2], atol=1e-12)
     tr = np.asarray(d["triplet"])
     assert abs(tr.mean() - r["triplet"].mean()) < 5 * np.sqrt(r["triplet"].mean() * 2 / n) + 1e-4
     assert _ks(np.asarray(d["ke_recoil"])[~tr], r["ke_recoil"][~r["triplet"]]) > 1e-3
@@ -132,11 +135,11 @@ out = {}
 for eg in (50.0, 1e3):
     d = jax.jit(lambda k, e, m: GJ.sample_conv(k, tab, e, m, model="option4"))(jax.random.PRNGKey(1), f32(np.full(n, eg)),
                                                                               jnp.zeros(n, int))
-    for k in ("ke_minus", "ke_plus", "ke_recoil", "dir_minus", "dir_plus", "dir_recoil"):
+    for k in ("ke_minus", "ke_plus", "ke_recoil", "dir_minus", "dir_plus", "dir_recoil", "omc_minus", "omc_plus"):
         assert d[k].dtype == np.float32, (k, d[k].dtype)
         assert bool(jnp.all(jnp.isfinite(d[k]))), k
     assert not bool(d["open"].any())
-    for k in ("ke_minus", "ke_recoil", "dir_minus", "triplet"):
+    for k in ("ke_minus", "ke_recoil", "dir_minus", "omc_minus", "triplet"):
         out[f"{k}_{eg:g}"] = np.asarray(d[k])
 # the DCS on the reference's proposals, in float32
 rng = np.random.default_rng(1)
@@ -170,5 +173,7 @@ def test_float32_mode_matches_the_reference(tmp_path):
         ref = G.sample_conv(np.random.default_rng(1), M.ALUMINIUM, np.full(n, eg), model="option4")
         assert _ks(a[f"ke_minus_{eg:g}"], ref["ke_minus"]) > 1e-3
         assert _ks(_theta(a[f"dir_minus_{eg:g}"]), _theta(ref["dir_minus"])) > 1e-3
+        # 1 - cos below the float32 floor of 1 - cos(theta) (about 6e-8) survives: same distribution as float64
+        assert _ks(a[f"omc_minus_{eg:g}"], ref["omc_minus"]) > 1e-3
         tr = a[f"triplet_{eg:g}"]
         assert _ks(a[f"ke_recoil_{eg:g}"][~tr], ref["ke_recoil"][~ref["triplet"]]) > 1e-3

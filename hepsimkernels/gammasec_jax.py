@@ -206,8 +206,8 @@ def tsai_angle(key, tkin):
 def sample_conv(key, tab, eg, mat, u=None, model="option0", conversion_type=0, explowlim_cut=True):
     """Conversion final state: dict of ke_minus, ke_plus, dir_minus, dir_plus, omc_minus, omc_plus (1 - cos of each
     lepton's angle, which also sets the directions: exact at small angles in float32), Z and open (lanes whose
-    rejection loops ran out of rounds). model "option4" (G4BetheHeitler5DModel) adds ke_recoil, dir_recoil and triplet; see
-    gammasec.sample_conv. model, conversion_type and explowlim_cut are static."""
+    rejection loops ran out of rounds). model "option4" (G4BetheHeitler5DModel) adds ke_recoil, dir_recoil and
+    triplet; see gammasec.sample_conv. model, conversion_type and explowlim_cut are static."""
     if model == "option4":
         return _sample_conv_option4(key, tab, eg, mat, u, conversion_type, explowlim_cut)
     if model != "option0":
@@ -390,7 +390,9 @@ def _unit(p):
 
 def sample_bh5d(key, eg, Z, M, triplet, u=None, explowlim_cut=True):
     """G4BetheHeitler5DModel final state for lanes eg [n] on elements Z, M [n] with the triplet flags [n]: dict of
-    ke_minus, ke_plus, dir_minus, dir_plus, ke_recoil, dir_recoil, open. Each round makes BH5D_REPS proposals per
+    ke_minus, ke_plus, dir_minus, dir_plus, omc_minus, omc_plus (1 - cos to the photon, from the transverse momentum:
+    exact at small angles in float32; the directions keep the angle in their transverse components too), ke_recoil,
+    dir_recoil, open. Each round makes BH5D_REPS proposals per
     lane; the loop runs until every lane accepts or BH5D_ROUNDS rounds; an open lane keeps zero momenta."""
     dt = eg.dtype
     n = eg.shape[0]
@@ -426,8 +428,17 @@ def sample_bh5d(key, eg, Z, M, triplet, u=None, explowlim_cut=True):
         return p2 / (jnp.sqrt(p2 + mass * mass) + mass)
 
     return dict(ke_minus=ke(pm, ME), ke_plus=ke(pp, ME), dir_minus=SJ.rotate_uz(u, _unit(pm)),
-                dir_plus=SJ.rotate_uz(u, _unit(pp)), ke_recoil=ke(rec, rm), dir_recoil=SJ.rotate_uz(u, _unit(rec)),
-                open=~done)
+                dir_plus=SJ.rotate_uz(u, _unit(pp)), omc_minus=omc_of(pm), omc_plus=omc_of(pp), ke_recoil=ke(rec, rm),
+                dir_recoil=SJ.rotate_uz(u, _unit(rec)), open=~done)
+
+
+def omc_of(p):
+    """1 - cos of the angle of the momenta p [n, 3] to +z without the cancellation (gammasec.omc_of)."""
+    pt2 = p[:, 0] ** 2 + p[:, 1] ** 2
+    pm = jnp.sqrt(pt2 + p[:, 2] ** 2)
+    fwd = p[:, 2] >= 0
+    den = jnp.where(fwd, pm * (pm + p[:, 2]), pm)
+    return jnp.where(fwd, pt2, pm - p[:, 2]) / jnp.where(den > 0, den, 1.0)
 
 
 def _sample_conv_option4(key, tab, eg, mat, u, conversion_type, explowlim_cut):

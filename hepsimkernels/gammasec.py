@@ -605,7 +605,8 @@ def _reject_batched(rng, n, propose, accept, batch=200_000):
 
 def sample_bh5d(rng, eg, Z, M, u=None, conversion_type=0, explowlim_cut=True):
     """G4BetheHeitler5DModel::SampleSecondaries for photons eg [n] on an element (Z, nuclear mass M [MeV]): dict of
-    ke_minus, ke_plus, dir_minus, dir_plus, ke_recoil, dir_recoil and triplet."""
+    ke_minus, ke_plus, dir_minus, dir_plus, omc_minus, omc_plus (1 - cos to the photon), ke_recoil, dir_recoil and
+    triplet."""
     eg = np.asarray(eg, float)
     n = eg.size
     if (eg <= 2.0 * (ME * ME / M + ME)).any():
@@ -626,7 +627,19 @@ def sample_bh5d(rng, eg, Z, M, u=None, conversion_type=0, explowlim_cut=True):
         mass = np.where(trip, ME, M) if mass is None else mass
         out["ke_" + name] = np.maximum(c[i + 3] - mass, 0.0)
         out["dir_" + name] = _to_world(p3 / np.where(pm > 0, pm, 1.0)[:, None], u)
+        if name != "recoil":
+            out["omc_" + name] = omc_of(p3)
     return out
+
+
+def omc_of(p):
+    """1 - cos of the angle of the momenta p [n, 3] to +z, without the cancellation: p_perp^2 / (|p| (|p| + p_z))
+    forward, (|p| - p_z) / |p| backward."""
+    pt2 = p[..., 0] ** 2 + p[..., 1] ** 2
+    pm = np.sqrt(pt2 + p[..., 2] ** 2)
+    fwd = p[..., 2] >= 0
+    den = np.where(fwd, pm * (pm + p[..., 2]), pm)
+    return np.where(fwd, pt2, pm - p[..., 2]) / np.where(den > 0, den, 1.0)
 
 
 # --- Compton ------------------------------------------------------------------------------------------------------------

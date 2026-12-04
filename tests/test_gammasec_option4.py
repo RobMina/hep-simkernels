@@ -61,6 +61,8 @@ def test_final_state_conserves_four_momentum(eg, ctype):
     np.testing.assert_allclose(p, eg * u, atol=2e-5 * eg)
     for k in ("dir_minus", "dir_plus", "dir_recoil"):
         np.testing.assert_allclose(np.linalg.norm(d[k], axis=1), 1.0, rtol=1e-12)
+    for k in ("minus", "plus"):
+        np.testing.assert_allclose(d["omc_" + k], 1.0 - np.sum(d["dir_" + k] * u, 1), atol=1e-12)
 
 
 def test_triplet_share_is_one_over_z_plus_one():
