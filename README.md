@@ -14,6 +14,7 @@ NumPy (the reference) and, where it runs on a device, in JAX with float32 and fl
 | `eannihil` | positron annihilation in flight and at rest | G4eeToTwoGammaModel, G4SimplePositronAtRestModel |
 | `muradiative`, `muradiative_jax` | muon bremsstrahlung, pair production, photonuclear | G4MuBremsstrahlungModel, G4MuPairProductionModel, G4KokoulinMuonNuclearXS |
 | `musecondaries`, `musecondaries_jax` | a muon's hard secondaries above a cut: delta rays, bremsstrahlung photons, e+e- pairs (rates, energies, angles), decay in flight | G4MuBetheBlochModel, G4MuBremsstrahlungModel, G4MuPairProductionModel (its sampling tables), G4ModifiedMephi, G4MuonDecayChannel |
+| `munuclear`, `munuclear_jax` | a muon's photonuclear interaction: rate, energy transfer and angle, and the e+-/gamma of the hadronic vertex (direct and from vertex decays) above a cut, from a pooled Geant4 library per element and muon sign | G4KokoulinMuonNuclearXS, G4MuonVDNuclearModel (Bertini / FTFP final states, ShieldingM) |
 | `gammasec`, `gammasec_jax` | high-energy photon conversion (with LPM above 100 GeV) and Compton scattering | G4PairProductionRelModel, G4ModifiedTsai, G4KleinNishinaCompton |
 | `eslab`, `eslab_jax`, `slab_jax` | electron propagation through slabs (and a Pallas GPU kernel of the slab stepper) | the processes above, stepped |
 | `world`, `transport`, `crossings`, `geometry.annulus_jax` | GDML geometry as convex pieces, straight-line ray tracing, sliced slab loss and correlated multiple scattering, annular foils | - |
@@ -22,6 +23,10 @@ NumPy (the reference) and, where it runs on a device, in JAX with float32 and fl
 
 Bundled data: compact copies of G4EMLOW 8.6.1 `brem_SB` and of the G4MottData coefficients, each checked against
 its manifest and content hash on load (through [hep-simlib](https://github.com/RobMina/hep-simlib)'s library store).
+The muonNuclear library is Geant4 output: a small copy (Al, Fe, Cu, Pb) ships for the tests, and the full one (every
+element of `materials.ELEMENTS`, both muon signs) is a release asset that `munuclear.library()` downloads once into
+a cache (`$HEPSIMK_LIBRARY_CACHE`, else hep-simlib's) and checks against the sha256 in
+`hepsimkernels/data/munuclear_registry.json`.
 
 ## Settings
 
@@ -52,7 +57,8 @@ The tests here (`python -m pytest`) check every kernel against its NumPy referen
 in the tests, on CPU.
 
 Public-data validation in this repository: [stopping powers against NIST ESTAR and the PDG muon tables](validation/estar_pdg/README.md)
-(electrons pass; muon ionization above about 30 GeV and muon pair production in high-Z materials are open).
+(electrons pass; muon ionization above about 30 GeV and muon pair production in high-Z materials are open);
+[muon photonuclear e+-/gamma against held-out Geant4 runs](validation/g4munucl/README.md).
 
 ## Citing
 
