@@ -242,6 +242,11 @@ def conv_rate_per_mm(mat, eg):
 
 def tsai_cost(rng, tkin):
     """G4ModifiedTsai::SampleCosTheta for kinetic energies tkin."""
+    return tsai_angle(rng, tkin)[0]
+
+
+def tsai_angle(rng, tkin):
+    """G4ModifiedTsai::SampleCosTheta: (cos, 1 - cos = 2 u^2 / umax^2) for kinetic energies tkin."""
     tkin = np.asarray(tkin, float)
     umax = 2.0 * (1.0 + tkin / ME)
 
@@ -250,7 +255,8 @@ def tsai_cost(rng, tkin):
         return (np.where(TSAI_BORDER > rng.random(k.size), uu * TSAI_A1, uu * TSAI_A1 / 3.0),)
 
     u, = S._reject(rng, tkin.size, prop, lambda k, c: c[0] <= umax[k])
-    return 1.0 - 2.0 * u * u / (umax * umax)
+    omc = 2.0 * u * u / (umax * umax)
+    return 1.0 - omc, omc
 
 
 def sample_conv_eps(rng, eg, Z, e_lpm=np.inf):
@@ -310,7 +316,7 @@ def _choose(rng, mat, eg, xs_fn):
 
 def sample_conv(rng, mat, eg, u=None):
     """Conversion final state of photons of energy eg [n] (directions u [n, 3], default +z): dict of ke_minus,
-    ke_plus, dir_minus, dir_plus and Z."""
+    ke_plus, dir_minus, dir_plus, omc_minus, omc_plus (1 - cos of each lepton's angle) and Z."""
     eg = np.asarray(eg, float)
     n = eg.size
     el = e_lpm(mat)
@@ -327,10 +333,10 @@ def sample_conv(rng, mat, eg, u=None):
     ke_p = np.maximum(e_plus - ME, 0.0)
     u = np.tile([0.0, 0.0, 1.0], (n, 1)) if u is None else np.asarray(u, float)
     phi = 2.0 * np.pi * rng.random(n)
-    cm, cp = tsai_cost(rng, ke_m), tsai_cost(rng, ke_p)
-    dm = S.direction(cm, phi, u)
-    dp = S.direction(cp, phi + np.pi, u)
-    return dict(ke_minus=ke_m, ke_plus=ke_p, dir_minus=dm, dir_plus=dp, Z=zs[iz])
+    (cm, wm), (cp, wp) = tsai_angle(rng, ke_m), tsai_angle(rng, ke_p)
+    dm = S.direction(cm, phi, u, wm)
+    dp = S.direction(cp, phi + np.pi, u, wp)
+    return dict(ke_minus=ke_m, ke_plus=ke_p, dir_minus=dm, dir_plus=dp, omc_minus=wm, omc_plus=wp, Z=zs[iz])
 
 
 # --- Compton ------------------------------------------------------------------------------------------------------------
@@ -391,9 +397,10 @@ def sample_compton(rng, eg, u=None):
         return 1.0 - eps * sint2 / (1.0 + eps * eps) >= r2
 
     eps, _ = S._reject(rng, n, prop, acc)
-    cost = 1.0 - (1.0 - eps) / (eps * e0m)
+    omc = (1.0 - eps) / (eps * e0m)
+    cost = 1.0 - omc
     u = np.tile([0.0, 0.0, 1.0], (n, 1)) if u is None else np.asarray(u, float)
-    dg = S.direction(cost, 2.0 * np.pi * rng.random(n), u)
+    dg = S.direction(cost, 2.0 * np.pi * rng.random(n), u, omc)
     e1 = eps * eg
     pe = eg[:, None] * u - e1[:, None] * dg
     de = pe / np.linalg.norm(pe, axis=1)[:, None]

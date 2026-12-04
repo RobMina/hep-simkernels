@@ -156,3 +156,71 @@ def test_float32_mode_matches_float64(tmp_path):
     pm = np.zeros((n, 3))
     pm[:, 2] = 2000.0
     assert _ks(a["ke"], S.sample_decay(np.random.default_rng(5), pm)[0]) > 1e-3
+
+
+def test_one_minus_cos_matches_cos_in_float64(tab):
+    """omc (1 - cos, carried for small angles) agrees with the cosines wherever float64 resolves them."""
+    n = 50_000
+    key = jax.random.PRNGKey(11)
+    for tk in (2e3, 3e5):
+        t = jnp.full(n, tk)
+        m = jnp.zeros(n, int)
+        _, c, o = SJ.sample_delta(key, t, CUT, with_omc=True)
+        _, gc, _, go = SJ.sample_brems(key, tab, t, m, with_omc=True)
+        d = SJ.sample_pair(key, tab, t, m)
+        for cos_, omc in ((c, o), (gc, go), (d["cos_minus"], d["omc_minus"]), (d["cos_plus"], d["omc_plus"])):
+            cos_, omc = np.asarray(cos_), np.asarray(omc)
+            big = omc > 1e-6
+            np.testing.assert_allclose(omc[big], 1 - cos_[big], rtol=1e-7)
+    t = np.geomspace(81.0, 2e3, 200)
+    np.testing.assert_allclose(np.asarray(SJ.delta_omc(jnp.asarray(t), jnp.full(t.size, 3e5))),
+                               S.delta_omc(t, np.full(t.size, 3e5)), rtol=1e-12)
+    cos_ = t * (3e5 + S.MMU + S.ME) / (np.sqrt(t * (t + 2 * S.ME)) * np.sqrt(3e5 * (3e5 + 2 * S.MMU)))
+    np.testing.assert_allclose(S.delta_omc(t, np.full(t.size, 3e5)), 1 - cos_, rtol=1e-6)
+
+
+SMALL_ANGLES_F32 = r'''
+import numpy as np, jax, jax.numpy as jnp
+from hepsimkernels import precision as dprec, materials as M, musecondaries_jax as SJ, gammasec_jax as GJ
+assert dprec.SINGLE
+tab = SJ.table([M.COPPER], 80.0)
+gt = GJ.table([M.COPPER])
+n = 200_000
+t = jnp.full(n, 3e5, jnp.float32)
+m = jnp.zeros(n, int)
+_, gc, _, go = jax.jit(lambda k: SJ.sample_brems(k, tab, t, m, with_omc=True))(jax.random.PRNGKey(2))
+d = jax.jit(lambda k: SJ.sample_pair(k, tab, t, m))(jax.random.PRNGKey(3))
+c = jax.jit(lambda k: GJ.sample_conv(k, gt, jnp.full(n, 1e4, jnp.float32), m))(jax.random.PRNGKey(4))
+for a in (go, d["omc_minus"], c["dir_minus"]):
+    assert a.dtype == np.float32, a.dtype
+np.savez(OUT, gc=np.asarray(gc), go=np.asarray(go), pc=np.asarray(d["cos_minus"]), po=np.asarray(d["omc_minus"]),
+         cd=np.asarray(c["dir_minus"]))
+print("ok")
+'''
+
+
+def test_float32_small_angles_at_300_GeV(tmp_path):
+    """In float32 a cosine cannot resolve angles below sqrt(2 eps) = 3.5e-4 rad (it rounds to 1); the 1 - cos outputs
+    and the directions keep them: at 300 GeV the brems and pair angles (about 1 / gamma) and the 10 GeV conversion
+    angles match the float64 reference."""
+    env = {k: v for k, v in os.environ.items() if k != "HEPSIMK_DEVICE_FLOAT"}
+    env["PYTHONPATH"] = str(ROOT)
+    out = tmp_path / "f32small.npz"
+    r = subprocess.run([sys.executable, "-c", f"OUT = {str(out)!r}\n" + SMALL_ANGLES_F32], env=env,
+                       capture_output=True, text=True, timeout=900)
+    assert r.returncode == 0 and r.stdout.strip().endswith("ok"), r.stderr[-3000:]
+    a = np.load(out)
+    th = lambda omc: 2.0 * np.arcsin(np.sqrt(np.clip(omc.astype(float), 0, 2) / 2.0))
+    n = a["go"].size
+    rng = np.random.default_rng(7)
+    _, _, _, go = S.sample_brems(rng, M.COPPER, np.full(n, 3e5), CUT, with_omc=True)
+    d = S.sample_pair(rng, M.COPPER, np.full(n, 3e5), CUT)
+    from hepsimkernels import gammasec as G
+    c = G.sample_conv(rng, M.COPPER, np.full(n, 1e4))
+    assert (a["gc"] == 1.0).mean() > 0.05                    # the cosine itself has lost many of these angles
+    for f32, ref in ((a["go"], go), (a["po"], d["omc_minus"])):
+        assert (f32 == 0).mean() < 1e-4
+        assert _ks(th(f32), th(ref)) > 1e-3
+    tdir = lambda v: np.arctan2(np.hypot(v[:, 0], v[:, 1]), v[:, 2])
+    assert (tdir(a["cd"].astype(float)) == 0).mean() < 1e-4
+    assert _ks(tdir(a["cd"].astype(float)), tdir(c["dir_minus"])) > 1e-3
