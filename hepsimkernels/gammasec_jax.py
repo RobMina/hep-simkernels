@@ -5,7 +5,9 @@ Same distributions as the NumPy reference (which follows the Geant4 algorithms d
     exact nodes at the 30 GeV and 100 GeV switches of G4PairProductionRelModel), linear in ln E;
   * conversion: the element from the interpolated shares; the model's Butcher-Messel rejection (and the LPM functions
     above 100 GeV, from the same 0.01-step table) in CONV_ROUNDS fixed rounds;
-  * Tsai angles and Compton energy: the model's rejection loops in TSAI_ROUNDS and COMPTON_ROUNDS fixed rounds.
+  * Tsai angles and Compton energy: the model's rejection loops in TSAI_ROUNDS and COMPTON_ROUNDS fixed rounds;
+  * option 4 (G4BetheHeitler5DModel): the model's 5D rejection loop until every lane accepts, at most BH5D_ROUNDS
+    rounds, with the kinematics and the DCS rewritten without cancellations (see the option-4 section).
 A lane still open after its rounds keeps its last proposal; the rounds are set so that this is below 1e-9 of lanes
 (the test checks the open fraction). Every function computes in the dtype of its energy argument.
 """
@@ -42,6 +44,7 @@ class GamTable(NamedTuple):
     e_lpm: object      # [nmat] LPM energy [MeV]
     lpm_g: object      # [201] LPM G(s) table
     lpm_p: object      # [201] LPM phi(s) table
+    el_mass: object    # [nmat, nel] nuclear mass of the element [MeV] (option 4 recoil)
 
 
 def _grid():
@@ -62,6 +65,7 @@ def table(mats):
     cum = np.ones((nm, nel, e.size))
     el_z = np.zeros((nm, nel))
     el_par = np.ones((nm, nel, len(_ELPAR)))
+    el_mass = np.full((nm, nel), G.AMU_C2)
     elpm = np.array([G.e_lpm(m) for m in mats])
     for i, (m, at) in enumerate(zip(mats, atoms)):
         pc = np.stack([n * G.conv_xs_atom(e, Z, elpm[i]) for Z, A, n in at])
@@ -73,9 +77,10 @@ def table(mats):
             el_z[i, j] = Z
             d = G.element_data(Z)
             el_par[i, j] = [d[k] for k in _ELPAR]
+            el_mass[i, j] = G.target_mass(Z, A)
     g, p = G._lpm_table()
     return GamTable(jnp.asarray(np.log(e)), jnp.asarray(rate), jnp.asarray(cum), jnp.asarray(el_z),
-                    jnp.asarray(el_par), jnp.asarray(elpm), jnp.asarray(g), jnp.asarray(p))
+                    jnp.asarray(el_par), jnp.asarray(elpm), jnp.asarray(g), jnp.asarray(p), jnp.asarray(el_mass))
 
 
 def _node(tab, eg):
@@ -198,10 +203,15 @@ def tsai_angle(key, tkin):
     return 1.0 - omc, omc, ~done
 
 
-def sample_conv(key, tab, eg, mat, u=None):
+def sample_conv(key, tab, eg, mat, u=None, model="option0", conversion_type=0, explowlim_cut=True):
     """Conversion final state: dict of ke_minus, ke_plus, dir_minus, dir_plus, omc_minus, omc_plus (1 - cos of each
     lepton's angle, which also sets the directions: exact at small angles in float32), Z and open (lanes whose
-    rejection loops ran out of rounds)."""
+    rejection loops ran out of rounds). model "option4" (G4BetheHeitler5DModel) adds ke_recoil, dir_recoil and triplet; see
+    gammasec.sample_conv. model, conversion_type and explowlim_cut are static."""
+    if model == "option4":
+        return _sample_conv_option4(key, tab, eg, mat, u, conversion_type, explowlim_cut)
+    if model != "option0":
+        raise ValueError(f"model must be 'option0' or 'option4', not {model!r}")
     dt = eg.dtype
     n = eg.shape[0]
     k = jax.random.split(key, 6)
@@ -220,6 +230,229 @@ def sample_conv(key, tab, eg, mat, u=None):
     cp, wp, opp = tsai_angle(k[5], ke_p)
     return dict(ke_minus=ke_m, ke_plus=ke_p, dir_minus=SJ.direction(cm, phi, u, wm),
                 dir_plus=SJ.direction(cp, phi + np.pi, u, wp), omc_minus=wm, omc_plus=wp, Z=z, open=op | om | opp)
+
+
+# --- option 4: G4BetheHeitler5DModel --------------------------------------------------------------------------------
+#
+# The same proposal and the same pdf as gammasec.bh5d_trial, written so that float32 keeps them: Geant4 builds the lab
+# kinematics by boosting from the centre-of-mass and pair frames and evaluates the DCS from the lab vectors, which
+# cancels away up to 12 digits at 1 GeV (the recoil momentum is the small difference of two boosted ones, the leptons'
+# angles are 1 - cos theta of order (m/E)^2, and the bracket of the DCS vanishes as q^2 by gauge invariance). Here
+#   * the recoil's lab momentum comes from x1 = (1 + cos Theta_cms)/2 directly:
+#       q_z = (W^2 / 2 sqrt(s)) (M gamma + E_r*) / (gamma (beta E_r* + p_r*)) + 2 x1 gamma p_r*,  q_perp = p_r* sin Theta;
+#   * the leptons are boosted from the pair frame to the lab in one step (pair-frame axes parallel to the lab's: a
+#     rotation of Geant4's pair-frame axes, which leaves the uniform proposal and hence the distribution unchanged),
+#     with the backward-going pieces in their difference-of-squares form;
+#   * the DCS bracket is rewritten, identically, as 4 |V|^2 - q^2 |u+ - u-|^2 - 2 k^2 q_perp^2 / (D+ D-), with
+#     u = p_perp / D, D = E - p_z = (m^2 + p_perp^2) / (E + p_z) and the gauge cancellation of
+#     V = E- u+ + E+ u- = p+_perp (E- D- - E+ D+) / (D+ D-) - E+ q_perp / D- done analytically through
+#     E- D- - E+ D+ = (p-_perp^2 - p+_perp^2) / 2 + (m^2 + p-_perp^2) d- - (m^2 + p+_perp^2) d+,  d = D / 2(E + p_z),
+#     p-_perp^2 - p+_perp^2 = -(p-_perp - p+_perp) . q_perp.
+# The test checks this DCS against Geant4's expression on the reference's own events.
+
+BH5D_REPS = 4          # proposals per lane and round
+BH5D_ROUNDS = 5000     # rounds at most; the loop stops when every lane has accepted (acceptance: 1 % to 1 GeV,
+                       # 1e-3 at 10 GeV, 1e-4 at 100 GeV nuclear, where lanes start to stay open)
+
+
+def _cross(a, b):
+    return jnp.stack([a[:, 1] * b[:, 2] - a[:, 2] * b[:, 1], a[:, 2] * b[:, 0] - a[:, 0] * b[:, 2],
+                      a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]], -1)
+
+
+def _dot(a, b):
+    return jnp.sum(a * b, -1)
+
+
+def bh5d_dcs(eg, Z, triplet, pp, pm, qperp, q):
+    """betheheitler * FormFactor of gammasec.bh5d_dcs from the lab momenta pp, pm [n, 3] of e+ and e- (photon along
+    +z), the recoil's transverse momentum qperp [n, 2] and its momentum q [n]; cancellation-free."""
+    dt = eg.dtype
+    m2 = ME * ME
+    tiny = jnp.finfo(dt).tiny
+
+    def lepton(p):
+        pt2 = p[:, 0] ** 2 + p[:, 1] ** 2
+        e = jnp.sqrt(m2 + pt2 + p[:, 2] ** 2)
+        fwd = p[:, 2] >= 0
+        epz = e + p[:, 2]
+        d = jnp.where(fwd, (m2 + pt2) / jnp.where(fwd, epz, 1.0), e - p[:, 2])
+        ed = jnp.where(fwd, e * d, e * (e - p[:, 2]))
+        return e, pt2, d, ed, fwd, (m2 + pt2) * d / (2.0 * jnp.where(fwd, epz, 1.0))
+
+    ep, ptp2, dp, edp, fp, cp = lepton(pp)
+    em, ptm2, dm, edm, fm, cm = lepton(pm)
+    ptp, ptm = pp[:, :2], pm[:, :2]
+    q = jnp.maximum(q, tiny)
+    dpt2 = -_dot(ptm - ptp, qperp)                              # p-perp^2 - p+perp^2
+    ded = jnp.where(fp & fm, 0.5 * dpt2 + cm - cp, edm - edp)  # E- D- - E+ D+
+    dd = dp * dm
+    vq = (ptp * (ded / dd)[:, None] - (ep / dm)[:, None] * qperp) / q[:, None]
+    du = ptp / dp[:, None] - ptm / dm[:, None]
+    qt2q2 = _dot(qperp, qperp) / (q * q)
+    br = 4.0 * _dot(vq, vq) - _dot(du, du) - 2.0 * eg * eg * qt2q2 / dd     # bracket / q^2
+    dunpol = -m2 / (eg * eg * eg * q * q) * br
+    iz13 = Z ** (-1.0 / 3.0)
+    nun = G.BH5D_FACTOR1 * iz13 * iz13 * q
+    ff_t = jnp.where(nun < 1.0, jnp.where(nun < 0.01, (13.8 - 55.4 * jnp.sqrt(nun)) * nun,
+                                          jnp.sqrt(jnp.clip(1.0 - (nun - 1.0) ** 2, 0.0, None))), 1.0)
+    aff = 1.0 / (1.0 + (217.0 * q * iz13) ** 2)
+    ff = jnp.where(triplet, ff_t, (1.0 - aff) * (1.0 - aff))
+    return dunpol * G.BH5D_FACTOR * ff
+
+
+def _boost_lepton(sign, n_star, pstar, estar, ph, pmag, epair, w):
+    """Lab momentum [n, 3] of the lepton with pair-frame direction sign * n_star, boosted by the pair (unit
+    direction ph, momentum pmag, energy epair, mass w)."""
+    m2 = ME * ME
+    c = sign * _dot(n_star, ph)
+    s2 = _dot(_cross(n_star, ph), _cross(n_star, ph))
+    ppar = pstar * c
+    back = ppar < 0
+    den = pmag * estar + epair * jnp.abs(ppar)
+    num = pmag * pmag * (m2 + pstar * pstar * s2) - w * w * ppar * ppar
+    lpar = jnp.where(back, num / jnp.where(den > 0, den, 1.0), epair * ppar + pmag * estar) / w
+    perp = (sign * pstar)[:, None] * (n_star - (sign * c)[:, None] * ph)
+    return perp + lpar[:, None] * ph
+
+
+def bh5d_trial(r, eg, Z, M, triplet, explowlim_cut=True):
+    """One proposal from the uniforms r [6, n] (the same variables as gammasec.bh5d_trial): (pp, pm, rec [n, 3],
+    pdf, ymax), lab frame with the photon along +z. explowlim_cut as gammasec.bh5d_trial (static)."""
+    dt = eg.dtype
+    tiny = jnp.finfo(dt).tiny
+    m = ME
+    rm = jnp.where(triplet, ME, M)
+    s_cms = rm * (2.0 * eg + rm)
+    sqrts = jnp.sqrt(s_cms)
+    wmin = 2.0 * m
+    wmax = 2.0 * rm * eg / (sqrts + rm)
+    lnr = jnp.log(wmax / wmin)
+    thr = jnp.where(triplet, G.BH5D_TR_THRESHOLD, 2.0 * (m * m / M + m))
+    avail = eg - thr
+    le = jnp.log(avail)
+    par = [jnp.where(triplet, t, v) for t, v in zip(G.BH5D_TR, G.BH5D_NU)]
+    qq = avail / par[9]
+    ymax = 1.5 * (par[0] * jnp.exp((par[2] + le * par[4]) * le) / (par[1] + jnp.exp(par[3] * le)
+                                                                    + jnp.exp(par[5] * le))
+                  * (1.0 + par[7] * jnp.exp(par[8] * jnp.log(Z)) * qq / (1.0 + qq)))
+    xu, xl = G.BH5D_XU1, G.BH5D_XL1
+    xu1 = jnp.where(le > xu[2], xu[0] + xu[1] * le, xu[0] + xu[2] * xu[1])
+    xl1 = jnp.where(le > xl[2], xl[0] + xl[1] * le, xl[0] + xl[2] * xl[1])
+    corr = 1.0 / (G.BH5D_CORR_INDEX + 1.0)
+    X1 = jnp.exp(jnp.log(jnp.maximum(r[0], tiny)) * corr)
+    z1 = xl1 + (xu1 - xl1) * r[1]
+    x1 = jax.nn.sigmoid(z1)                                   # (1 + cos Theta) / 2
+    x1c = jax.nn.sigmoid(-z1)                                 # (1 - cos Theta) / 2
+    z2 = X1 * X1 * lnr
+    w = wmin * jnp.exp(z2)
+    th_l = np.pi * r[2]
+    ctl, stl = jnp.cos(th_l), jnp.sin(th_l)
+    ph_l = 2.0 * np.pi * r[3] - np.pi
+    ph_r = 2.0 * np.pi * r[4] - np.pi
+    # centre-of-mass recoil and its lab momentum
+    erec = (s_cms + rm * rm - w * w) / (2.0 * sqrts)
+    abp = jnp.maximum((2.0 * eg * rm - w * w + 2.0 * w * rm) * (2.0 * eg * rm - w * w - 2.0 * w * rm), 0.0)
+    prs = jnp.sqrt(abp) / (2.0 * sqrts)
+    gam = (eg + rm) / sqrts
+    bgam = eg / sqrts
+    qt = prs * 2.0 * jnp.sqrt(x1 * x1c)
+    qz = (w * w / (2.0 * sqrts)) * (rm * gam + erec) / (gam * (bgam / gam * erec + prs)) + 2.0 * x1 * gam * prs
+    qperp = jnp.stack([qt * jnp.cos(ph_r), qt * jnp.sin(ph_r)], -1)
+    q2 = qt * qt + qz * qz
+    q = jnp.sqrt(q2)
+    trec = q2 / (jnp.sqrt(q2 + rm * rm) + rm)
+    rec = jnp.concatenate([qperp, qz[:, None]], -1)
+    # the pair and its leptons
+    epair = eg - trec
+    pvec = jnp.concatenate([-qperp, (eg - qz)[:, None]], -1)
+    pmag = jnp.sqrt(_dot(pvec, pvec))
+    ph = pvec / pmag[:, None]
+    estar = 0.5 * w
+    pstar = jnp.sqrt(jnp.maximum((estar - m) * (estar + m), 0.0))
+    n_star = jnp.stack([stl * jnp.cos(ph_l), stl * jnp.sin(ph_l), ctl], -1)
+    pp = _boost_lepton(1.0, n_star, pstar, estar, ph, pmag, epair, w)
+    pm = _boost_lepton(-1.0, n_star, pstar, estar, ph, pmag, epair, w)
+    # pdf: Norme, the Jacobians, the DCS, RecoilMass / sqrt(s), and the proposal density
+    jac0 = x1 * x1c
+    jac1 = 2.0 * X1 * lnr * w
+    cross = prs * pstar * jac0 * jac1 * stl * bh5d_dcs(eg, Z, triplet, pp, pm, qperp, q) * rm / sqrts
+    pdf = cross * (xu1 - xl1) / jnp.exp(G.BH5D_CORR_INDEX * jnp.log(X1))
+    if explowlim_cut:
+        pdf = jnp.where(z1 > G.BH5D_EXPLOWLIM, pdf, 0.0)
+    return pp, pm, rec, pdf, ymax
+
+
+def _unit(p):
+    n = jnp.sqrt(_dot(p, p))
+    return p / jnp.where(n > 0, n, 1.0)[:, None]
+
+
+def sample_bh5d(key, eg, Z, M, triplet, u=None, explowlim_cut=True):
+    """G4BetheHeitler5DModel final state for lanes eg [n] on elements Z, M [n] with the triplet flags [n]: dict of
+    ke_minus, ke_plus, dir_minus, dir_plus, ke_recoil, dir_recoil, open. Each round makes BH5D_REPS proposals per
+    lane; the loop runs until every lane accepts or BH5D_ROUNDS rounds; an open lane keeps zero momenta."""
+    dt = eg.dtype
+    n = eg.shape[0]
+    Z = Z.astype(dt)
+    M = M.astype(dt)
+    z3 = jnp.zeros((n, 3), dt)
+
+    reps = BH5D_REPS
+    egr, Zr, Mr, tr_ = (jnp.tile(a, reps) for a in (eg, Z, M, triplet))
+
+    def cond(c):
+        i, done = c[0], c[1]
+        return (i < BH5D_ROUNDS) & ~jnp.all(done)
+
+    def body(c):
+        i, done, pp, pm, rec = c
+        r = jax.random.uniform(jax.random.fold_in(key, i), (6, reps * n), dtype=dt)
+        tp, tm, tr, pdf, ymax = bh5d_trial(r, egr, Zr, Mr, tr_, explowlim_cut)
+        ok = (~(pdf < ymax * r[5])).reshape(reps, n)
+        first = jnp.argmax(ok, 0)                              # each lane's first accepted proposal of the round
+        hit = jnp.any(ok, 0)
+        pick = lambda a: a.reshape(reps, n, 3)[first, jnp.arange(n)]   # noqa: E731
+        take = (~done & hit)[:, None]
+        return (i + 1, done | hit, jnp.where(take, pick(tp), pp), jnp.where(take, pick(tm), pm),
+                jnp.where(take, pick(tr), rec))
+
+    _, done, pp, pm, rec = lax.while_loop(cond, body, (jnp.int32(0), jnp.zeros(n, bool), z3, z3, z3))
+    u = jnp.tile(jnp.array([0.0, 0.0, 1.0], dt), (n, 1)) if u is None else u
+    rm = jnp.where(triplet, ME, M)
+
+    def ke(p, mass):
+        p2 = _dot(p, p)
+        return p2 / (jnp.sqrt(p2 + mass * mass) + mass)
+
+    return dict(ke_minus=ke(pm, ME), ke_plus=ke(pp, ME), dir_minus=SJ.rotate_uz(u, _unit(pm)),
+                dir_plus=SJ.rotate_uz(u, _unit(pp)), ke_recoil=ke(rec, rm), dir_recoil=SJ.rotate_uz(u, _unit(rec)),
+                open=~done)
+
+
+def _sample_conv_option4(key, tab, eg, mat, u, conversion_type, explowlim_cut):
+    dt = eg.dtype
+    n = eg.shape[0]
+    k = jax.random.split(key, 3)
+    j, w = _node(tab, eg)
+    ie = SJ._pick_element(jax.random.uniform(k[0], (n,), dtype=dt), tab.cv_cum.astype(dt), j, w, mat)
+    z = tab.el_z[mat, ie].astype(dt)
+    mass = tab.el_mass[mat, ie].astype(dt)
+    if conversion_type == 1:
+        trip = jnp.zeros(n, bool)
+    elif conversion_type == 0:
+        trip = (eg > G.BH5D_TR_THRESHOLD) & (jax.random.uniform(k[1], (n,), dtype=dt) * (z + 1.0) < 1.0)
+    elif conversion_type == 2:
+        trip = jnp.ones(n, bool)
+    else:
+        raise ValueError("conversion_type must be 0, 1 or 2")
+    below = eg <= jnp.where(trip, G.BH5D_TR_THRESHOLD, 2.0 * (ME * ME / mass + ME))
+    egs = jnp.where(below, 4.0 * ME, eg)                       # lanes below threshold: open, no physics
+    d = sample_bh5d(k[2], egs, z, mass, trip, u, explowlim_cut)
+    d["open"] = d["open"] | below
+    d["triplet"] = trip
+    d["Z"] = z
+    return d
 
 
 # --- Compton ------------------------------------------------------------------------------------------------------
