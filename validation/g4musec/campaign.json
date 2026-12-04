@@ -1,0 +1,26 @@
+{
+  "comment": "Geant4 11.3.2 ShieldingM (EM option 0), range cut 1 mm, through musec.cc. Muon guns (mu-) on slabs whose thickness keeps the muon's energy loss near 1 % (the kernel's expectation is the integral of its rate over Geant4's own muon path, so the loss is accounted for); muBrems and muPairProd cross sections biased by Geant4 (/process/em/setBiasingFactor, weights unchanged) where the analog rate above 80 MeV/c is small, the kernel expectation scaled by the same factor; photon guns on 0.1 X0 slabs (first interactions); forced decays of mu+ and mu- in vacuum. Events per case, split into shards that alternate between halves A and B.",
+  "physics_list": "ShieldingM",
+  "range_cut_mm": 1.0,
+  "pmin_MeV": 80.0,
+  "shard_events": 10000000,
+  "seed_base": 20261204,
+  "cases": [
+    {"mode": "muon", "material": "G4_Al", "particle": "mu-", "T_MeV": [1000, 5000, 30000, 300000],
+     "thickness_mm": {"1000": 10, "5000": 50, "30000": 200, "300000": 500}, "events": {"1000": 160000000, "5000": 10000000, "30000": 10000000, "300000": 2000000}, "bias": {"1000": "muBrems:100,muPairProd:1000", "5000": "muBrems:100,muPairProd:100", "30000": "muBrems:10"}},
+    {"mode": "muon", "material": "G4_Cu", "particle": "mu-", "T_MeV": [1000, 5000, 30000, 300000],
+     "thickness_mm": {"1000": 10, "5000": 50, "30000": 200, "300000": 500}, "events": {"1000": 160000000, "5000": 10000000, "30000": 10000000, "300000": 2000000}, "bias": {"1000": "muBrems:100,muPairProd:1000", "5000": "muBrems:100,muPairProd:100", "30000": "muBrems:10"}},
+    {"mode": "muon", "material": "G4_STAINLESS-STEEL", "particle": "mu-", "T_MeV": [1000, 5000, 30000, 300000],
+     "thickness_mm": {"1000": 10, "5000": 50, "30000": 200, "300000": 500}, "events": {"1000": 160000000, "5000": 10000000, "30000": 10000000, "300000": 2000000}, "bias": {"1000": "muBrems:100,muPairProd:1000", "5000": "muBrems:100,muPairProd:100", "30000": "muBrems:10"}},
+    {"mode": "gamma", "material": "G4_Al", "particle": "gamma", "T_MeV": [100, 1000, 10000], "thickness_mm": 8.897,
+     "events": 20000000, "pmin": 0},
+    {"mode": "gamma", "material": "G4_Cu", "particle": "gamma", "T_MeV": [100, 1000, 10000], "thickness_mm": 1.436,
+     "events": 20000000, "pmin": 0},
+    {"mode": "gamma", "material": "G4_STAINLESS-STEEL", "particle": "gamma", "T_MeV": [100, 1000, 10000],
+     "thickness_mm": 1.74, "events": 20000000, "pmin": 0},
+    {"mode": "decay", "material": "G4_Galactic", "particle": "mu+", "T_MeV": [1000, 5000, 30000, 300000],
+     "thickness_mm": 10000, "events": 2000000, "pmin": 0},
+    {"mode": "decay", "material": "G4_Galactic", "particle": "mu-", "T_MeV": [1000, 5000, 30000, 300000],
+     "thickness_mm": 10000, "events": 2000000, "pmin": 0}
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "comment": "Declared before any Geant4 capture of this campaign exists (2026-12-04). The record carries this file's sha256.",
+  "bins": 20,
+  "kernel_draws": 400000,
+  "tests": "per case and arm: the count of the primary's direct children above pmin (muon cases: per process; gamma cases: first conversions and Compton scatters; decay cases: the decay electrons above 80 MeV/c and the muons decaying inside the slab) against the kernel's expectation (z test, Geant4 Poisson error plus the kernel's draw error); two-sample chi2 on 20 equal-probability bins of Geant4 and the two-sample KS test of every spectrum (muon: kinetic energy and angle to the muon per process; gamma: the conversion electron's energy share, both lepton angles, the Compton electron energy and angle and the photon energy and angle; decay: energy and angle); chi2 of the brems and pair element shares (stainless steel); a spectrum is tested if Geant4 has at least 5 x bins entries",
+  "pass_min_p": 0.001,
+  "pass": "Bonferroni-corrected minimum p over every test of an arm >= pass_min_p; any test below it after correction is a finding (a difference beyond statistics)",
+  "arms": {
+    "null": "Geant4 half B vs half A (must pass: it measures the tests' own false-failure rate)",
+    "numpy": "hepsimkernels musecondaries / gammasec (float64) vs Geant4 A+B",
+    "device_float64": "musecondaries_jax / gammasec_jax in float64 vs Geant4 A+B",
+    "device_float32": "musecondaries_jax / gammasec_jax in float32 vs Geant4 A+B"
+  },
+  "reported": "per case and arm: kernel / Geant4 rate ratio with its statistical error, the smallest spectrum p, the largest bin deviation of the normalised spectra (kernel / Geant4 - 1 in the 20 bins), the element-share p; the COSMICCE V0 line (rate within 1 %) is reported where the statistical error allows it, without a pass line"
+}
