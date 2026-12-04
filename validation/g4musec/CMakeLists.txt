@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.16)
+project(hepsimkernels_musec CXX)
+find_package(Geant4 REQUIRED)
+add_executable(musec musec.cc)
+target_compile_features(musec PRIVATE cxx_std_17)
+target_link_libraries(musec PRIVATE ${Geant4_LIBRARIES})
+target_include_directories(musec PRIVATE ${Geant4_INCLUDE_DIRS})
