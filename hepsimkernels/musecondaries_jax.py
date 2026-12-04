@@ -4,7 +4,9 @@ Same distributions as the NumPy reference (which follows the Geant4 algorithms d
   * rates above the cut: per-material tables of the reference's cross sections on a kinetic-energy grid
     (NODES_PER_DECADE per decade, exact nodes at the brems and pair thresholds, an exact node at the delta onset
     Tmax = cut and ONSET_NODES_PER_DECADE nodes over the factor ONSET_SPAN above it), linear in ln T; the delta rate
-    is stored divided by 1 - cut / Tmax (it rises from zero with that factor) and multiplied back per lane;
+    is stored divided by 1 - cut / Tmax (it rises from zero with that factor) and multiplied back per lane; the pair
+    rate is the reference's pair_rate_per_mm (by default with Geant4's lambda-table factor, which rises from zero at
+    the pair threshold: PAIR_ONSET_NODES_PER_DECADE extra nodes over the factor PAIR_ONSET_SPAN above it);
   * delta energy: the inverse of the closed-form CDF of f(T) / T^2 (f = 1 - beta^2 T / Tmax + T^2 / 2E^2) by
     bisection in ln T, then the radiative factor by rejection against the model's majorant (acceptance above 0.95,
     DELTA_ROUNDS rounds);
@@ -38,6 +40,8 @@ T_LO, T_HI = 1.0, 1.0e8          # kinetic-energy grid [MeV]
 N_U = 257                        # brems quantiles per node
 ONSET_NODES_PER_DECADE = 512     # extra nodes above the delta onset (rate rises from zero there)
 ONSET_SPAN = 4.0
+PAIR_ONSET_NODES_PER_DECADE = 512  # extra nodes above the pair threshold (Geant4's table rises from zero there)
+PAIR_ONSET_SPAN = 1.4              # to beyond the table's first bin (0.85-1.19 GeV)
 DELTA_BISECT = 60
 DELTA_ROUNDS = 16
 MICHEL_ROUNDS = 48
@@ -75,7 +79,9 @@ def _grid(cut, mass):
     td = delta_onset(cut, mass)
     onset = td * np.geomspace(1.0, ONSET_SPAN, int(round(ONSET_NODES_PER_DECADE * np.log10(ONSET_SPAN))) + 1)
     extra = [S.BREMS_TK_MIN, S.BREMS_TK_MIN * (1 + 1e-9), S.PAIR_TK_MIN, S.PAIR_TK_MIN * (1 + 1e-9)]
-    g = np.unique(np.concatenate([t, onset, extra]))
+    pair_on = S.PAIR_TK_MIN * np.geomspace(
+        1.0, PAIR_ONSET_SPAN, int(round(PAIR_ONSET_NODES_PER_DECADE * np.log10(PAIR_ONSET_SPAN))) + 1)[1:]
+    g = np.unique(np.concatenate([t, onset, extra, pair_on]))
     return g[(g >= T_LO) & (g <= T_HI)]
 
 
@@ -92,8 +98,10 @@ def _brems_quantiles(Z, A, tk, cut, mass, n_eps=600):
     return np.interp(np.linspace(0.0, 1.0, N_U) * c[-1], c, s)
 
 
-def table(mats, cut, mass=MMU):
-    """SecTable of the materials (stacked in this order; lanes index them by `mat`) for secondaries above cut."""
+def table(mats, cut, mass=MMU, pair_xs="table", pair_table_cut=S.PAIR_MIN_ENERGY):
+    """SecTable of the materials (stacked in this order; lanes index them by `mat`) for secondaries above cut.
+    pair_xs and pair_table_cut: as xs and table_cut of musecondaries.pair_rate_per_mm (Geant4's lambda table by
+    default, or "model")."""
     t = _grid(cut, mass)
     atoms = [S._atoms(m) for m in mats]
     nel = max(len(a) for a in atoms)
@@ -107,7 +115,8 @@ def table(mats, cut, mass=MMU):
         rate[i, 0] = _delta_reduced(S.delta_rate_per_mm(m, t, cut, mass), delta_open_np(t, cut, mass))
         pb = np.stack([n * S.brems_xs_atom(t, Z, A, cut, mass) for Z, A, n in at])
         pp = np.stack([n * S.pair_xs_atom(t, Z, cut, mass) for Z, A, n in at])
-        rate[i, 1], rate[i, 2] = pb.sum(0), pp.sum(0)
+        rate[i, 1] = pb.sum(0)
+        rate[i, 2] = S.pair_rate_per_mm(m, t, cut, mass, xs=pair_xs, table_cut=pair_table_cut)
         for j, (Z, A, n) in enumerate(at):
             el_z[i, j] = Z
             for k, tk in enumerate(t):

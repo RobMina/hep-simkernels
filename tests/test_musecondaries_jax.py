@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 import jax.numpy as jnp                                                    # noqa: E402
 from hepsimkernels import materials as M                                   # noqa: E402
+from _g4_reference import G4_CU_EPLUS_CUT_MEV, G4_PAIR_CU                   # noqa: E402
 from hepsimkernels import musecondaries as S                               # noqa: E402
 from hepsimkernels import musecondaries_jax as SJ                          # noqa: E402
 
@@ -41,6 +42,25 @@ def test_rates_match_the_reference(tab):
         k, p = np.unravel_index(np.argmax(rel), rel.shape)
         assert rel.max() < 3e-3, f"{m.name}: {SJ.PROCESSES[p]} at T = {tk[k]:.6g} MeV off by {rel.max():.3g}"
         assert (r[~on] == 0).all() or np.abs(r[~on]).max() < 1e-3 * ref.max()
+
+
+def test_pair_rate_is_the_geant4_lambda_table():
+    """float64: the device pair rate is Geant4's muPairProd table (musec mode=xs), first bin included; with
+    pair_xs="model" it is the model's cross section."""
+    t, tab_g4, mod_g4 = np.array(G4_PAIR_CU).T
+    z = jnp.zeros(t.size, int)
+    r = np.asarray(SJ.rates(SJ.table([M.COPPER], G4_CU_EPLUS_CUT_MEV), jnp.asarray(t), z))[:, 2]
+    np.testing.assert_allclose(r, tab_g4, rtol=2e-3)
+    r = np.asarray(SJ.rates(SJ.table([M.COPPER], G4_CU_EPLUS_CUT_MEV, pair_xs="model"), jnp.asarray(t), z))[:, 2]
+    np.testing.assert_allclose(r, mod_g4, rtol=2e-3)
+
+
+def test_pair_rate_through_the_first_table_bin(tab):
+    """Dense in 0.85-1.3 GeV, where Geant4's table rises from zero: the device follows the reference."""
+    tk = np.geomspace(S.PAIR_TK_MIN * 1.002, 1300.0, 400)
+    for i, m in enumerate(MATS):
+        r = np.asarray(SJ.rates(tab, jnp.asarray(tk), jnp.full(tk.size, i)))[:, 2]
+        np.testing.assert_allclose(r, S.pair_rate_per_mm(m, tk, CUT), rtol=3e-3, err_msg=m.name)
 
 
 @pytest.mark.parametrize("tk", [2e3, 3e4])
@@ -123,6 +143,8 @@ tab = SJ.table([M.COPPER], 80.0)
 n = 100_000
 f32 = lambda a: jnp.asarray(a, jnp.float32)
 r = SJ.rates(tab, f32(np.geomspace(90.0, 1e7, 200)), jnp.zeros(200, int))
+rg = SJ.rates(SJ.table([M.COPPER], G4_CUT), f32(G4_T), jnp.zeros(len(G4_T), int))[:, 2]
+assert rg.dtype == np.float32
 t, c = jax.jit(SJ.sample_delta)(jax.random.PRNGKey(1), f32(np.full(n, 3e4)), 80.0)
 g, gc, z = jax.jit(SJ.sample_brems)(jax.random.PRNGKey(2), tab, f32(np.full(n, 6e4)), jnp.zeros(n, int))
 d = jax.jit(SJ.sample_pair)(jax.random.PRNGKey(3), tab, f32(np.full(n, 2e5)), jnp.zeros(n, int))
@@ -131,7 +153,7 @@ ke, pl = jax.jit(SJ.sample_decay)(jax.random.PRNGKey(5), jnp.asarray(pm))
 for a in (r, t, c, g, gc, d["ke_minus"], d["cos_plus"], ke, pl):
     assert a.dtype == np.float32, a.dtype
 assert bool(jnp.all(jnp.isfinite(r))) and float(t.min()) >= 80.0 * (1 - 1e-5)
-np.savez(OUT, r=np.asarray(r), t=np.asarray(t), g=np.asarray(g), em=np.asarray(d["ke_minus"]), ke=np.asarray(ke))
+np.savez(OUT, r=np.asarray(r), rg=np.asarray(rg), t=np.asarray(t), g=np.asarray(g), em=np.asarray(d["ke_minus"]), ke=np.asarray(ke))
 print("ok")
 '''
 
@@ -140,10 +162,13 @@ def test_float32_mode_matches_float64(tmp_path):
     env = {k: v for k, v in os.environ.items() if k != "HEPSIMK_DEVICE_FLOAT"}
     env["PYTHONPATH"] = str(ROOT)
     out = tmp_path / "f32.npz"
-    r = subprocess.run([sys.executable, "-c", f"OUT = {str(out)!r}\n" + FLOAT32], env=env, capture_output=True,
+    g4 = f"G4_CUT = {G4_CU_EPLUS_CUT_MEV!r}\nG4_T = {[t for t, _, _ in G4_PAIR_CU]!r}\n"
+    r = subprocess.run([sys.executable, "-c", f"OUT = {str(out)!r}\n" + g4 + FLOAT32], env=env, capture_output=True,
                        text=True, timeout=900)
     assert r.returncode == 0 and r.stdout.strip().endswith("ok"), r.stderr[-3000:]
     a = np.load(out)
+    # the pair rate in float32 is Geant4's lambda table (as musec mode=xs gave it)
+    np.testing.assert_allclose(a["rg"], [tab_ for _, tab_, _ in G4_PAIR_CU], rtol=5e-3)
     tk = np.geomspace(90.0, 1e7, 200).astype(np.float32).astype(float)     # the energies the device was given
     ref = np.stack([S.delta_rate_per_mm(M.COPPER, tk, CUT), S.brems_rate_per_mm(M.COPPER, tk, CUT),
                     S.pair_rate_per_mm(M.COPPER, tk, CUT)], -1)

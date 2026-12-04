@@ -17,7 +17,9 @@ each process above a secondary-energy cut, and the secondary's energy and direct
   cross sections on Z = 1, 4, 13, 29, 92, 1001 scaled-energy bins and 4 kinetic-energy bins per decade from 0.85 GeV
   to 100 TeV, linearly interpolated in ln Z between the tables that bracket the element, with the model's table
   choice: Z = 1, Z = 2-3 and Z > 92 take the Z = 92 table); the pair asymmetry uniform within the model's rmax; both
-  lepton angles from G4ModifiedMephi::SamplePairDirections (one azimuth, opposite).
+  lepton angles from G4ModifiedMephi::SamplePairDirections (one azimuth, opposite). The rate is by default the one
+  Geant4 tracks with, its lambda table (7 nodes per decade from 0.85 GeV, the first zero, spline), which lies below
+  the model's cross section between 0.85 and 1.2 GeV; xs="model" gives the model's (pair_rate_per_mm).
 * **Decay** (G4MuonDecayChannel, V-A without spin, the default muon decay table): the electron energy fraction and
   the electron-antineutrino fraction by the model's two rejection loops, an isotropic direction in the rest frame,
   then the boost to the muon's frame. `proper_time_before` gives the decay proper time conditioned to fall before a
@@ -61,6 +63,13 @@ PAIR_EMAX = 1.0e8                       # the model's high-energy limit: G4EmPar
 PAIR_Z = (1, 4, 13, 29, 92)             # ZDATPAIR
 PAIR_NBINY = 1000
 PAIR_BINS_PER_DECADE = 4
+# the muPairProd lambda table of G4VEnergyLossProcess (G4EmTableUtil::BuildLambdaTable): a G4PhysicsLogVector from
+# MinPrimaryEnergy (PAIR_TK_MIN) to G4EmParameters MaxKinEnergy, its first node set to zero ("start from null"),
+# lrint(n ln(emax / emin)) bins with n = 7 lrint(log10(MaxKinEnergy / MinKinEnergy)) / ln(MaxKinEnergy /
+# MinKinEnergy) (7 per decade), spline (G4PhysicsVector::FillSecondDerivatives, G4SplineType::Base)
+EM_MIN_KIN, EM_MAX_KIN = 1.0e-4, 1.0e8  # G4EmParameters MinKinEnergy (100 eV), MaxKinEnergy (100 TeV) [MeV]
+EM_LAMBDA_BINS_PER_DECADE = 7
+PAIR_XS = ("table", "model")            # pair_rate_per_mm: Geant4's lambda table (default) or the model's cross section
 _PR_X = np.array([0.0198550717512320, 0.1016667612931865, 0.2372337950418355, 0.4082826787521750,
                   0.5917173212478250, 0.7627662049581645, 0.8983332387068135, 0.9801449282487680])
 _PR_W = np.array([0.0506142681451880, 0.1111905172266870, 0.1568533229389435, 0.1813418916891810,
@@ -338,9 +347,98 @@ def pair_xs_atom(tkin, Z, cut, mass=MMU):
     return np.where(ok, np.maximum(cross * h, 0.0), 0.0)
 
 
-def pair_rate_per_mm(mat, tkin, cut, mass=MMU):
-    """Pairs with energy above cut per mm of the material."""
+def pair_model_rate_per_mm(mat, tkin, cut, mass=MMU):
+    """Pairs with energy above cut per mm of the material, from the model's cross section at tkin."""
     return sum(n * pair_xs_atom(tkin, Z, cut, mass) for Z, A, n in _atoms(mat))
+
+
+def g4_log_vector_nodes(emin, emax=EM_MAX_KIN, per_decade=EM_LAMBDA_BINS_PER_DECADE):
+    """Node energies [MeV] of the G4PhysicsLogVector of an energy-loss process's lambda table from emin."""
+    scale = per_decade * round(np.log10(EM_MAX_KIN / EM_MIN_KIN)) / np.log(EM_MAX_KIN / EM_MIN_KIN)
+    nbin = max(int(np.rint(scale * np.log(emax / emin))), 5)
+    e = np.exp(np.log(emin) + np.arange(nbin + 1) * (np.log(emax / emin) / nbin))
+    e[0], e[-1] = emin, emax
+    return e
+
+
+def g4_spline_second_derivatives(x, y):
+    """G4PhysicsVector::ComputeSecDerivative1 (the "not-a-knot" end conditions after Kvasov), line for line."""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    n = x.size - 1
+    d = np.zeros(n + 1)
+    u = np.zeros(n)
+    u[1] = (y[2] - y[1]) / (x[2] - x[1]) - (y[1] - y[0]) / (x[1] - x[0])
+    u[1] = 6.0 * u[1] * (x[2] - x[1]) / ((x[2] - x[0]) * (x[2] - x[0]))
+    d[1] = (2.0 * x[1] - x[0] - x[2]) / (2.0 * x[2] - x[0] - x[1])
+    for i in range(2, n - 1):
+        sig = (x[i] - x[i - 1]) / (x[i + 1] - x[i - 1])
+        p = sig * d[i - 1] + 2.0
+        d[i] = (sig - 1.0) / p
+        u[i] = (y[i + 1] - y[i]) / (x[i + 1] - x[i]) - (y[i] - y[i - 1]) / (x[i] - x[i - 1])
+        u[i] = 6.0 * u[i] / (x[i + 1] - x[i - 1]) - sig * u[i - 1] / p
+    sig = (x[n - 1] - x[n - 2]) / (x[n] - x[n - 2])
+    p = sig * d[n - 3] + 2.0
+    u[n - 1] = (y[n] - y[n - 1]) / (x[n] - x[n - 1]) - (y[n - 1] - y[n - 2]) / (x[n - 1] - x[n - 2])
+    u[n - 1] = 6.0 * sig * u[n - 1] / (x[n] - x[n - 2]) - (2.0 * sig - 1.0) * u[n - 2] / p
+    p = (1.0 + sig) + (2.0 * sig - 1.0) * d[n - 2]
+    d[n - 1] = u[n - 1] / p
+    for k in range(n - 2, 1, -1):
+        d[k] *= d[k + 1] - u[k] * (x[k + 1] - x[k - 1]) / (x[k + 1] - x[k])
+    d[n] = (d[n - 1] - (1.0 - sig) * d[n - 2]) / sig
+    sig = 1.0 - (x[2] - x[1]) / (x[2] - x[0])
+    d[1] *= d[2] - u[1] / (1.0 - sig)
+    d[0] = (d[1] - sig * d[2]) / (1.0 - sig)
+    return d
+
+
+def g4_log_vector_value(x, y, d, e):
+    """G4PhysicsVector::LogVectorValue with spline (Interpolation), clamped to the end values outside the nodes."""
+    e = np.asarray(e, float)
+    idx = np.clip(((np.log(np.clip(e, x[0], x[-1])) - np.log(x[0])) * ((x.size - 1) / np.log(x[-1] / x[0]))).astype(int),
+                  0, x.size - 2)
+    # the bin search of G4PhysicsVector::GetBin can land one off at a node; take the bin that holds e
+    idx = np.where((idx > 0) & (e < x[idx]), idx - 1, idx)
+    idx = np.where((idx < x.size - 2) & (e >= x[idx + 1]), idx + 1, idx)
+    x1, dl = x[idx], x[idx + 1] - x[idx]
+    b = (e - x1) / dl
+    res = y[idx] + b * (y[idx + 1] - y[idx])
+    res = res + b * (b - 1.0) * ((2.0 - b) * d[idx] + (1.0 + b) * d[idx + 1]) * (dl * dl / 6.0)
+    return np.where(e <= x[0], y[0], np.where(e >= x[-1], y[-1], res))
+
+
+def pair_lambda_table(mat, cut=PAIR_MIN_ENERGY, mass=MMU):
+    """(nodes, values, second derivatives) of Geant4's muPairProd lambda table [1/mm] for Geant4's e+ production
+    cut [MeV] (the model raises it to 4 m_e)."""
+    x = g4_log_vector_nodes(max(850.0, 8.0 * mass))
+    y = pair_model_rate_per_mm(mat, x, cut, mass)
+    y[0] = 0.0                                                   # start from null
+    return x, y, g4_spline_second_derivatives(x, y)
+
+
+def pair_table_factor(mat, tkin, table_cut=PAIR_MIN_ENERGY, mass=MMU):
+    """Geant4's lambda table over the model's cross section at tkin, for pairs above table_cut (Geant4's e+
+    production cut; below 4 m_e the model takes 4 m_e, so any lower cut gives the same factor)."""
+    tkin = np.asarray(tkin, float)
+    x, y, d = pair_lambda_table(mat, table_cut, mass)
+    tab = np.maximum(g4_log_vector_value(x, y, d, tkin), 0.0)
+    mod = pair_model_rate_per_mm(mat, tkin, table_cut, mass)
+    return np.where(mod > 0, tab / np.where(mod > 0, mod, 1.0), 0.0)
+
+
+def pair_rate_per_mm(mat, tkin, cut, mass=MMU, xs="table", table_cut=PAIR_MIN_ENERGY):
+    """Pairs with energy above cut per mm of the material.
+
+    xs="table" (default), as Geant4 tracks: Geant4 selects a pair from the process's lambda table above its
+    production cut (pair_lambda_table: nodes at 7 per decade from the model's 0.85 GeV threshold, the first set to
+    zero, spline in energy) and samples the pair energy from the model; so the rate above cut is the model's times
+    pair_table_factor at table_cut, Geant4's e+ production cut in the material (it matters only above 4 m_e =
+    2.04 MeV; at the default the factor is the same for every cut below that). In the first bin (0.85-1.19 GeV) the
+    factor is below 1 (0.63 at 0.99 GeV, 0.95 at 1.15 GeV); above 1.2 GeV it is within 1.1 % of 1.
+    xs="model": the model's cross section at tkin."""
+    if xs not in PAIR_XS:
+        raise ValueError(f"xs must be one of {PAIR_XS}")
+    rate = pair_model_rate_per_mm(mat, tkin, cut, mass)
+    return rate if xs == "model" else rate * pair_table_factor(mat, tkin, table_cut, mass)
 
 
 class PairTables:

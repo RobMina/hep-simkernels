@@ -13,6 +13,7 @@ from hepsimkernels import eloss as L                                       # noq
 from hepsimkernels import materials as M                                   # noqa: E402
 from hepsimkernels import muradiative as R                                 # noqa: E402
 from hepsimkernels import musecondaries as S                               # noqa: E402
+from _g4_reference import G4_CU_EPLUS_CUT_MEV, G4_PAIR_CU                   # noqa: E402
 
 MMU, ME = S.MMU, S.ME
 
@@ -241,3 +242,38 @@ def test_rotate_uz_matches_clhep_for_the_minus_z_axis():
     np.testing.assert_allclose(r[1], v[1])
     np.testing.assert_allclose(S.rotate_uz(u[2:], np.array([[0.0, 0.0, 1.0]]))[0], u[2])
     np.testing.assert_allclose(np.linalg.norm(r, axis=1), 1.0)
+
+
+def test_pair_rate_is_the_geant4_lambda_table():
+    """The default pair rate is Geant4's muPairProd table (first bin from zero at 0.85 GeV); xs="model" is the model."""
+    t, tab, mod = np.array(G4_PAIR_CU).T
+    np.testing.assert_allclose(S.pair_rate_per_mm(M.COPPER, t, G4_CU_EPLUS_CUT_MEV), tab, rtol=5e-4)
+    np.testing.assert_allclose(S.pair_rate_per_mm(M.COPPER, t, G4_CU_EPLUS_CUT_MEV, xs="model"), mod, rtol=5e-4)
+    with pytest.raises(ValueError):
+        S.pair_rate_per_mm(M.COPPER, t, 80.0, xs="spline")
+
+
+def test_pair_table_factor():
+    """Zero at the threshold, below 1 in the first bin, within 1.1 % of 1 above 1.2 GeV (the spline overshoots by
+    1.0 % at 1.27 GeV, as Geant4's own table does); any cut below 4 m_e gives the
+    factor at 4 m_e; above the table cut the rate is the model's times the factor."""
+    f = lambda t, c=S.PAIR_MIN_ENERGY: S.pair_table_factor(M.COPPER, np.asarray(t, float), c)
+    assert f(S.PAIR_TK_MIN) == 0.0 and f(800.0) == 0.0
+    first = f(np.geomspace(860.0, 1150.0, 40))
+    assert (first > 0).all() and (first < 1).all() and (np.diff(first) > 0).all()
+    np.testing.assert_allclose(f(np.geomspace(1250.0, 1e7, 300)), 1.0, atol=0.011)
+    t = np.geomspace(860.0, 1e5, 50)
+    np.testing.assert_array_equal(f(t, 0.5), f(t))
+    np.testing.assert_allclose(S.pair_rate_per_mm(M.COPPER, t, 80.0),
+                               S.pair_rate_per_mm(M.COPPER, t, 80.0, xs="model") * f(t), rtol=1e-12)
+
+
+def test_geant4_spline_follows_a_cubic():
+    """G4PhysicsVector's spline (ComputeSecDerivative1 and Interpolation) on log nodes follows a cubic: exactly at
+    the nodes, and to 1e-4 between them (its end conditions are not exact for a cubic; the first bins differ)."""
+    x = S.g4_log_vector_nodes(10.0, 1e4)
+    y = 2.0 + x - 3e-4 * x ** 2 + 1e-8 * x ** 3
+    e = np.geomspace(10.0, 1e4, 999)
+    np.testing.assert_allclose(S.g4_log_vector_value(x, y, S.g4_spline_second_derivatives(x, y), e),
+                               2.0 + e - 3e-4 * e ** 2 + 1e-8 * e ** 3, rtol=1e-4)
+    np.testing.assert_allclose(S.g4_log_vector_value(x, y, S.g4_spline_second_derivatives(x, y), x), y, rtol=1e-12)
