@@ -1,0 +1,8 @@
+{
+ "declared": "2026-12-04, before any campaign output",
+ "alpha": 0.001,
+ "rule": "two-sample chi2 per histogram (bins with >= 10 entries in both samples together) and z tests of the mean multiplicity and the gamma fraction, per held-out point; Bonferroni over every test of an arm; pass if the corrected minimum p >= alpha",
+ "arms_with_pass_line": ["null", "numpy", "device64", "device32"],
+ "no_pass_line": "the switches (library_off, bins5, bins2, bins1, scale_off): their cost is reported, not judged",
+ "cut_MeV_c": 80.0
+}

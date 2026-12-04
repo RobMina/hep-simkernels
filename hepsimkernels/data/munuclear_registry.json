@@ -1,0 +1,13 @@
+{
+ "entries": {
+  "core.munuclear.shieldingm1132@1": {
+   "content_hash": "e150a2167aa605effee199d30de108e5f6832176b5f0f633ae80d96cd3f16e0f",
+   "file": "munuclear_ShieldingM_11.3.2.npz",
+   "name": "core.munuclear.shieldingm1132",
+   "sha256": "19091c088d1281e25f2d3e71ea2c5dfc2637354b45cb19a4c6eaac5d12cbbd4e",
+   "url": "https://github.com/RobMina/hep-simkernels/releases/download/lib-core.munuclear.shieldingm1132-v1/munuclear_ShieldingM_11.3.2.npz",
+   "version": 1
+  }
+ },
+ "schema": 1
+}

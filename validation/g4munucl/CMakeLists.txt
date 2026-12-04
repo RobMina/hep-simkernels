@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.16)
+project(hepsimkernels_munucl CXX)
+find_package(Geant4 REQUIRED)
+add_executable(munucl munucl.cc)
+target_compile_features(munucl PRIVATE cxx_std_17)
+target_link_libraries(munucl PRIVATE ${Geant4_LIBRARIES})
+target_include_directories(munucl PRIVATE ${Geant4_INCLUDE_DIRS})
