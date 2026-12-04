@@ -174,6 +174,13 @@ def _conv_eps(key, tab, eg, par, elpm):
 
 def tsai_cost(key, tkin):
     """G4ModifiedTsai::SampleCosTheta; returns (cost, open)."""
+    cost, _, op = tsai_angle(key, tkin)
+    return cost, op
+
+
+def tsai_angle(key, tkin):
+    """G4ModifiedTsai::SampleCosTheta; returns (cost, 1 - cost, open), 1 - cost = 2 u^2 / umax^2 exact at small
+    angles in float32."""
     dt = tkin.dtype
     umax = 2.0 * (1.0 + tkin / ME)
     n = tkin.shape[0]
@@ -187,12 +194,14 @@ def tsai_cost(key, tkin):
 
     u, done = lax.fori_loop(0, TSAI_ROUNDS, body, (jnp.zeros(n, dt), jnp.zeros(n, bool)))
     u = jnp.minimum(u, umax)
-    return 1.0 - 2.0 * u * u / (umax * umax), ~done
+    omc = 2.0 * u * u / (umax * umax)
+    return 1.0 - omc, omc, ~done
 
 
 def sample_conv(key, tab, eg, mat, u=None):
-    """Conversion final state: dict of ke_minus, ke_plus, dir_minus, dir_plus, Z and open (lanes whose rejection
-    loops ran out of rounds)."""
+    """Conversion final state: dict of ke_minus, ke_plus, dir_minus, dir_plus, omc_minus, omc_plus (1 - cos of each
+    lepton's angle, which also sets the directions: exact at small angles in float32), Z and open (lanes whose
+    rejection loops ran out of rounds)."""
     dt = eg.dtype
     n = eg.shape[0]
     k = jax.random.split(key, 6)
@@ -207,10 +216,10 @@ def sample_conv(key, tab, eg, mat, u=None):
     ke_p = jnp.maximum(eg - em - ME, 0.0)
     u = jnp.tile(jnp.array([0.0, 0.0, 1.0], dt), (n, 1)) if u is None else u
     phi = (2.0 * np.pi) * jax.random.uniform(k[3], (n,), dtype=dt)
-    cm, om = tsai_cost(k[4], ke_m)
-    cp, opp = tsai_cost(k[5], ke_p)
-    return dict(ke_minus=ke_m, ke_plus=ke_p, dir_minus=SJ.direction(cm, phi, u),
-                dir_plus=SJ.direction(cp, phi + np.pi, u), Z=z, open=op | om | opp)
+    cm, wm, om = tsai_angle(k[4], ke_m)
+    cp, wp, opp = tsai_angle(k[5], ke_p)
+    return dict(ke_minus=ke_m, ke_plus=ke_p, dir_minus=SJ.direction(cm, phi, u, wm),
+                dir_plus=SJ.direction(cp, phi + np.pi, u, wp), omc_minus=wm, omc_plus=wp, Z=z, open=op | om | opp)
 
 
 # --- Compton ------------------------------------------------------------------------------------------------------
@@ -235,10 +244,11 @@ def sample_compton(key, eg, u=None):
         return jnp.where(done, eps, e), done | ok
 
     eps, done = lax.fori_loop(0, COMPTON_ROUNDS, body, (jnp.ones(n, dt), jnp.zeros(n, bool)))
-    cost = 1.0 - (1.0 - eps) / (eps * e0m)
+    omc = (1.0 - eps) / (eps * e0m)
+    cost = 1.0 - omc
     u = jnp.tile(jnp.array([0.0, 0.0, 1.0], dt), (n, 1)) if u is None else u
     phi = (2.0 * np.pi) * jax.random.uniform(jax.random.fold_in(key, COMPTON_ROUNDS + 1), (n,), dtype=dt)
-    dg = SJ.direction(cost, phi, u)
+    dg = SJ.direction(cost, phi, u, omc)
     e1 = eps * eg
     pe = eg[:, None] * u - e1[:, None] * dg
     pn = jnp.linalg.norm(pe, axis=1)[:, None]

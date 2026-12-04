@@ -172,13 +172,24 @@ def rates(tab, tkin, mat):
 
 # --- kinematics ---------------------------------------------------------------------------------------------------
 
-def mephi_cost(u, tkin, e_sec, mass=MMU):
-    """G4ModifiedMephi::SampleCosTheta."""
+def _mephi_theta(u, tkin, e_sec, mass):
     gam = 1.0 + tkin / mass
     rmax = gam * (0.5 * np.pi) * jnp.minimum(1.0, gam * mass / e_sec - 1.0)
     rmax2 = rmax * rmax
     x = u * rmax2 / (1.0 + rmax2)
-    return jnp.cos(jnp.sqrt(x / (1.0 - x)) / gam)
+    return jnp.sqrt(x / (1.0 - x)) / gam
+
+
+def mephi_cost(u, tkin, e_sec, mass=MMU):
+    """G4ModifiedMephi::SampleCosTheta."""
+    return jnp.cos(_mephi_theta(u, tkin, e_sec, mass))
+
+
+def mephi_omc(u, tkin, e_sec, mass=MMU):
+    """1 - cos of the same angle (same u), as 2 sin^2(theta / 2): it keeps angles far below sqrt(2 eps) of the float
+    (3.5e-4 rad in float32), where cos rounds to 1."""
+    s = jnp.sin(0.5 * _mephi_theta(u, tkin, e_sec, mass))
+    return 2.0 * s * s
 
 
 def rotate_uz(u, local):
@@ -195,16 +206,22 @@ def rotate_uz(u, local):
     return jnp.stack([rx, ry, rz], -1)
 
 
-def direction(cost, phi, u):
-    """Unit vectors at polar angle acos(cost), azimuth phi about the unit vectors u [n, 3]."""
-    sint = jnp.sqrt(jnp.clip((1.0 - cost) * (1.0 + cost), 0.0, None))
+def direction(cost, phi, u, omc=None):
+    """Unit vectors at polar angle acos(cost), azimuth phi about the unit vectors u [n, 3]. With omc (1 - cos of the
+    angle) the sine comes from it, exact at small angles in float32 (cost is then not used)."""
+    if omc is None:
+        sint = jnp.sqrt(jnp.clip((1.0 - cost) * (1.0 + cost), 0.0, None))
+    else:
+        sint = jnp.sqrt(jnp.clip(omc * (2.0 - omc), 0.0, None))
+        cost = 1.0 - omc
     return rotate_uz(u, jnp.stack([sint * jnp.cos(phi), sint * jnp.sin(phi), cost], -1))
 
 
 # --- delta rays ---------------------------------------------------------------------------------------------------
 
-def sample_delta(key, tkin, cut, mass=MMU):
-    """(kinetic energy, cos angle to the muon) of a delta above cut for each lane; (0, 1) where cut >= Tmax."""
+def sample_delta(key, tkin, cut, mass=MMU, with_omc=False):
+    """(kinetic energy, cos angle to the muon) of a delta above cut for each lane; (0, 1) where cut >= Tmax. With
+    with_omc, also 1 - cos of the angle (third element; 0 where cut >= Tmax), free of the cancellation in 1 - cos."""
     dt = tkin.dtype
     tiny = dprec.tiny_of(dt)
     tau = tkin / mass
@@ -256,7 +273,22 @@ def sample_delta(key, tkin, cut, mass=MMU):
     pmu = jnp.sqrt(tkin * (tkin + 2.0 * mass))
     pd = jnp.sqrt(t * (t + 2.0 * ME))
     cost = jnp.minimum(t * (tot + ME) / jnp.where(live, pd * pmu, 1.0), 1.0)
-    return jnp.where(live, t, 0.0), jnp.where(live, cost, 1.0)
+    if not with_omc:
+        return jnp.where(live, t, 0.0), jnp.where(live, cost, 1.0)
+    return jnp.where(live, t, 0.0), jnp.where(live, cost, 1.0), jnp.where(live, delta_omc(t, tkin, mass), 0.0)
+
+
+def delta_omc(t, tkin, mass=MMU):
+    """1 - cos of the kinematic delta angle, cos = T (E + me) / (p_delta p_mu), written without the cancellation:
+    (a^2 - b^2) / (a (a + b)) with a = p_delta p_mu, b = T (E + me) and a^2 - b^2 = T [2 me (p_mu^2 - T E) -
+    T (M^2 + me^2)]."""
+    tot = tkin + mass
+    p2 = tkin * (tkin + 2.0 * mass)
+    a = jnp.sqrt(t * (t + 2.0 * ME)) * jnp.sqrt(p2)
+    b = t * (tot + ME)
+    num = t * (2.0 * ME * (p2 - t * tot) - t * (mass * mass + ME * ME))
+    den = a * (a + b)
+    return jnp.clip(num / jnp.where(den > 0, den, 1.0), 0.0, 2.0)
 
 
 # --- bremsstrahlung -----------------------------------------------------------------------------------------------
@@ -270,9 +302,9 @@ def _pick_element(u, cum, j, w, mat):
     return jnp.minimum(jnp.sum(u[:, None] > cc, -1), cum.shape[1] - 1)
 
 
-def sample_brems(key, tab, tkin, mat):
+def sample_brems(key, tab, tkin, mat, with_omc=False):
     """(photon energy, cos angle to the muon, Z) of a brems photon above the table's cut; (0, 1, 0) below the
-    model's threshold or where cut >= tkin."""
+    model's threshold or where cut >= tkin. With with_omc, also 1 - cos of the angle (fourth element)."""
     dt = tkin.dtype
     cut = tab.cut
     live = (tkin > S.BREMS_TK_MIN) & (tkin > cut)
@@ -288,9 +320,11 @@ def sample_brems(key, tab, tkin, mat):
     s = (1 - f) * bs[mat, iel, node, k] + f * bs[mat, iel, node, k + 1]
     tk = jnp.where(live, tkin, 2.0 * cut)
     eps = cut * jnp.exp(s * jnp.log(tk / cut))
-    cost = mephi_cost(jax.random.uniform(ka, (n,), dtype=dt), tk, eps, tab.mass)
+    ua = jax.random.uniform(ka, (n,), dtype=dt)
+    cost = mephi_cost(ua, tk, eps, tab.mass)
     z = tab.el_z.astype(dt)[mat, iel]
-    return jnp.where(live, eps, 0.0), jnp.where(live, cost, 1.0), jnp.where(live, z, 0.0)
+    out = (jnp.where(live, eps, 0.0), jnp.where(live, cost, 1.0), jnp.where(live, z, 0.0))
+    return out + (jnp.where(live, mephi_omc(ua, tk, eps, tab.mass), 0.0),) if with_omc else out
 
 
 # --- pair production ----------------------------------------------------------------------------------------------
@@ -395,8 +429,8 @@ def sample_pair_energy(key, tab, tkin, z):
 
 
 def sample_pair(key, tab, tkin, mat):
-    """dict(ke_minus, ke_plus, cos_minus, cos_plus, phi, Z) of a pair above the table's cut (the positron at
-    azimuth phi + pi); zero energies where no pair is allowed."""
+    """dict(ke_minus, ke_plus, cos_minus, cos_plus, omc_minus, omc_plus, phi, Z) of a pair above the table's cut (the
+    positron at azimuth phi + pi; omc = 1 - cos, exact at small angles); zero energies where no pair is allowed."""
     dt = tkin.dtype
     n = tkin.shape[0]
     j, w = _node(tab, tkin)
@@ -415,11 +449,12 @@ def sample_pair(key, tab, tkin, mat):
     e_plus = eps_ - e_minus
     phi = (2.0 * np.pi) * jax.random.uniform(kf, (n,), dtype=dt)
     tk = jnp.where(live, tkin, 2.0 * S.PAIR_TK_MIN)
-    c_minus = mephi_cost(jax.random.uniform(k1, (n,), dtype=dt), tk, eps_, mass)
-    c_plus = mephi_cost(jax.random.uniform(k2, (n,), dtype=dt), tk, eps_, mass)
+    u1, u2 = jax.random.uniform(k1, (n,), dtype=dt), jax.random.uniform(k2, (n,), dtype=dt)
+    c_minus, c_plus = mephi_cost(u1, tk, eps_, mass), mephi_cost(u2, tk, eps_, mass)
     zf = lambda a, fill=0.0: jnp.where(live, a, fill)
     return dict(ke_minus=zf(jnp.maximum(e_minus - ME, 0.0)), ke_plus=zf(jnp.maximum(e_plus - ME, 0.0)),
-                cos_minus=zf(c_minus, 1.0), cos_plus=zf(c_plus, 1.0), phi=phi, Z=zf(z))
+                cos_minus=zf(c_minus, 1.0), cos_plus=zf(c_plus, 1.0), omc_minus=zf(mephi_omc(u1, tk, eps_, mass)),
+                omc_plus=zf(mephi_omc(u2, tk, eps_, mass)), phi=phi, Z=zf(z))
 
 
 # --- decay in flight ----------------------------------------------------------------------------------------------

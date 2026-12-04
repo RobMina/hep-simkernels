@@ -93,14 +93,23 @@ def _reject(rng, n, propose, accept):
 
 # --- shared kinematics ------------------------------------------------------------------------------------------------
 
-def mephi_cost(u, tkin, e_sec, mass=MMU):
-    """G4ModifiedMephi::SampleCosTheta: cos of the emission angle for a primary of kinetic energy tkin making a
-    secondary (or pair) of energy e_sec, from one uniform u."""
+def _mephi_theta(u, tkin, e_sec, mass):
     gam = 1.0 + tkin / mass
     rmax = gam * 0.5 * np.pi * np.minimum(1.0, gam * mass / e_sec - 1.0)
     rmax2 = rmax * rmax
     x = u * rmax2 / (1.0 + rmax2)
-    return np.cos(np.sqrt(x / (1.0 - x)) / gam)
+    return np.sqrt(x / (1.0 - x)) / gam
+
+
+def mephi_cost(u, tkin, e_sec, mass=MMU):
+    """G4ModifiedMephi::SampleCosTheta: cos of the emission angle for a primary of kinetic energy tkin making a
+    secondary (or pair) of energy e_sec, from one uniform u."""
+    return np.cos(_mephi_theta(u, tkin, e_sec, mass))
+
+
+def mephi_omc(u, tkin, e_sec, mass=MMU):
+    """1 - cos of the same angle (same u), as 2 sin^2(theta / 2)."""
+    return 2.0 * np.sin(0.5 * _mephi_theta(u, tkin, e_sec, mass)) ** 2
 
 
 def rotate_uz(u, local):
@@ -119,9 +128,15 @@ def rotate_uz(u, local):
     return np.stack([rx, ry, rz], axis=-1)
 
 
-def direction(cost, phi, u):
-    """Unit vectors at polar angle acos(cost) and azimuth phi about the unit vectors u [n, 3]."""
-    sint = np.sqrt(np.clip((1.0 - cost) * (1.0 + cost), 0.0, None))
+def direction(cost, phi, u, omc=None):
+    """Unit vectors at polar angle acos(cost) and azimuth phi about the unit vectors u [n, 3]; with omc (1 - cos of
+    the angle) the sine and cosine come from it."""
+    if omc is None:
+        sint = np.sqrt(np.clip((1.0 - cost) * (1.0 + cost), 0.0, None))
+    else:
+        omc = np.asarray(omc, float)
+        sint = np.sqrt(np.clip(omc * (2.0 - omc), 0.0, None))
+        cost = 1.0 - omc
     return rotate_uz(u, np.stack([sint * np.cos(phi), sint * np.sin(phi), cost], axis=-1))
 
 
@@ -166,9 +181,22 @@ def delta_rate_per_mm(mat, tkin, cut, mass=MMU):
     return mat.electron_density_per_mm3 * delta_xs_per_electron(tkin, cut, mass)
 
 
-def sample_delta(rng, tkin, cut, mass=MMU):
+def delta_omc(t, tkin, mass=MMU):
+    """1 - cos of the kinematic delta angle without the cancellation (musecondaries_jax.delta_omc)."""
+    t, tkin = np.asarray(t, float), np.asarray(tkin, float)
+    tot = tkin + mass
+    p2 = tkin * (tkin + 2.0 * mass)
+    a = np.sqrt(t * (t + 2.0 * ME)) * np.sqrt(p2)
+    b = t * (tot + ME)
+    num = t * (2.0 * ME * (p2 - t * tot) - t * (mass * mass + ME * ME))
+    den = a * (a + b)
+    return np.clip(num / np.where(den > 0, den, 1.0), 0.0, 2.0)
+
+
+def sample_delta(rng, tkin, cut, mass=MMU, with_omc=False):
     """G4MuBetheBlochModel::SampleSecondaries for deltas above cut: (kinetic energy [MeV], cos of the angle to the
-    muon). Lanes with no kinematically allowed delta (cut >= Tmax) return 0, 1."""
+    muon), and with with_omc 1 - cos of it. Lanes with no kinematically allowed delta (cut >= Tmax) return 0, 1
+    (and 0)."""
     tkin, cut = np.broadcast_arrays(np.asarray(tkin, float), np.asarray(cut, float))
     tkin, cut = tkin.ravel(), cut.ravel()
     n = tkin.size
@@ -198,7 +226,9 @@ def sample_delta(rng, tkin, cut, mass=MMU):
     pmu = np.sqrt(tkin * (tkin + 2.0 * mass))
     pd = np.sqrt(t * (t + 2.0 * ME))
     cost = np.minimum(t * (tot + ME) / np.where(live, pd * pmu, 1.0), 1.0)
-    return np.where(live, t, 0.0), np.where(live, cost, 1.0)
+    if not with_omc:
+        return np.where(live, t, 0.0), np.where(live, cost, 1.0)
+    return np.where(live, t, 0.0), np.where(live, cost, 1.0), np.where(live, delta_omc(t, tkin, mass), 0.0)
 
 
 # --- muBrems: photons -----------------------------------------------------------------------------------------------
@@ -237,9 +267,10 @@ def _choose_element(rng, mat, partial):
     return np.minimum((u[None, :] > c).sum(axis=0), partial.shape[0] - 1)
 
 
-def sample_brems(rng, mat, tkin, cut, mass=MMU):
+def sample_brems(rng, mat, tkin, cut, mass=MMU, with_omc=False):
     """G4MuBremsstrahlungModel::SampleSecondaries for photons above cut: (photon energy [MeV], cos of its angle to the
-    muon, Z of the element). Lanes below the model's threshold or with cut >= tkin return 0, 1, 0."""
+    muon, Z of the element). Lanes below the model's threshold or with cut >= tkin return 0, 1, 0. With with_omc, also 1 - cos of
+    the angle (fourth element)."""
     tkin, cut = np.broadcast_arrays(np.asarray(tkin, float), np.asarray(cut, float))
     tkin, cut = tkin.ravel(), cut.ravel()
     atoms = _atoms(mat)
@@ -277,8 +308,10 @@ def sample_brems(rng, mat, tkin, cut, mass=MMU):
         return (g * dxs(k, g) >= f1[k] * rng.random(k.size)) | ~live[k]
 
     (g,) = _reject(rng, tkin.size, propose, accept)
-    cost = mephi_cost(rng.random(tkin.size), tkin, np.where(live, g, 1.0), mass)
-    return np.where(live, g, 0.0), np.where(live, cost, 1.0), np.where(live, Zs, 0.0)
+    ua = rng.random(tkin.size)
+    cost = mephi_cost(ua, tkin, np.where(live, g, 1.0), mass)
+    out = (np.where(live, g, 0.0), np.where(live, cost, 1.0), np.where(live, Zs, 0.0))
+    return out + (np.where(live, mephi_omc(ua, tkin, np.where(live, g, 1.0), mass), 0.0),) if with_omc else out
 
 
 # --- muPairProd: e+e- pairs -----------------------------------------------------------------------------------------
@@ -485,11 +518,13 @@ def sample_pair(rng, mat, tkin, cut, mass=MMU):
     e_plus = eps_ - e_minus
     phi = 2.0 * np.pi * rng.random(tkin.size)
     tk_ = np.where(live, tkin, 2 * PAIR_TK_MIN)
-    c_minus = mephi_cost(rng.random(tkin.size), tk_, eps_, mass)
-    c_plus = mephi_cost(rng.random(tkin.size), tk_, eps_, mass)
+    u1 = rng.random(tkin.size)
+    u2 = rng.random(tkin.size)
+    c_minus, c_plus = mephi_cost(u1, tk_, eps_, mass), mephi_cost(u2, tk_, eps_, mass)
     z = lambda a, fill=0.0: np.where(live, a, fill)
     return dict(ke_minus=z(np.maximum(e_minus - ME, 0.0)), ke_plus=z(np.maximum(e_plus - ME, 0.0)),
-                cos_minus=z(c_minus, 1.0), cos_plus=z(c_plus, 1.0), phi=phi, Z=z(Zs))
+                cos_minus=z(c_minus, 1.0), cos_plus=z(c_plus, 1.0), omc_minus=z(mephi_omc(u1, tk_, eps_, mass)),
+                omc_plus=z(mephi_omc(u2, tk_, eps_, mass)), phi=phi, Z=z(Zs))
 
 
 # --- decay in flight ------------------------------------------------------------------------------------------------
