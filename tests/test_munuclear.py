@@ -234,7 +234,8 @@ def _points():
 def test_heldout_geant4_summaries(mu, z, tgev):
     """The default kernel against Geant4's held-out summary numbers at muon energies the library was not built on:
     mean multiplicity above 80 MeV/c and gamma fraction (z < 5 with both errors), quantiles of log10 eps / T, log10
-    E and log10 (1 - cos) to the muon (within 5 bootstrap errors plus 0.02)."""
+    E and log10 (1 - cos) to the muon (within 5 combined bootstrap errors plus 0.02). The kernel's bootstrap error is
+    scaled by the root of the design effect the record gives for its library reuse."""
     pt = next(p for p in _record()["points"] if p["muon"] == mu and p["z"] == z and p["T_GeV"] == tgev)
     g = pt["g4"]
     n = max(g["n"], 20_000)
@@ -248,10 +249,13 @@ def test_heldout_geant4_summaries(mu, z, tgev):
         f = (s.pdg == 22).mean()
         zf = (f - g["gamma_fraction"]) / np.hypot(g["err_gamma_fraction"], np.sqrt(f * (1 - f) / s.pdg.size))
         assert abs(zf) < 5
+    boot = np.random.default_rng(1)
+    deff = (pt["arms"].get("numpy") or {}).get("deff") or 1.0
     obs = dict(leps=np.log10(s.eps / tk), lE=np.log10(s.energy), lang=np.log10(np.maximum(1 - s.cos_mu, 1e-9)))
     for k, a in obs.items():
         if g[f"q_{k}"] is None or a.size < 100 or g[f"qerr_{k}"] is None:
             continue
         q = np.quantile(a, [0.1, 0.5, 0.9])
-        tol = 5 * np.asarray(g[f"qerr_{k}"]) + 0.02
+        qerr = np.std([np.quantile(boot.choice(a, a.size), [0.1, 0.5, 0.9]) for _ in range(40)], axis=0)
+        tol = 5 * np.hypot(np.asarray(g[f"qerr_{k}"]), qerr * np.sqrt(deff)) + 0.02
         assert np.all(np.abs(q - np.asarray(g[f"q_{k}"])) < tol), (k, q, g[f"q_{k}"])

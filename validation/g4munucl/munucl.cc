@@ -21,8 +21,8 @@
 // An event whose muon left the box without interacting is written as  E event 0 0 T_in T_in 0 0 1 0 ... (none seen).
 //
 // xs: Geant4's muonNuclear cross section per atom of each element (G4HadronicProcessStore::GetCrossSectionPerAtom)
-// for mu- at a log grid of kinetic energies, after a zero-event run: {"geant4", "physics_list", "rows": [[Z, T_MeV,
-// sigma_mm2, particle], ...]} for mu- and mu+.
+// for mu- and mu+ at a log grid of kinetic energies, after a zero-event run: {"geant4", "physics_list", "rows": [[Z,
+// T_MeV, sigma_mm2, particle], ...], "atomic_mass_amu"}.
 #include <cmath>
 #include <fstream>
 #include <iomanip>
