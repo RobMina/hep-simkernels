@@ -3,7 +3,7 @@
   "chi": {
    "dtype": "<f8",
    "shape": [
-    32,
+    37,
     57,
     32
    ]
@@ -23,7 +23,7 @@
   "sha256": {
    "dtype": "<U64",
    "shape": [
-    32
+    37
    ]
   },
   "source": {
@@ -33,7 +33,7 @@
   "z": {
    "dtype": "<i8",
    "shape": [
-    32
+    37
    ]
   }
  },
@@ -64,7 +64,7 @@
   }
  ],
  "config_hash": null,
- "content_hash": "3fd91f7f6f4d887c4baf87e7d26191609c074586c9bf186b461a914575da182e",
+ "content_hash": "d9364f7af08daa431059b041a5538cd5f0ca2e310b65eadb020825ec5ffd0136",
  "description": "Seltzer-Berger scaled bremsstrahlung cross section chi(Z, kappa, ln T) [mb] of G4EMLOW 8.6.1 brem_SB, for the elements of materials.ELEMENTS (array z), interpolated bilinearly and clamped to the nodes as G4Physics2DVector::Value.",
  "domain": {
   "coverage": "T from T_MIN (1 keV) to T_MAX (1 GeV); kappa and ln T clamped to the nodes",
@@ -160,6 +160,14 @@
     "sha256": "c54e5364d652aead75dd9d068510641cf3126c11c421a47294fde5331aed5c6b"
    },
    {
+    "file": "br15",
+    "sha256": "8b7076c90b1ba9f17f4587bc714745a35a815b205eec0df76a1da90f0f3e3d1b"
+   },
+   {
+    "file": "br16",
+    "sha256": "9b7bcf67a468eb245c656f0a9e8501114b9e7d785360927277ee26d6f0919d31"
+   },
+   {
     "file": "br17",
     "sha256": "b95a2e3aebbadb52975eeb64a1972ee1259643343e2cefb83a19b5bb6ea88f8d"
    },
@@ -178,6 +186,10 @@
    {
     "file": "br22",
     "sha256": "bc325f1c93d8106ee999a5109c42bf681b18027f1b6493bcb986e6cfc2e322af"
+   },
+   {
+    "file": "br23",
+    "sha256": "a02e7c6ad1c1d44928c2cdbc043928392db767bf7a18162822fd42259107cdf6"
    },
    {
     "file": "br24",
@@ -206,6 +218,14 @@
    {
     "file": "br39",
     "sha256": "6e6d0ba83abad43de936bd7a49567f7173d4496b660b31f8d566e5968984b69b"
+   },
+   {
+    "file": "br41",
+    "sha256": "541a8ca97013f52ed0ae9a6f7d345b7f500aad21394e7c77d0118f6a10b350ec"
+   },
+   {
+    "file": "br42",
+    "sha256": "3fe06031e3b6a90e3f3511366c6240d901ef2cc21c0d835ad8e62ec8daa9eefb"
    },
    {
     "file": "br47",
