@@ -165,23 +165,53 @@ def compare(ref, arm):
     return out
 
 
+def cluster_quantile_errors(a, mult, qq, rng, nb=100):
+    """Bootstrap errors of the quantiles qq of the per-secondary array a [m], resampling interactions (mult [n]
+    secondaries each, a ordered by interaction): the secondaries of one interaction are correlated."""
+    a, mult = np.asarray(a), np.asarray(mult)
+    start = np.cumsum(mult) - mult
+    bs = []
+    for _ in range(nb):
+        pick = rng.integers(0, mult.size, mult.size)
+        c = mult[pick]
+        idx = np.repeat(start[pick], c) + (np.arange(c.sum()) - np.repeat(np.cumsum(c) - c, c))
+        bs.append(np.quantile(a[idx], qq) if idx.size else np.full(len(qq), np.nan))
+    return np.nanstd(bs, axis=0)
+
+
+def cluster_fraction_error(flag, mult, rng, nb=100):
+    """Bootstrap error of the fraction of secondaries with flag [m], resampling interactions (mult [n])."""
+    flag, mult = np.asarray(flag, float), np.asarray(mult)
+    per = np.bincount(np.repeat(np.arange(mult.size), mult), weights=flag, minlength=mult.size)
+    f = []
+    for _ in range(nb):
+        pick = rng.integers(0, mult.size, mult.size)
+        f.append(per[pick].sum() / max(mult[pick].sum(), 1))
+    return float(np.std(f))
+
+
 def summary(ref):
-    """Geant4 summary numbers with statistical errors (for the unit tests)."""
+    """Geant4 summary numbers with statistical errors (for the unit tests). The errors of per-secondary numbers
+    (quantiles of log10 E and of the angle, the gamma fraction) resample whole interactions."""
     n = ref["mult"].size
     q = lambda a, qq: [float(x) for x in np.quantile(a, qq)] if a.size else None
     boot = np.random.default_rng(0)
-    def qerr(a, qq):
+    QQ = [0.1, 0.5, 0.9]
+
+    def qerr(a, per_secondary):
         if a.size < 20:
             return None
-        bs = [np.quantile(boot.choice(a, a.size), qq) for _ in range(40)]
+        if per_secondary:
+            return [float(x) for x in cluster_quantile_errors(a, ref["mult"], QQ, boot)]
+        bs = [np.quantile(boot.choice(a, a.size), QQ) for _ in range(100)]
         return [float(x) for x in np.std(bs, axis=0)]
     g = ref["gamma"]
     return dict(n=int(n), mean_mult=float(ref["mult"].mean()), err_mean_mult=float(ref["mult"].std() / np.sqrt(n)),
                 gamma_fraction=float(g.mean()) if g.size else None,
-                err_gamma_fraction=float(np.sqrt(g.mean() * (1 - g.mean()) / g.size)) if g.size else None,
-                q_leps=q(ref["leps"], [0.1, 0.5, 0.9]), qerr_leps=qerr(ref["leps"], [0.1, 0.5, 0.9]),
-                q_lE=q(ref["lE"], [0.1, 0.5, 0.9]), qerr_lE=qerr(ref["lE"], [0.1, 0.5, 0.9]),
-                q_lang=q(ref["lang"], [0.1, 0.5, 0.9]), qerr_lang=qerr(ref["lang"], [0.1, 0.5, 0.9]))
+                err_gamma_fraction=cluster_fraction_error(g, ref["mult"], boot) if g.size else None,
+                q_leps=q(ref["leps"], QQ), qerr_leps=qerr(ref["leps"], False),
+                q_lE=q(ref["lE"], QQ), qerr_lE=qerr(ref["lE"], True),
+                q_lang=q(ref["lang"], QQ), qerr_lang=qerr(ref["lang"], True))
 
 
 def heldout_points(run):
