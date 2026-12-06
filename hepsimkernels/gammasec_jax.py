@@ -219,7 +219,7 @@ def sample_conv(key, tab, eg, mat, u=None, model="option0", conversion_type=0, e
     ie = SJ._pick_element(jax.random.uniform(k[0], (n,), dtype=dt), tab.cv_cum.astype(dt), j, w, mat)
     par = tab.el_par[mat, ie]
     z = tab.el_z[mat, ie].astype(dt)
-    eps, op = _conv_eps(k[1], tab, eg, par, tab.e_lpm.astype(dt)[mat])
+    eps, op = _conv_eps(k[1], tab, eg, par, tab.e_lpm[mat].astype(dt))
     swap = jax.random.uniform(k[2], (n,), dtype=dt) > 0.5
     em = jnp.where(swap, 1.0 - eps, eps) * eg
     ke_m = jnp.maximum(em - ME, 0.0)
