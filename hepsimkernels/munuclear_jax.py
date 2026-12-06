@@ -161,7 +161,7 @@ def _partial_rates(tab, tkin, mat):
     nb = E.shape[0] - 1
     i = jnp.clip(jnp.searchsorted(E, tkin, side="right") - 1, 0, nb - 1)
     f = jnp.clip((tkin - E[i]) / (E[i + 1] - E[i]), 0.0, 1.0)
-    r = tab.xs_rate.astype(dt)[mat]                          # [n, nel, 61]
+    r = tab.xs_rate[mat].astype(dt)                          # [n, nel, 61]
     lo = jnp.take_along_axis(r, i[:, None, None], axis=2)[..., 0]
     hi = jnp.take_along_axis(r, (i + 1)[:, None, None], axis=2)[..., 0]
     above = r[..., N.XS_ABOVE]                               # Geant4's value above the last node
@@ -289,12 +289,11 @@ def sample(key, tab, tkin, u, mat, plus=None):
     if tab.select == "nearest":
         side = (jnp.where(act, eps, 0.0) >= N.BERTINI_MAX).astype(jnp.int32)
         a, b = tab.seg_lo[le, side], tab.seg_hi[le, side]
-        rln = tab.rec_ln.astype(dt)
 
         def step(i, lh):                                  # first record of [a, b) with ln eps >= leps
             lo, hi = lh
             mid = (lo + hi) // 2
-            go = (mid < hi) & (rln[jnp.minimum(mid, rln.shape[0] - 1)] < leps)
+            go = (mid < hi) & (tab.rec_ln[jnp.minimum(mid, tab.rec_ln.shape[0] - 1)].astype(dt) < leps)
             return jnp.where(go, mid + 1, lo), jnp.where(go, hi, jnp.maximum(mid, lo))
 
         pos, _ = lax.fori_loop(0, tab.search, step, (a, b))
@@ -312,9 +311,9 @@ def sample(key, tab, tkin, u, mat, plus=None):
     slot = jnp.arange(K, dtype=jnp.int32)[None, :]
     ok = (slot < rc[:, None]) & act[:, None]
     pi = jnp.clip(tab.rec_start[rec][:, None] + slot, 0, tab.prod_p.shape[0] - 1)
-    loc = tab.prod_p.astype(dt)[pi]                          # [n, K, 3]
+    loc = tab.prod_p[pi].astype(dt)                          # [n, K, 3] (gather, then cast)
     if tab.scale:
-        loc = loc * (eps / tab.rec_eps.astype(dt)[rec])[:, None, None]
+        loc = loc * (eps / tab.rec_eps[rec].astype(dt))[:, None, None]
     az = 2.0 * jnp.pi * jax.random.uniform(ka, (n,), dtype=dt)
     ca, sa = jnp.cos(az)[:, None], jnp.sin(az)[:, None]
     loc = jnp.stack([ca * loc[..., 0] - sa * loc[..., 1], sa * loc[..., 0] + ca * loc[..., 1], loc[..., 2]], -1)
