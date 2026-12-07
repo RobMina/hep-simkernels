@@ -53,7 +53,8 @@ class SecTable(NamedTuple):
     rate: object       # [nmat, 3, nT] secondaries above the cut per mm: delta / delta_open(T), brems, pair
     ne: object         # [nmat] electrons per mm3
     br_cum: object     # [nmat, nel, nT] cumulative element shares of the brems rate (last = 1 where the rate is > 0)
-    br_s: object       # [nmat, nel, nT, N_U] brems inverse CDF as s = ln(eps / cut) / ln(T / cut)
+    br_s: object       # [nZA, nT, N_U] brems inverse CDF as s = ln(eps / cut) / ln(T / cut), per distinct (Z, A)
+    br_el: object      # [nmat, nel] row of br_s of each element (0: padding)
     pr_cum: object     # [nmat, nel, nT] cumulative element shares of the pair rate
     el_z: object       # [nmat, nel] Z of each element (0: padding)
     pv: object         # [5, nE, nX] Geant4 pair tables (PairTables.v)
@@ -109,7 +110,9 @@ def table(mats, cut, mass=MMU, pair_xs="table", pair_table_cut=S.PAIR_MIN_ENERGY
     rate = np.zeros((nm, 3, nt))
     br_cum = np.ones((nm, nel, nt))
     pr_cum = np.ones((nm, nel, nt))
-    br_s = np.tile(np.linspace(0.0, 1.0, N_U), (nm, nel, nt, 1))
+    za = sorted({(Z, A) for at in atoms for Z, A, n in at})         # the quantiles depend on the element only
+    br_s = np.stack([[_brems_quantiles(Z, A, tk, cut, mass) for tk in t] for Z, A in za])
+    br_el = np.zeros((nm, nel), np.int32)
     el_z = np.zeros((nm, nel))
     for i, (m, at) in enumerate(zip(mats, atoms)):
         rate[i, 0] = _delta_reduced(S.delta_rate_per_mm(m, t, cut, mass), delta_open_np(t, cut, mass))
@@ -119,15 +122,14 @@ def table(mats, cut, mass=MMU, pair_xs="table", pair_table_cut=S.PAIR_MIN_ENERGY
         rate[i, 2] = S.pair_rate_per_mm(m, t, cut, mass, xs=pair_xs, table_cut=pair_table_cut)
         for j, (Z, A, n) in enumerate(at):
             el_z[i, j] = Z
-            for k, tk in enumerate(t):
-                br_s[i, j, k] = _brems_quantiles(Z, A, tk, cut, mass)
+            br_el[i, j] = za.index((Z, A))
         for src, dst in ((pb, br_cum), (pp, pr_cum)):
             tot = src.sum(0)
             c = np.cumsum(src, 0) / np.where(tot > 0, tot, 1.0)
             dst[i, :len(at)] = np.where(tot > 0, c, 1.0)
     pt = S.pair_tables(mass)
     return SecTable(jnp.asarray(np.log(t)), jnp.asarray(rate), jnp.asarray([m.electron_density_per_mm3 for m in mats]),
-                    jnp.asarray(br_cum), jnp.asarray(br_s), jnp.asarray(pr_cum), jnp.asarray(el_z),
+                    jnp.asarray(br_cum), jnp.asarray(br_s), jnp.asarray(br_el), jnp.asarray(pr_cum), jnp.asarray(el_z),
                     jnp.asarray(pt.v), jnp.asarray(pt.x), jnp.asarray(pt.ylog), float(pt.ymin), float(cut),
                     float(mass))
 
@@ -325,13 +327,13 @@ def sample_brems(key, tab, tkin, mat, with_omc=False):
     uq = jax.random.uniform(kq, (n,), dtype=dt) * (N_U - 1)
     k = jnp.minimum(jnp.floor(uq).astype(jnp.int32), N_U - 2)
     f = uq - k
-    bs = tab.br_s.astype(dt)
-    s = (1 - f) * bs[mat, iel, node, k] + f * bs[mat, iel, node, k + 1]
+    e = tab.br_el[mat, iel]                                   # gather, then cast: no copy of the whole table
+    s = (1 - f) * tab.br_s[e, node, k].astype(dt) + f * tab.br_s[e, node, k + 1].astype(dt)
     tk = jnp.where(live, tkin, 2.0 * cut)
     eps = cut * jnp.exp(s * jnp.log(tk / cut))
     ua = jax.random.uniform(ka, (n,), dtype=dt)
     cost = mephi_cost(ua, tk, eps, tab.mass)
-    z = tab.el_z.astype(dt)[mat, iel]
+    z = tab.el_z[mat, iel].astype(dt)
     out = (jnp.where(live, eps, 0.0), jnp.where(live, cost, 1.0), jnp.where(live, z, 0.0))
     return out + (jnp.where(live, mephi_omc(ua, tk, eps, tab.mass), 0.0),) if with_omc else out
 
@@ -445,7 +447,7 @@ def sample_pair(key, tab, tkin, mat):
     j, w = _node(tab, tkin)
     ke, kp, kr, kf, k1, k2 = jax.random.split(key, 6)
     iel = _pick_element(jax.random.uniform(ke, (n,), dtype=dt), tab.pr_cum.astype(dt), j, w, mat)
-    z = tab.el_z.astype(dt)[mat, iel]
+    z = tab.el_z[mat, iel].astype(dt)
     z = jnp.where(tkin > S.PAIR_TK_MIN, z, 0.0)
     eps = sample_pair_energy(kp, tab, tkin, z)
     live = eps > 0
