@@ -113,7 +113,8 @@ G4_ATOMIC_MASS = {1: 1.00794075267, 5: 10.8110164, 6: 12.01073638, 7: 14.0067689
                   19: 39.0982931613, 20: 40.078031641, 22: 47.86671733, 24: 51.996130137, 25: 54.938,
                   26: 55.845110798, 28: 58.6933251009, 29: 63.54564506, 30: 65.39552329, 39: 88.9058, 47: 107.86822,
                   50: 118.7101218, 51: 121.7598, 53: 126.904, 55: 132.905, 58: 140.11531077, 71: 174.9669518,
-                  74: 183.84161, 79: 196.967, 82: 207.217}
+                  74: 183.84161, 79: 196.967, 82: 207.217,
+                  15: 30.9738, 16: 32.06611426, 23: 50.941508, 41: 92.9064, 42: 95.93128646}
 
 
 def xs_table(Z, mass=MMU):
@@ -524,7 +525,7 @@ def fine_edges(lo=CUT_FIXED, hi=1.0e7):
 
 
 def build(shards, out, pool=1000, seed=1, pmin=20.0, release=None, sources=None, campaign=None, elements=None,
-          name=LIB_NAME, pool_low=None):
+          name=LIB_NAME, pool_low=None, version=1):
     """Write the library from training shards (munucl vertex outputs): per element and fine ln eps bin, up to `pool`
     interactions (`pool_low` in the bins below 10 GeV, default `pool`) drawn at random (seed) from those recorded;
     products above pmin [MeV/c] in the q frame."""
@@ -590,17 +591,18 @@ def build(shards, out, pool=1000, seed=1, pmin=20.0, release=None, sources=None,
                   rec_count=np.array(rec_count, np.int32), rec_tmu=np.array(rec_tmu, np.float32),
                   rec_a=np.array(rec_a, np.int16), prod_code=np.array(codes, np.int8),
                   prod_p=np.array(moms, np.float32).reshape(-1, 3), pmin=np.array(float(pmin)))
-    return LS.save(out, arrays, manifest_fields(arrays, nev, pool, seed, release, sources, campaign, name, pool_low))
+    return LS.save(out, arrays, manifest_fields(arrays, nev, pool, seed, release, sources, campaign, name, pool_low,
+                                                version))
 
 
-def manifest_fields(arrays, nev, pool, seed, release, sources, campaign, name=LIB_NAME, pool_low=None):
+def manifest_fields(arrays, nev, pool, seed, release, sources, campaign, name=LIB_NAME, pool_low=None, version=1):
     """Manifest fields of the library (hepsimlib.library.manifest)."""
     from hepsimlib.library.axes import Axis
     edges = arrays["ln_eps_edges"]
     zs = [int(z) for z in arrays["z"]]
     camp = campaign or {}
     return dict(
-        name=name, subsystem="core", version=1, kind="pool",
+        name=name, subsystem="core", version=int(version), kind="pool",
         description=("Electromagnetic final state (e+, e-, gamma with |p| above pmin, direct or from vertex decays "
                      "with c tau < 1 um) of the hadronic vertex of Geant4 11.3.2 muonNuclear (G4MuonVDNuclearModel, "
                      "ShieldingM): whole recorded interactions pooled per muon sign, element and bin of ln eps "
@@ -660,6 +662,7 @@ def main(argv=None):
     b.add_argument("--campaign", type=Path, default=None)
     b.add_argument("--elements", default=None, help="comma-separated Z to keep (default: all in the shards)")
     b.add_argument("--name", default=LIB_NAME)
+    b.add_argument("--version", type=int, default=1, help="library version (a new version: a new file name too)")
     r = sub.add_parser("register", help="write the registry entry of a built library (a GitHub release asset)")
     r.add_argument("library", type=Path)
     r.add_argument("--repository", default="RobMina/hep-simkernels")
@@ -679,7 +682,7 @@ def main(argv=None):
                entry_point="python3 -m hepsimkernels.munuclear build")
     el = None if a.elements is None else {int(x) for x in a.elements.split(",")}
     src = [f"{len(a.shards)} munucl vertex shards (campaign.py names)"]
-    build([str(s) for s in a.shards], a.out, a.pool, a.seed, a.pmin, rel, src, camp, el, a.name, a.pool_low)
+    build([str(s) for s in a.shards], a.out, a.pool, a.seed, a.pmin, rel, src, camp, el, a.name, a.pool_low, a.version)
 
 
 if __name__ == "__main__":

@@ -38,7 +38,12 @@
   71,
   74,
   79,
-  82
+  82,
+  15,
+  16,
+  23,
+  41,
+  42
  ],
  "elements_rule": "every element of hepsimkernels.materials.ELEMENTS (materials.register refuses any other)",
  "shard_events": 5000,
@@ -80,5 +85,6 @@
    5012.0
   ],
   "events": 10000
- }
+ },
+ "elements_note": "Z 15, 16, 23, 41, 42 appended in a second campaign (seeds by list index, so the first 32 keep theirs)"
 }
