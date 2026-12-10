@@ -27,9 +27,26 @@ table and the transports' range-out are consistent with the tables, not that the
 | Highland | 3 slabs, NumPy and device | 8 % |
 | device vs NumPy | layered world, 20000 tracks | stopped fraction within 4 sigma, stop depth within 2 % |
 
-## Result
+## Result (2026-12-10, CPU JAX; records `record_cpu_float64.json`, `record_cpu_float32.json`)
 
-Pending the first run (`run_uva.sbatch`, both device floats).
+| Check | float64 | float32 |
+|---|---|---|
+| `csda_range` | **fail**: worst 2.24 % (G4_Au, 10 GeV) | **fail**: same table, 2.24 % |
+| `stop_depth` | pass: worst 0.59 %, spread 3.0-4.0 % | pass: worst 0.59 %, spread 3.0-3.8 % |
+| `highland` | pass: worst 0.51 % | pass: worst 0.65 % |
+| `device_vs_numpy` | pass: stopped 0.2772 vs 0.2759 (sigma 0.0045), stop depth -0.13 % | pass: 0.2772 vs 0.2756, -0.43 % |
+
+`csda_range` fails as declared. Al, Si, Cu, air, Mylar and polystyrene are within 1.3 % over 200 MeV-10 GeV. The
+high-Z materials (W, Au, Pb, and CsI at 1.75 %) peak at 10 GeV, where the kernel's range is longer than the table's
+by 2.2 %. The PDG range integrates the total dE/dx, including radiative loss, which reaches several per cent of the
+ionisation loss in high-Z material at 10 GeV. The range table omits it by design: the transports apply radiative loss
+per step (`radiative=True`) and use the range table only near the end of the range, where radiative loss is
+negligible. `stop_depth` checks that use directly and passes. The criterion is left as declared; a range table
+with radiative loss would be a separate change.
+
+Throughput on one CPU node (2 cores, JAX on CPU) is no criterion and is not the device figure. NumPy on one core runs
+8060 (float64) and 7549 (float32) tracks/s. The device twin on CPU JAX runs 274 (float64) and 454 (float32) tracks/s
+warm, so it is not a CPU path. The GPU record is pending.
 
 ## Reproduce
 
