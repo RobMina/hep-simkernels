@@ -286,6 +286,9 @@ def world_loss(rng, o, d, p, world, band_edges_y, return_band_p=False, return_ta
     return_tail=True appends the single-scattering inputs per band: nuclear chi_c^2 [N, nbands] at the band's mean |p| and the
     chi_c^2-weighted form-factor angle theta_nuclear (msc_to_plane band_chic2, band_thn).
     return_band_len=True appends the path length in each band [N, nbands] (msc_to_plane band_len), after the tail outputs.
+    Draw order: the materials of a band draw their slab losses in the order of the column's dict, unless the world
+    carries mat_order (a list per band of material names; e.g. first appearance in the piece list, so a banded world
+    and the plain piece list give the same draws for a seed); materials of the band not named there draw after them.
     """
     edges = np.asarray(band_edges_y, float)
     y_plane = edges[-1]
@@ -314,7 +317,11 @@ def world_loss(rng, o, d, p, world, band_edges_y, return_band_p=False, return_ta
             for m, v in world_mod.column(band_pieces, (o + d * s_top[:, None])[act], d[act], seg[act]).items()}
         solid = np.zeros(len(p))
         cols = []
-        for name, c in col.items():
+        order = list(col)
+        if hasattr(world, "mat_order"):
+            named = [m for m in world.mat_order[k] if m in col]
+            order = named + [m for m in col if m not in named]
+        for name, c in ((m, col[m]) for m in order):
             if not c.any():
                 continue
             mat = piece_material(name)
