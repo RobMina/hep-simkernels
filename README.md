@@ -20,6 +20,9 @@ NumPy (the reference) and, where it runs on a device, in JAX with float32 and fl
 | `eslab`, `eslab_jax`, `slab_jax` | electron propagation through slabs (and a Pallas GPU kernel of the slab stepper) | the processes above, stepped |
 | `world`, `transport`, `crossings`, `geometry.annulus_jax` | GDML geometry as convex pieces, straight-line ray tracing, sliced slab loss and correlated multiple scattering, annular foils | - |
 | `ehelix` | helix and RK4 stepping in constant or mapped fields; G4BL-format field maps | - |
+| `xcom`, `xcom_jax` | photon mass attenuation from NIST XCOM element files (log-log, no value inside absorption-edge gaps or off the grid) and the uncollided survival weight | NIST XCOM v3.1 data |
+| `photon_source_jax` | bounded per-parent buffer of the bremsstrahlung births of `eslab_jax` lanes crossing slabs, with overflow and cap flags (a source diagnostic, not photon transport) | the `eslab` processes, stepped |
+| `geometry.annulus_exit`, `geometry.annulus_exit_jax` | straight-ray exit from inside a finite annular slab (first outward face, rim or hole) | - |
 | `materials` | NIST materials with density-effect and fluctuation parameters; `register()` for an experiment's own | G4NistMaterialBuilder, G4DensityEffectData, G4IonisParamMat |
 
 Bundled data: compact copies of G4EMLOW 8.6.1 `brem_SB` and of the G4MottData coefficients, each checked against
