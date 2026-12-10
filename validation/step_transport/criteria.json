@@ -1,0 +1,12 @@
+{
+  "comment": "Declared before any comparison was computed (2026-12-09). The record carries this file's sha256. Kinetic energies in MeV; a criterion is the largest |kernel / table - 1| over the set.",
+  "csda_range": {"kernel": "transport.csda_range (range_table: full restricted dE/dx, tcut=inf, integrated from 15 MeV/c)", "range": [200.0, 10000.0], "max_rel": 0.02,
+                 "note": "PDG CSDA range of the Groom-Mokhov-Striganov tables (total dE/dx); the kernel omits shell, higher-order and radiative corrections by design, so 10-200 MeV is reported only"},
+  "stop_depth": {"kernel": "transport.step_transport and transport_jax.StepTransport (float32, float64): mean stop depth of 2000 vertical muons in one slab", "T_MeV": [200.0, 500.0, 1000.0],
+                 "materials": ["G4_Al", "G4_Cu", "G4_Pb", "G4_POLYSTYRENE"], "max_rel": 0.03,
+                 "spread": [0.01, 0.08], "note": "spread = std / mean of the stop depth (range straggling 3.3 % plus the loss fluctuations)"},
+  "highland": {"kernel": "both transports: plane-projected exit-angle width after one slab of 0.02-0.2 X0", "max_rel": 0.08, "note": "closure on PDG eq. 34.15 (the model is Highland by construction)"},
+  "device_vs_numpy": {"stopped_fraction_sigma": 4.0, "mean_stop_depth_rel": 0.02,
+                      "note": "two-material layered world, 20000 tracks with spread angles and momenta: stopped fraction within 4 binomial sigma, mean stop depth of the stopped tracks within 2 %"},
+  "material_match": "a material whose hep-simkernels density or I differs from the table's by more than 1 % is reported without a pass line (as validation/estar_pdg)"
+}

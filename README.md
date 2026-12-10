@@ -19,6 +19,7 @@ NumPy (the reference) and, where it runs on a device, in JAX with float32 and fl
 | `gammasec`, `gammasec_jax` (`model="option4"`) | photon conversion with the full 5D final state (pair energies, lepton angles, nuclear or atomic-electron recoil), EM option 4 | G4BetheHeitler5DModel (on the G4PairProductionRelModel cross sections) |
 | `eslab`, `eslab_jax`, `slab_jax` | electron propagation through slabs (and a Pallas GPU kernel of the slab stepper) | the processes above, stepped |
 | `world`, `transport`, `crossings`, `geometry.annulus_jax` | GDML geometry as convex pieces, straight-line ray tracing, sliced slab loss and correlated multiple scattering, annular foils | - |
+| `transport` (`step_transport`), `transport_jax`, `world_jax` | material-only stepping transport through a world of convex pieces: straggled slab loss, CSDA range-out with range straggling, Highland kinks at each step's x/X0 centroid, polyline segments per track; device twin with fixed-shape batches and an x-z grid broadphase for worlds of thousands of pieces | - (loss and scattering from the models above) |
 | `ehelix` | helix and RK4 stepping in constant or mapped fields; G4BL-format field maps | - |
 | `materials` | NIST materials with density-effect and fluctuation parameters; `register()` for an experiment's own | G4NistMaterialBuilder, G4DensityEffectData, G4IonisParamMat |
 
@@ -59,7 +60,7 @@ in the tests, on CPU.
 
 Public-data validation in this repository: [stopping powers against NIST ESTAR and the PDG muon tables](validation/estar_pdg/README.md)
 (electrons pass; muon ionization above about 30 GeV and muon pair production in high-Z materials are open);
-[muon photonuclear e+-/gamma against held-out Geant4 runs](validation/g4munucl/README.md).
+[muon photonuclear e+-/gamma against held-out Geant4 runs](validation/g4munucl/README.md); [the stepping transport against the PDG CSDA ranges](validation/step_transport/README.md) (range table, stop depth of the NumPy and device transports, Highland closure, device against NumPy, throughput).
 
 ## Citing
 
