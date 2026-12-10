@@ -68,9 +68,9 @@ def test_two_body_massless_matches_numpy_given_the_same_angles():
             return costh if self.k == 1 else phi
     ref, _ = D.two_body_massless(Replay(), parent, MPI, MMU)
     np.testing.assert_allclose(mu, ref, rtol=1e-13, atol=1e-10)
-    # without the partner, the daughter is the same program output
+    # without the partner, the daughter is the same (eager: XLA may fuse differently, so to rounding)
     only = np.asarray(DJ.two_body_massless(kc, kp, parent, MPI, MMU, jnp.float64))
-    np.testing.assert_array_equal(only, mu)
+    np.testing.assert_allclose(only, mu, rtol=1e-13, atol=1e-10)
 
 
 def test_two_body_massless_distribution_in_flight():
