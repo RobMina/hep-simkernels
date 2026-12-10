@@ -232,6 +232,9 @@ def test_device_is_reproducible_and_fails_closed():
         _device(ps, mats, step=300.0, batch_size=128, seg_cap=1).run(o, d, np.full(len(p), 5000.0), 5)
     with pytest.raises(ValueError, match="no Material"):
         _device(ps, mats_of(EM.CONCRETE_MARS))
+    # the default buffer never exceeds what max_iter steps can fill (one segment per step plus the exit)
+    huge = _device(ps, mats, lo=np.array([-1e5, -1e5, -1e5]), step=5.0, max_iter=50)
+    assert huge.seg_cap == 51
 
 
 FLOAT32_CHECK = r'''

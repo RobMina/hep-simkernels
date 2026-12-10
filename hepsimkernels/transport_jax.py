@@ -134,7 +134,8 @@ class StepTransport:
     materials {name: Material}, the transport box [lo, hi], the step [mm]. Prepare once, then run() any number of
     track sets; batches of batch_size lanes run as one compiled program each.
 
-    seg_cap: polyline segments kept per track (each step closes at most one; default from the box diagonal); a track
+    seg_cap: polyline segments kept per track (each step closes at most one; default from the box diagonal, capped at
+    max_iter + 1 so a large box with a short step cannot size the buffers past what a track can fill); a track
     that would need more raises, as does a track still inside the box after max_iter steps (as step_transport).
     sampler: per-slice Urban sampler for slab_loss (default eloss_jax.sample_loss)."""
 
@@ -153,7 +154,8 @@ class StepTransport:
         self.lo, self.hi = np.asarray(lo, float), np.asarray(hi, float)
         self.step, self.batch_size, self.max_iter = float(step), int(batch_size), int(max_iter)
         diag = float(np.linalg.norm(self.hi - self.lo))
-        self.seg_cap = int(seg_cap) if seg_cap else int(np.ceil(1.5 * diag / self.step)) + 8
+        self.seg_cap = (int(seg_cap) if seg_cap
+                        else min(int(np.ceil(1.5 * diag / self.step)) + 8, self.max_iter + 1))
         self.radiative, self.sampler = bool(radiative), sampler
         self.consts = [ej.consts(m) for m in self.mats]
         self.x0 = [float(eloss.radiation_length_mm(m)) for m in self.mats]
