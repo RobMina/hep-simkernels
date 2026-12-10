@@ -27,7 +27,10 @@ table and the transports' range-out are consistent with the tables, not that the
 | Highland | 3 slabs, NumPy and device | 8 % |
 | device vs NumPy | layered world, 20000 tracks | stopped fraction within 4 sigma, stop depth within 2 % |
 
-## Result (2026-12-10, CPU JAX; records `record_cpu_float64.json`, `record_cpu_float32.json`)
+## Result (2026-12-10; records `record_mig_float64.json`, `record_mig_float32.json`)
+
+Device: a MIG 1g.24gb slice of an NVIDIA RTX PRO 6000 Blackwell (about 1/7 of the card); NumPy on one core of the
+same node.
 
 | Check | float64 | float32 |
 |---|---|---|
@@ -44,12 +47,21 @@ per step (`radiative=True`) and use the range table only near the end of the ran
 negligible. `stop_depth` checks that use directly and passes. The criterion is left as declared; a range table
 with radiative loss would be a separate change.
 
-Throughput on one CPU node (2 cores, JAX on CPU) is no criterion and is not the device figure. NumPy on one core runs
-8060 (float64) and 7549 (float32) tracks/s. The device twin on CPU JAX runs 274 (float64) and 454 (float32) tracks/s
-warm, so it is not a CPU path. The GPU record is pending.
+Throughput (no criterion; the layered world, 20000 tracks):
+
+| | float64 | float32 |
+|---|---|---|
+| NumPy, one core | 22,800 tracks/s | 23,100 tracks/s |
+| device, warm | 55,500 tracks/s (2.4x) | 79,800 tracks/s (3.5x) |
+| device, first call (compile) | 9.9 s | 8.0 s |
+
+This world has two slabs, so it measures the stepping, not the column. For a world of thousands of pieces the
+device's x-z grid (`world_jax.column_grid`) matters more: on a 12,913-piece world (27 materials, 500 mm steps) the
+same slice ran ~2,900 (float64) and ~13,000 (float32) tracks/s against ~400 for NumPy on one core.
 
 ## Reproduce
 
-    sbatch -A <account> -o <log> validation/step_transport/run_uva.sbatch <hep-simkernels> <hep-simlib> <image.sif>
-    python validation/step_transport/compare.py --report validation/step_transport/record_cpu_float64.json \
-        validation/step_transport/record_cpu_float32.json
+    PLAT=cuda TAG=mig sbatch -A <account> -p <gpu partition> --gres=gpu:1 -o <log> \
+        validation/step_transport/run_uva.sbatch <hep-simkernels> <hep-simlib> <image.sif>
+    python validation/step_transport/compare.py --report validation/step_transport/record_mig_float64.json \
+        validation/step_transport/record_mig_float32.json
