@@ -11,19 +11,30 @@ slowest lane of the whole call accepts; a lane's draw depends only on its key an
 stops updating a lane at that lane's end), so running lanes in chunks, each loop ending at its own slowest lane,
 gives the same draws. They use JAX private per-algorithm samplers; poisson_parts() / gamma_one() return None when this
 JAX has none (callers then fall back to the public samplers, which give the same draws).
+
+JAX is imported on first use (ReplayRandom and RecordRandom need none), and then x64 is turned on (64-bit keys and
+indices: the precision contract keeps x64 on in both modes).
 """
-import jax
-import jax.numpy as jnp
 import numpy as np
-from jax import lax, random
 
 from .. import precision
 
-jax.config.update("jax_enable_x64", True)   # 64-bit keys and indices (the precision contract: x64 on in both modes)
+_X64 = []
+
+
+def _jax():
+    import jax
+    if not _X64:
+        jax.config.update("jax_enable_x64", True)
+        _X64.append(True)
+    import jax.numpy as jnp
+    from jax import lax, random
+    return jax, jnp, lax, random
 
 
 def key_from(rng):
     """JAX key from one draw of the NumPy generator rng (integers in [0, 2**62))."""
+    _, _, _, random = _jax()
     return random.key(int(rng.integers(0, 2 ** 62)))
 
 
@@ -31,11 +42,13 @@ class DeviceRandom:
     """Independent JAX uniform stream (one split per call) with optional recording for a reference replay."""
 
     def __init__(self, seed, record=False, dtype=None):
+        _, _, _, random = _jax()
         self.key = random.key(int(seed))
         self.dtype = precision.FLOAT if dtype is None else dtype
         self.draws = [] if record else None
 
     def random(self, n):
+        _, _, _, random = _jax()
         self.key, key = random.split(self.key)
         out = random.uniform(key, (int(n),), dtype=self.dtype)
         if self.draws is not None:
@@ -73,6 +86,7 @@ class RecordRandom:
 
 
 def _private():
+    _jax()
     try:
         from jax._src.random import core as jr
     except ImportError:
@@ -97,6 +111,7 @@ def poisson_chunks(keys, mean, chunk):
     """vmap(random.poisson(k, m, dtype=int64)) over lanes (keys [n], mean [n]), bit for bit, by chunks of `chunk`
     lanes sorted by mean, each chunk running only the algorithm(s) its lanes use (Knuth below 10, rejection above).
     Needs poisson_parts()."""
+    jax, jnp, lax, random = _jax()
     knuth, rejection = poisson_parts()
     if not jnp.issubdtype(keys.dtype, jax.dtypes.prng_key):
         keys = random.wrap_key_data(keys)                # raw uint32 keys, wrapped as jax.random.poisson does
@@ -133,6 +148,7 @@ def gamma_kept(lanes, alpha, use, chunk):
     """Per-lane gamma draws gamma_one()(lanes[i], alpha[i]) on the lanes where use [n] is true, 0 elsewhere, in
     alpha's dtype: the values jax.random.gamma gives with those per-element keys, computed only on the kept lanes, in
     chunks of `chunk` lanes (kept lanes first, each group in lane order). lanes: typed keys [n]. Needs gamma_one()."""
+    jax, jnp, lax, _ = _jax()
     sampler = gamma_one()
     draw = alpha.dtype
     n = alpha.shape[0]

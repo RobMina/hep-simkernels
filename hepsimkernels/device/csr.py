@@ -3,18 +3,23 @@ entry) expanded in fixed-size blocks, without a per-group cap and without trunca
 
 prepare() builds a row CSR of sorted group identities (empty groups included); layout() takes the groups picked by
 each lane and their prefix sums; block() expands the flat rows [offset, offset + lanes) of that layout (an overflow
-is drained by more blocks). Integer arithmetic only, so the result is exact in either device float.
+is drained by more blocks). Integer arithmetic only, so the result is exact in either device float. JAX is imported
+on first use, with x64 on (64-bit indices: the precision contract keeps x64 on in both modes).
 """
-import jax
-import jax.numpy as jnp
 import numpy as np
 
-jax.config.update("jax_enable_x64", True)   # 64-bit indices (the precision contract: x64 on in both modes)
+
+def _jnp():
+    import jax
+    jax.config.update("jax_enable_x64", True)
+    import jax.numpy as jnp
+    return jnp
 
 
 def prepare(keys, group_count, keep=None):
     """Row CSR from sorted group identities keys [rows] in [0, group_count): offsets [group_count + 1] and the kept
     row indices (keep: bool mask of rows, default all)."""
+    jnp = _jnp()
     keys = np.asarray(keys, np.int64)
     if np.any(keys < 0) or np.any(keys >= group_count) or np.any(keys[1:] < keys[:-1]):
         raise ValueError("CSR requires sorted in-range group identities")
@@ -29,6 +34,7 @@ def prepare(keys, group_count, keep=None):
 def layout(csr, picks, valid):
     """Prefix sums of the complete rows of the picked groups (picks [m]; a pick < 0 or not valid takes none):
     starts, ends (inclusive cumulative counts) and total."""
+    jnp = _jnp()
     safe = jnp.clip(picks, 0, len(csr["offsets"]) - 2)
     starts = csr["offsets"][safe]
     counts = jnp.where(valid & (picks >= 0), csr["offsets"][safe + 1] - starts, 0)
@@ -38,6 +44,7 @@ def layout(csr, picks, valid):
 
 def block(csr, plan, offset, lanes):
     """Expand flat rows offset + lanes (lanes: arange of the block size): (pick index, CSR row, valid)."""
+    jnp = _jnp()
     pos = offset + lanes
     valid = pos < plan["total"]
     ix = jnp.minimum(jnp.searchsorted(plan["ends"], pos, side="right"), len(plan["ends"]) - 1)
