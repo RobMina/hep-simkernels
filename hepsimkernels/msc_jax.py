@@ -135,6 +135,7 @@ def thin_layer(key, c, x0_mm, p, u, length, active, n_slices=4, tcut=1.0, msc=Tr
     momentum over the layer (x/X0 = length / x0_mm, capped at 1e6 mm) for lanes that did not stop. c: Material or
     eloss_jax.MatConsts. Returns (p, u, stopped): stopped where the kinetic energy fell below t_stop [MeV]."""
     kl, km = jax.random.split(key)
+    c = eloss_jax.consts(c)
     dl = length / n_slices
     m = jnp.asarray(mass, p.dtype)
     pk = p
