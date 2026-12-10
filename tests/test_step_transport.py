@@ -110,6 +110,24 @@ def test_line_material_is_range_fraction_and_highland():
     np.testing.assert_allclose(sy, th * np.sqrt(lev2), rtol=1e-9)
 
 
+def _exit_in_two_steps():
+    """Air-only box 1000 mm deep below a vertical track: it leaves after exactly two 500 mm steps."""
+    ps = slab_world((EM.CONCRETE_MARS, -3000.0, -2000.0))          # below the box: no material on the path
+    lo = np.array([-5000.0, -1000.0, -5000.0])
+    o, d, p = vertical(4, 2000.0)
+    return ps, mats_of(EM.CONCRETE_MARS), lo, o, d, p
+
+
+def test_step_transport_max_iter_is_exact():
+    ps, mats, lo, o, d, p = _exit_in_two_steps()
+    seg, dist, pc, stopped = T.step_transport(np.random.default_rng(1), column_of(ps), mats, o, d, p, lo, HI,
+                                              step=500.0, max_iter=2)
+    np.testing.assert_allclose(dist, 1000.0)
+    assert not stopped.any()
+    with pytest.raises(RuntimeError, match="after 1 steps"):
+        T.step_transport(np.random.default_rng(1), column_of(ps), mats, o, d, p, lo, HI, step=500.0, max_iter=1)
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # device twin (float64 suite; float32 in a subprocess below)
 
@@ -288,6 +306,13 @@ def test_device_is_reproducible_and_fails_closed():
         _device(ps, mats, step=300.0, batch_size=128, seg_cap=1).run(o, d, np.full(len(p), 5000.0), 5)
     with pytest.raises(ValueError, match="no Material"):
         _device(ps, mats_of(EM.CONCRETE_MARS))
+    # max_iter is exact: a track that leaves on the last allowed step is done, one step fewer raises
+    ps2, mats2, lo2, o2, d2, p2 = _exit_in_two_steps()
+    _, dist2, _, stopped2 = _device(ps2, mats2, lo=lo2, step=500.0, max_iter=2).run(o2, d2, p2, 1)
+    np.testing.assert_allclose(dist2, 1000.0)
+    assert not stopped2.any()
+    with pytest.raises(RuntimeError, match="after 1 steps"):
+        _device(ps2, mats2, lo=lo2, step=500.0, max_iter=1).run(o2, d2, p2, 1)
     # the default buffer never exceeds what max_iter steps can fill (one segment per step plus the exit)
     huge = _device(ps, mats, lo=np.array([-1e5, -1e5, -1e5]), step=5.0, max_iter=50)
     assert huge.seg_cap == 51
@@ -327,6 +352,17 @@ d /= np.linalg.norm(d, axis=1)[:, None]
 seg, dist, pc, stopped = TJ.StepTransport(ps, mats_of(EM.CONCRETE_MARS), blo, bhi, step=500.0, batch_size=512,
                                           max_iter=20).run(o, d, np.full(n, 12000.0), 6)
 assert not stopped.any() and dist.max() < 5.0, dist.max()
+# the line summary in float32: a thin skin just before the end of a 10 m line (the lever term must not cancel)
+ps = slab_world((EM.CONCRETE_MARS, -9950.0, -9940.0))
+mats = mats_of(EM.CONCRETE_MARS)
+o, d, p = vertical(64, 5000.0)
+o[:, 0] = np.linspace(-3000.0, 3000.0, 64)
+t = np.full(64, 10000.0)
+llo, lhi = np.array([-5000.0, -12000.0, -5000.0]), HI
+got = TJ.StepTransport(ps, mats, llo, lhi, batch_size=64).line_material(o, d, p, t)
+ref = T.line_material(lambda a, b, c: ps.column(a, b, c, moments=True), mats, o, d, p, t)
+for g, r in zip(got, ref):
+    assert np.isfinite(g).all() and np.abs(g / r - 1).max() < 1e-3, np.abs(g / r - 1).max()
 # the grid column in float32: no pair lost to the rounding of the cell it counts in
 from hepsimkernels import world_jax as WJ
 from test_step_transport import _crowded_world
