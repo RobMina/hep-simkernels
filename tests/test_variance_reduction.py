@@ -167,9 +167,13 @@ def test_decay_streams_add_up_to_the_analog_decay_rate():
 
 
 def test_mudif_stream_quick():
-    """Per PR: the forced-decay stream decays every muon within the window, copied, at the stream weight."""
+    """Per PR: the forced-decay stream decays every muon within the window, copied, at the stream weight. The decay is
+    drawn anywhere in the window (50 ns of proper time), so the path must hold the whole window: 60 m of air at 300 MeV
+    is ~54 ns (a shorter path lets the muon leave undecayed, which is correct, not a failure)."""
     rng = np.random.default_rng(8)
-    path = V.Path.line([(3, "Elsewhere", 4000.0)])
+    path = V.Path.line([(3, "Elsewhere", 60000.0)])
+    p = np.sqrt(300.0 * (300.0 + 2 * V.MMU))
+    assert 60000.0 * V.MMU / (p * V.C_MM_NS) > WINDOW
     for _ in range(20):
         r = _run(rng, path, 300.0, stream="mudif", step_max=4000.0, photonuclear="mean_loss")
         m = r.sec["process"] == V.DECAY
