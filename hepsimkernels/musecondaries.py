@@ -415,11 +415,23 @@ def pair_lambda_table(mat, cut=PAIR_MIN_ENERGY, mass=MMU):
     return x, y, g4_spline_second_derivatives(x, y)
 
 
+_LAMBDA_TABLES = {}
+
+
+def _lambda_table(mat, cut, mass):
+    """pair_lambda_table, built once per material (by content), cut and mass."""
+    key = (mat.name, mat.rho, mat.I_eV, tuple(sorted(mat.fractions.items())), mat.sternheimer, mat.state,
+           float(cut), float(mass))
+    if key not in _LAMBDA_TABLES:
+        _LAMBDA_TABLES[key] = pair_lambda_table(mat, cut, mass)
+    return _LAMBDA_TABLES[key]
+
+
 def pair_table_factor(mat, tkin, table_cut=PAIR_MIN_ENERGY, mass=MMU):
     """Geant4's lambda table over the model's cross section at tkin, for pairs above table_cut (Geant4's e+
     production cut; below 4 m_e the model takes 4 m_e, so any lower cut gives the same factor)."""
     tkin = np.asarray(tkin, float)
-    x, y, d = pair_lambda_table(mat, table_cut, mass)
+    x, y, d = _lambda_table(mat, table_cut, mass)
     tab = np.maximum(g4_log_vector_value(x, y, d, tkin), 0.0)
     mod = pair_model_rate_per_mm(mat, tkin, table_cut, mass)
     return np.where(mod > 0, tab / np.where(mod > 0, mod, 1.0), 0.0)

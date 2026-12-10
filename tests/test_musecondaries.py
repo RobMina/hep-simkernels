@@ -277,3 +277,18 @@ def test_geant4_spline_follows_a_cubic():
     np.testing.assert_allclose(S.g4_log_vector_value(x, y, S.g4_spline_second_derivatives(x, y), e),
                                2.0 + e - 3e-4 * e ** 2 + 1e-8 * e ** 3, rtol=1e-4)
     np.testing.assert_allclose(S.g4_log_vector_value(x, y, S.g4_spline_second_derivatives(x, y), x), y, rtol=1e-12)
+
+
+def test_pair_lambda_table_built_once():
+    """musecondaries.pair_table_factor caches Geant4's lambda table per material (by content), cut and mass: the same
+    factor as a fresh table, and one build per key."""
+    x, y, d = S.pair_lambda_table(M.LEAD)
+    tk = np.geomspace(900.0, 1e6, 50)
+    tab = np.maximum(S.g4_log_vector_value(x, y, d, tk), 0.0)
+    mod = S.pair_model_rate_per_mm(M.LEAD, tk, S.PAIR_MIN_ENERGY)
+    ref = np.where(mod > 0, tab / np.where(mod > 0, mod, 1.0), 0.0)
+    np.testing.assert_array_equal(S.pair_table_factor(M.LEAD, tk), ref)
+    n = len(S._LAMBDA_TABLES)
+    S.pair_table_factor(M.LEAD, tk)
+    S.pair_rate_per_mm(M.LEAD, tk, 80.0)
+    assert len(S._LAMBDA_TABLES) == n
