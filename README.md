@@ -19,6 +19,7 @@ NumPy (the reference) and, where it runs on a device, in JAX with float32 and fl
 | `gammasec`, `gammasec_jax` (`model="option4"`) | photon conversion with the full 5D final state (pair energies, lepton angles, nuclear or atomic-electron recoil), EM option 4 | G4BetheHeitler5DModel (on the G4PairProductionRelModel cross sections) |
 | `eslab`, `eslab_jax`, `slab_jax` | electron propagation through slabs (and a Pallas GPU kernel of the slab stepper) | the processes above, stepped |
 | `world`, `transport`, `crossings`, `geometry.annulus_jax` | GDML geometry as convex pieces, straight-line ray tracing, sliced slab loss and correlated multiple scattering, annular foils | - |
+| `csg`, `csg_jax` | exact analytic CSG navigation of GDML solids (tubes and phi sectors, constant-radius cones, boxes, xtru, booleans; tori as envelopes): envelope membership and safety, exact straight-chord material lengths split at every surface root; the GDML materials with their own isotope Z, A | - |
 | `ehelix` | helix and RK4 stepping in constant or mapped fields; G4BL-format field maps | - |
 | `materials` | NIST materials with density-effect and fluctuation parameters; `register()` for an experiment's own | G4NistMaterialBuilder, G4DensityEffectData, G4IonisParamMat |
 
