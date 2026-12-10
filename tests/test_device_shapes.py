@@ -143,7 +143,7 @@ def test_batch_bounds():
     assert (2, 52) in budget.batch_bounds(ev, est, budget=10)
     assert budget.batch_bounds(ev, est) == [(0, len(ev))]
     assert budget.batch_bounds(ev, est, budget=1e9, max_items=4) == [(0, 2), (2, 52), (52, 56)]
-    assert budget.batch_bounds(np.zeros(0, int), np.zeros(0)) == []
+    assert budget.batch_bounds(np.zeros(0, int), np.zeros(0)) == [(0, 0)]   # one empty batch, as the copies gave
 
 
 def test_host_modules_import_without_jax():
