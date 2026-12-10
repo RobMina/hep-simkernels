@@ -448,17 +448,20 @@ def box_exit(o, d, lo, hi):
 def line_material(column, mats, o, d, p, t):
     """Material met along o + s d, s in [0, t]: (sum of path / CSDA range at |p|, plane-projected Highland angle,
     Highland lateral displacement [mm] at s = t). column(o, d, t) -> {name: (L, int s ds, int s^2 ds)} (a
-    world.PieceSet's column(..., moments=True)); mats: {name: Material}."""
-    col = column(o, d, t)
+    world.PieceSet's column(..., moments=True)); mats: {name: Material}. The column is taken along the reversed line
+    from the end point, so its second moment is the lever term int (t - s)^2 ds directly (expanding it about the start,
+    t^2 L - 2 t m1 + m2, cancels catastrophically in float32 for material near the end of a long line)."""
+    o, d, t = np.asarray(o, float), np.asarray(d, float), np.asarray(t, float)
+    col = column(o + d * t[:, None], -d, t)
     n = len(np.asarray(p))
     f, X, lev2 = np.zeros(n), np.zeros(n), np.zeros(n)
-    for m, (L, m1, m2) in col.items():
+    for m, (L, _, m2) in col.items():
         x0 = eloss.radiation_length_mm(mats[m])
         f += L / csda_range(mats[m], p)
         X += L / x0
-        lev2 += (t * t * L - 2 * t * m1 + m2) / x0
+        lev2 += m2 / x0
     var = highland_var_increment(p, 0.0, X)
-    return f, np.sqrt(var), np.sqrt(var * np.where(X > 0, lev2 / np.maximum(X, 1e-30), 0.0))
+    return f, np.sqrt(var), np.sqrt(var * np.where(X > 0, np.maximum(lev2, 0.0) / np.maximum(X, 1e-30), 0.0))
 
 
 def step_transport(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400, radiative=True):
@@ -562,8 +565,9 @@ def step_transport(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400,
             pos[q] += dirn[q] * rest[:, None]
             dist[q] += rest
         active = a[pc[a] > 1.0]
-    else:
-        raise RuntimeError(f"step_transport: tracks still inside the box after {max_iter} steps")
+    else:                                                   # a track that left on the last allowed step is done
+        if len(active) and (box_exit(pos[active], dirn[active], lo, hi) > 1e-6).any():
+            raise RuntimeError(f"step_transport: tracks still inside the box after {max_iter} steps")
     op = np.flatnonzero(~stopped)                           # open segments of the tracks that left: to the box exit
     if len(op):
         rows.append((op, seg_start[op].copy(), dirn[op].copy(), (dist[op] - seg_dist[op]) +

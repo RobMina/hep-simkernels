@@ -174,7 +174,7 @@ class StepTransport:
         self.lo, self.hi = np.asarray(lo, float), np.asarray(hi, float)
         self.step, self.batch_size, self.max_iter = float(step), int(batch_size), int(max_iter)
         diag = float(np.linalg.norm(self.hi - self.lo))
-        self.seg_cap = (int(seg_cap) if seg_cap
+        self.seg_cap = (int(seg_cap) if seg_cap is not None
                         else min(int(np.ceil(1.5 * diag / self.step)) + 8, self.max_iter + 1))
         self.radiative, self.sampler = bool(radiative), sampler
         self.consts = [ej.consts(m) for m in self.mats]
@@ -199,14 +199,16 @@ class StepTransport:
         return WJ.column(o, d, length, *world[:4], len(self.names), moments=True)
 
     def _line(self, o, d, p, t, world, tg, rg):
-        m0, m1, m2 = self._column(world, o, d, t, dense=True)
+        # the column of the reversed line from the end point: its second moment is the lever term int (t - s)^2 ds
+        # itself (as transport.line_material; the expansion about the start cancels in float32)
+        m0, _, m2 = self._column(world, o + d * t[:, None], -d, t, dense=True)
         f, X, lev2 = jnp.zeros_like(p), jnp.zeros_like(p), jnp.zeros_like(p)
         for j, x0 in enumerate(self.x0):
             f += m0[:, j] / jnp.maximum(csda_range(tg[j], rg[j], p), 1e-30)
             X += m0[:, j] / x0
-            lev2 += (t * t * m0[:, j] - 2 * t * m1[:, j] + m2[:, j]) / x0
+            lev2 += m2[:, j] / x0
         var = highland_var_increment(p, 0., X)
-        return f, jnp.sqrt(var), jnp.sqrt(var * jnp.where(X > 0, lev2 / jnp.maximum(X, 1e-30), 0.))
+        return f, jnp.sqrt(var), jnp.sqrt(var * jnp.where(X > 0, jnp.maximum(lev2, 0.) / jnp.maximum(X, 1e-30), 0.))
 
     def _batch(self, key, o, d, p, valid, world, tg, rg, lo, hi):
         n, S, M = o.shape[0], self.seg_cap, len(self.names)
@@ -312,7 +314,9 @@ class StepTransport:
         op = ~stopped
         bufs, nseg, over = append(bufs, nseg, over, op,
                                   (s_start, dirn, (dist - s_dist) + box_exit(pos, dirn, lo, hi), s_p, s_dist))
-        return bufs, nseg, dist, pc, stopped, over, jnp.any(active & valid)
+        # still inside: a lane that left the box on the last allowed step is done, not stuck
+        rem, open_ = box_exit_gap(pos, dirn, lo, hi)
+        return bufs, nseg, dist, pc, stopped, over, jnp.any(active & valid & (rem > 1e-6) & open_)
 
     # -- host drivers ----------------------------------------------------------------------------------------------
 
