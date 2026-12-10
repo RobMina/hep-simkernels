@@ -27,7 +27,7 @@ GDML = """<?xml version="1.0"?>
   <volume name="HoledLV"><materialref ref="G4_Al0xabc"/><solidref ref="Holed"/></volume>
   <volume name="HallLV"><materialref ref="G4_AIR0x1"/><solidref ref="Hall"/>
    <physvol><volumeref ref="SlabLV"/><position name="p1" x="0" y="1000" z="0"/></physvol>
-   <physvol><volumeref ref="PipeLV"/><position name="p2" x="0" y="-1500" z="0"/></physvol>
+   <physvol><volumeref ref="PipeLV"/><position name="p2" x="0" y="-5000" z="0"/></physvol>
   </volume>
   <volume name="WorldLV"><materialref ref="G4_AIR0x1"/><solidref ref="World"/>
    <physvol><volumeref ref="HallLV"/></physvol>

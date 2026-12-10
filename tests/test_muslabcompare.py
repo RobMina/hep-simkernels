@@ -21,7 +21,7 @@ def test_fast_exits_on_the_face_and_loses_energy(sliced, tail):
     np.testing.assert_allclose(np.linalg.norm(d, axis=1), 1.0, rtol=1e-12)
     s = MS.summarise(ok, p, d, pos)
     assert s["survival"] == pytest.approx(ok.mean()) and len(s["angle_mrad_q50_q90_q99"]) == 3
-    assert 1.0 < s["angle_mrad_q50_q90_q99"][0] < 20.0
+    assert 5.0 < s["angle_mrad_q50_q90_q99"][0] < 40.0   # Highland ~16 mrad projected
 
 
 def test_fast_repeats_for_a_seed():
