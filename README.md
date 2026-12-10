@@ -20,6 +20,7 @@ NumPy (the reference) and, where it runs on a device, in JAX with float32 and fl
 | `eslab`, `eslab_jax`, `slab_jax` | electron propagation through slabs (and a Pallas GPU kernel of the slab stepper) | the processes above, stepped |
 | `world`, `transport`, `crossings`, `geometry.annulus_jax` | GDML geometry as convex pieces, straight-line ray tracing, sliced slab loss and correlated multiple scattering, annular foils | - |
 | `ehelix` | helix and RK4 stepping in constant or mapped fields; G4BL-format field maps | - |
+| `decays`, `decays_jax` | decay kinematics: mass and lifetime tables by PDG code, proper lifetimes, isotropic directions, boosts, two-body and flat three-body decays at rest, pi -> mu nu in flight, table-driven decays of parents in flight (channels and branching ratios are data) | G4PionMinusDecay / G4KaonDecay kinematics (two-body exact; three-body as uniform phase space, no matrix element) |
 | `materials` | NIST materials with density-effect and fluctuation parameters; `register()` for an experiment's own | G4NistMaterialBuilder, G4DensityEffectData, G4IonisParamMat |
 
 Bundled data: compact copies of G4EMLOW 8.6.1 `brem_SB` and of the G4MottData coefficients, each checked against
