@@ -16,25 +16,14 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import re
 import time
 from pathlib import Path
 
 import numpy as np
 from scipy import stats
 
-ME = 0.51099895
-UNIT = {"eV": 1e-6, "keV": 1e-3, "MeV": 1.0, "GeV": 1e3}
-
-
-def cuts_from_log(text: str, material: str) -> tuple[float, float]:
-    """(gamma, e-) production thresholds [MeV] of `material` in a Geant4 /run/verbose 2 couple table."""
-    for block in text.split("Index :")[1:]:
-        if re.search(rf"Material\s*:\s*{re.escape(material)}\b", block):
-            m = re.search(r"Energy thresholds\s*:\s*gamma\s+([\d.eE+-]+)\s*(\w+)\s+e-\s+([\d.eE+-]+)\s*(\w+)", block)
-            if m:
-                return float(m[1]) * UNIT[m[2]], float(m[3]) * UNIT[m[4]]
-    raise ValueError(f"no couple for {material}")
+from hepsimkernels.slabcompare import ME, cuts_from_log  # noqa: F401  (the couple-table reader lives there)
+from hepsimkernels.slabcompare import theta as theta_of
 
 
 def read_half(run: Path, case: dict, half: str) -> dict:
@@ -85,10 +74,6 @@ def merge(a: dict, b: dict) -> dict:
     for k in ("T", "trans", "refl", "stop", "annih", "theta", "r", "photons", "deltas"):
         out[k] = np.concatenate([a[k], b[k]])
     return out
-
-
-def theta_of(d):
-    return np.arctan2(np.hypot(d[:, 0], d[:, 1]), d[:, 2])
 
 
 def numpy_arm(case, n, tcut, kcut, seed):
