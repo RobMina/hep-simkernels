@@ -144,3 +144,17 @@ def test_batch_bounds():
     assert budget.batch_bounds(ev, est) == [(0, len(ev))]
     assert budget.batch_bounds(ev, est, budget=1e9, max_items=4) == [(0, 2), (2, 52), (52, 56)]
     assert budget.batch_bounds(np.zeros(0, int), np.zeros(0)) == []
+
+
+def test_host_modules_import_without_jax():
+    """shapes, capacity, compile_cache, budget, hoist, csr and rng import without loading JAX (host-only users and
+    environments without JAX); JAX loads on first use."""
+    import subprocess
+    import sys
+    from pathlib import Path
+    code = ("import sys\nfrom hepsimkernels.device import shapes, capacity, compile_cache, budget, hoist, csr, rng\n"
+            "print('jax' in sys.modules)")
+    root = Path(__file__).resolve().parent.parent
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=300,
+                       env={"PATH": "", "PYTHONPATH": str(root), "HEPSIMK_DEVICE_FLOAT": "float32"})
+    assert r.returncode == 0 and r.stdout.split() == ["False"], (r.stdout, r.stderr)

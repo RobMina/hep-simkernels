@@ -17,8 +17,6 @@ indices: the precision contract keeps x64 on in both modes).
 """
 import numpy as np
 
-from .. import precision
-
 _X64 = []
 
 
@@ -42,6 +40,7 @@ class DeviceRandom:
     """Independent JAX uniform stream (one split per call) with optional recording for a reference replay."""
 
     def __init__(self, seed, record=False, dtype=None):
+        from .. import precision
         _, _, _, random = _jax()
         self.key = random.key(int(seed))
         self.dtype = precision.FLOAT if dtype is None else dtype
