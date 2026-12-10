@@ -93,7 +93,10 @@ def test_jax_twins_float64():
         assert np.array_equal(np.isfinite(np.asarray(g)), fin) and np.allclose(np.asarray(g)[fin], r[fin], rtol=1e-12)
     ref = CY.chord_layers(o, o + 300.0 * d, c, a, h, RADII)
     got = jax.jit(lambda *x: CY.chord_layers(*x, xp=jnp))(o, o + 300.0 * d, c, a, h, RADII)
-    assert np.allclose(np.asarray(got), ref, rtol=0, atol=1e-12)
+    # a chord grazing a layer radius takes sqrt of a near-zero discriminant: XLA's multiply-add contraction moves it by
+    # ~sqrt(eps) relative (a few 1e-7 mm here); everywhere else the twins agree to rounding
+    diff = np.abs(np.asarray(got) - ref)
+    assert diff.max() < 1e-5 and np.median(diff[ref > 0]) < 1e-12, (diff.max(), np.median(diff[ref > 0]))
     x = o + 100.0 * d
     assert np.array_equal(np.asarray(CY.contains(x, c, a, h, 2.5, xp=jnp)), CY.contains(x, c, a, h, 2.5))
 
