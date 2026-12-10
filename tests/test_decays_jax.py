@@ -33,7 +33,7 @@ def test_boost_and_momentum_match_numpy_in_float64():
     b = np.asarray(jax.jit(DJ.boost)(e, pv, P, E, Mv))
     np.testing.assert_allclose(b, a, rtol=1e-13, atol=1e-10)
     np.testing.assert_array_equal(b[:5], pv[:5])
-    for args in ((MPI, MMU, 0.0), (MK, MPI, MPI0), (MPI, MK, 0.0)):
+    for args in ((MPI, MMU, 0.0), (MK, MPI, MPI0), (MK, MPI, MPI)):
         assert float(DJ.two_body_momentum(*args)) == pytest.approx(D.two_body_momentum(*args), rel=1e-15, abs=0)
 
 

@@ -40,7 +40,7 @@ def boost(e, pv, P, E, M):
 
 
 def two_body_momentum(M, m1, m2):
-    """Daughter momentum of M -> m1 m2 at rest (0 below threshold); M, m1, m2 scalars or arrays."""
+    """Daughter momentum of M -> m1 m2 at rest (M > m1 + m2); M, m1, m2 scalars or arrays."""
     return jnp.sqrt(jnp.maximum((M ** 2 - (m1 + m2) ** 2) * (M ** 2 - (m1 - m2) ** 2), 0.0)) / (2 * M)
 
 

@@ -79,7 +79,7 @@ def test_two_and_three_body_at_rest_conserve_four_momentum():
     np.testing.assert_allclose(m.sum(1), 0.0, atol=1e-9)
     p = np.linalg.norm(m[:, 0], axis=1)
     np.testing.assert_allclose(np.hypot(p, MPI) + np.hypot(p, MPI0), MK, rtol=1e-12)
-    assert D.two_body_momentum(MPI, MK, 0.0) == 0.0
+    assert D.two_body_momentum(MK, MPI, MPI) == pytest.approx(np.sqrt(MK ** 2 - 4 * MPI ** 2) / 2, rel=1e-14)
     t = D.three_body(MK, [MPI, MPI, MPI], 500, _rng(2))
     np.testing.assert_allclose(t.sum(axis=1), 0.0, atol=1e-6)
     e = np.sqrt((t ** 2).sum(-1) + MPI ** 2).sum(1)

@@ -71,7 +71,7 @@ def boost(e, pv, P, E, M):
 
 
 def two_body_momentum(M, m1, m2):
-    """Momentum of either daughter of a two-body decay M -> m1 m2 at rest (0 below threshold)."""
+    """Momentum of either daughter of a two-body decay M -> m1 m2 at rest (M > m1 + m2)."""
     return np.sqrt(max((M ** 2 - (m1 + m2) ** 2) * (M ** 2 - (m1 - m2) ** 2), 0.0)) / (2 * M)
 
 
