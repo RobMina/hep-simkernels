@@ -5,7 +5,9 @@ DeviceTable holds the logs of the grid and the coefficients, precomputed in floa
 in the dtype of their energy input (precision.float_of: the device float inside a dprec.jit kernel), casting the table
 to it, so they serve float32 and float64 callers alike. Against the NumPy reference: float64 agrees to a few ulp
 (jnp.interp and np.interp round differently), float32 to float32 rounding of the logs; supported masks agree except
-for energies within one float32 ulp of a grid end or gap end (the bounds are compared in the input dtype).
+for energies within one float32 ulp of a grid end or gap end (the bounds are compared in the input dtype). Weights
+inherit exp()'s conditioning (relative error ~ optical depth x the depth's rounding), and on devices that flush
+subnormals (XLA on CPU) weights below the smallest normal float come back as 0.
 """
 from typing import NamedTuple
 

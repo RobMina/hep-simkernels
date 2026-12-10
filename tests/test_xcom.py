@@ -166,7 +166,16 @@ def test_twin_float64_matches_reference(al):
     got = jax.jit(XJ.uncollided_weight)(dt, e, d, 2.699)
     ref = X.uncollided_weight(al, e, d, 2.699)
     np.testing.assert_array_equal(np.asarray(got["supported"]), ref["supported"])
-    np.testing.assert_allclose(np.asarray(got["weight"]), ref["weight"], rtol=1e-13, atol=0)
+    w, wr = np.asarray(got["weight"]), ref["weight"]
+    # Compare the optical depth -log(weight), the quantity the twin computes: exp() multiplies a depth's relative
+    # rounding by the depth itself (condition number), so weights near 1e-250 (depth ~575) differ by ~1e-13 relative
+    # while their depths agree to a few ulp. XLA on CPU flushes subnormal results to zero: reference weights below the
+    # smallest normal float64 may come back as 0.
+    tiny = np.finfo(np.float64).tiny
+    normal = ref["supported"] & (wr >= tiny)
+    np.testing.assert_allclose(-np.log(w[normal]), -np.log(wr[normal]), rtol=1e-13, atol=1e-15)
+    assert np.all(w[ref["supported"] & (wr < tiny)] < tiny)
+    assert np.all(np.isnan(w[~ref["supported"]]))
     mu = np.asarray(jax.jit(XJ.mu_rho)(dt, e))
     assert mu.dtype == np.float64
     np.testing.assert_allclose(mu, X.mu_rho(al, e), rtol=1e-13)
