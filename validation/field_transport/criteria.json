@@ -1,0 +1,11 @@
+{
+  "comment": "Declared before any comparison was computed (2026-12-10). The record carries this file's sha256. Field: an analytic solenoid-like map (B_z from 2 T to 1 T over 4 m, B_r = -r/2 dB_z/dz, 1 mT noise) on three nested grids, the inner one y-reflected. Lengths in mm, fields in T, angles in rad. float64 and float32 rows apply to the device float of the run (HEPSIMK_DEVICE_FLOAT).",
+  "bank_twin": {"kernel": "field_jax.FieldBank.evaluate against field.FieldBank.evaluate, 1e6 points over and beyond the maps", "coverage": "identical",
+                "max_abs_T": {"float64": 1e-12, "float32": 2e-5}},
+  "rk4_convergence": {"kernel": "ehelix_jax.rk4, 10000 tracks (p 50-150 MeV/c, cos theta 0.3-0.9, both charges), 200 steps of 10 mm, against ehelix.rk4 with 3200 steps of 0.625 mm", "q99_mm": {"float64": 0.05, "float32": 0.2}},
+  "rk4_vs_numpy": {"kernel": "ehelix_jax.rk4 against ehelix.rk4, same tracks and the same 10 mm steps", "max_mm": {"float64": 1e-6, "float32": 0.2}},
+  "propagate": {"kernel": "ehelix_jax.propagate against ehelix.propagate (helix steps of 10 mm, midpoint field) to z = 1500 mm, s_max 6000 mm", "reached_agreement": {"float64": 1.0, "float32": 0.999},
+                "q99_mm": {"float64": 1e-6, "float32": 0.1}},
+  "msc": {"kernel": "msc_jax.highland_theta0 and tail_threshold against eloss.highland_theta0 and transport.tail_threshold over p 10 MeV/c - 5 GeV/c, x/X0 1e-6 - 10", "max_rel": {"float64": 1e-12, "float32": 1e-4}},
+  "throughput": "RK4 steps per second (device, warm, one jitted program of 200 steps) and NumPy on one core; propagate tracks per second; no criterion"
+}

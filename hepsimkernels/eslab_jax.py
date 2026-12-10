@@ -25,6 +25,8 @@ import jax.numpy as jnp
 from jax import lax
 
 from . import eannihil, ebrem, eioni, eloss_jax, emsc, eslab
+from . import ehelix_jax as EH
+from .ehelix_jax import SCAN_UNROLL, UNROLL, _unroll  # noqa: F401  (eslab_jax names)
 from . import precision as dprec
 from .eloss import ME
 
@@ -34,13 +36,6 @@ REJECT_ROUNDS = 24            # fixed rounds of the rejection samplers
 C_POWER = 3.0                 # brem CDF nodes C = 1 - (1 - u)^C_POWER, u uniform on [0, 1]
 C_NODES = 1.0 - (1.0 - np.linspace(0.0, 1.0, NX)) ** C_POWER
 _CACHE = {}
-SCAN_UNROLL = 4               # with unroll: sub-arcs of _to_plane taken before its scan loop
-UNROLL = 8                    # with unroll=True: loop iterations per trip of the fixed-trip loops
-
-
-def _unroll(on):
-    """fori_loop keyword for unroll: off (False / 0), True (UNROLL per trip) or an integer factor."""
-    return {"unroll": UNROLL if on is True else int(on)} if on else {}
 
 
 class Tables(NamedTuple):
@@ -149,91 +144,11 @@ def _rotate_uz(d, cost, phi):
     return o / jnp.linalg.norm(o, axis=1, keepdims=True)
 
 
-K_FIELD = 0.299792458         # MeV/c per (T mm), as ehelix.K
-
-
-def _hframe(u, B):
-    """(b_hat, |B|, u_par, u_perp, w = u_perp x b_hat) per row, b_hat = z where B = 0 (ehelix._frame)."""
-    bm = jnp.linalg.norm(B, axis=1)
-    pos = bm > 0
-    bh = jnp.where(pos[:, None], B / jnp.where(pos, bm, 1.0)[:, None], jnp.array([0.0, 0.0, 1.0], B.dtype))
-    upar = (u * bh).sum(axis=1)
-    uperp = u - upar[:, None] * bh
-    return bh, bm, upar, uperp, jnp.cross(uperp, bh)
-
-
-def _sc(ks):
-    """(sin(ks)/ks, (1 - cos(ks))/ks) with series near 0."""
-    small = jnp.abs(ks) < 1e-6
-    k2 = ks * ks
-    ksn = jnp.where(small, 1.0, ks)
-    return (jnp.where(small, 1 - k2 / 6, jnp.sin(ksn) / ksn),
-            jnp.where(small, ks / 2 - ks * k2 / 24, (1 - jnp.cos(ksn)) / ksn))
-
-
-def _helix(x, u, p, q, B, s):
-    """ehelix.helix: exact helix over path s in the per-row uniform field B."""
-    bh, bm, upar, uperp, w = _hframe(u, B)
-    ks = K_FIELD * q * bm / p * s
-    s1, c1 = _sc(ks)
-    xn = x + (upar * s)[:, None] * bh + (s * s1)[:, None] * uperp + (s * c1)[:, None] * w
-    un = upar[:, None] * bh + jnp.cos(ks)[:, None] * uperp + jnp.sin(ks)[:, None] * w
-    return xn, un / jnp.linalg.norm(un, axis=1, keepdims=True)
-
-
-def _to_plane(x, u, p, q, B, zp, smax, unroll=False):
-    """Scan sub-arcs of at most 0.5 rad for the first s in (0, smax] reaching z = zp, inf where none does. unroll
-    (opt-in): the first SCAN_UNROLL sub-arcs and the bisection are unrolled (same arithmetic, fewer device loops)."""
-    bh, bm, upar, uperp, w = _hframe(u, B)
-    k = K_FIELD * q * bm / p
-    smax = jnp.where(jnp.isfinite(smax), smax, 0.0)
-
-    def z_of(s):
-        s1, c1 = _sc(k * s)
-        return x[:, 2] + upar * s * bh[:, 2] + s * s1 * uperp[:, 2] + s * c1 * w[:, 2] - zp
-
-    def dz_of(s):
-        return upar * bh[:, 2] + jnp.cos(k * s) * uperp[:, 2] + jnp.sin(k * s) * w[:, 2]
-
-    nseg = jnp.maximum(jnp.ceil(jnp.abs(k) * smax / 0.5), 1)
-    lo = jnp.full_like(smax, 1e-12)
-    f0 = z_of(lo)
-
-    def scanning(c):
-        j, _, _, _, found = c
-        return jnp.any((~found) & (j <= nseg))
-
-    def scan(c):
-        j, lo, f0, hi, found = c
-        on = (~found) & (j <= nseg)
-        sj = smax * j / nseg
-        fj = z_of(sj)
-        cross = on & ((jnp.sign(fj) != jnp.sign(f0)) | (fj == 0)) & (f0 != 0)
-        return (j + 1, jnp.where(on & ~cross, sj, lo), jnp.where(on & ~cross, fj, f0), jnp.where(cross, sj, hi),
-                found | cross)
-    c = (jnp.int32(1), lo, f0, lo, jnp.zeros(smax.shape, bool))
-    for _ in range(SCAN_UNROLL if unroll else 0):
-        c = scan(c)
-    _, lo, f0, hi, found = lax.while_loop(scanning, scan, c)
-    hi = jnp.where(found, hi, lo)
-
-    def bis(_, c):
-        lo, flo, hi = c
-        mid = 0.5 * (lo + hi)
-        fm = z_of(mid)
-        same = jnp.sign(fm) == jnp.sign(flo)
-        return jnp.where(same, mid, lo), jnp.where(same, fm, flo), jnp.where(same, hi, mid)
-    lo, _, hi = lax.fori_loop(0, 40, bis, (lo, z_of(lo), hi), **_unroll(unroll))
-    s = 0.5 * (lo + hi)
-    for _ in range(2):
-        d = dz_of(s)
-        big = jnp.abs(d) > 1e-12
-        s = jnp.where(big, s - z_of(s) / jnp.where(big, d, 1.0), s)
-    return jnp.where(found, jnp.clip(s, 0.0, smax), jnp.inf)
-
-
-helix = _helix            # device helix step and plane crossing for callers' own loops (ehelix twins)
-to_plane = _to_plane
+# the field steps live in ehelix_jax (same kernels); the old names stay for callers
+K_FIELD = EH.K
+_hframe, _sc = EH._hframe, EH._sc
+_helix = helix = EH.helix
+_to_plane = to_plane = EH.to_plane
 
 
 def _pick(cum, u):

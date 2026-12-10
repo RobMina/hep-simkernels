@@ -20,7 +20,9 @@ NumPy (the reference) and, where it runs on a device, in JAX with float32 and fl
 | `eslab`, `eslab_jax`, `slab_jax` | electron propagation through slabs (and a Pallas GPU kernel of the slab stepper) | the processes above, stepped |
 | `world`, `transport`, `crossings`, `geometry.annulus_jax` | GDML geometry as convex pieces, straight-line ray tracing, sliced slab loss and correlated multiple scattering, annular foils | - |
 | `transport` (`step_transport`), `transport_jax`, `world_jax` | material-only stepping transport through a world of convex pieces: straggled slab loss, CSDA range-out with range straggling, Highland kinks at each step's x/X0 centroid, polyline segments per track; device twin with fixed-shape batches and an x-z grid broadphase for worlds of thousands of pieces | - (loss and scattering from the models above) |
-| `ehelix` | helix and RK4 stepping in constant or mapped fields; G4BL-format field maps | - |
+| `ehelix`, `ehelix_jax` | helix and RK4 stepping in constant or mapped fields; G4BL-format field maps; device twins: exact helix and z-plane crossing, RK4 with field coverage and an increment mode for float32 chains, vacuum propagation to a plane and to the first of N annular planes | - |
+| `field`, `field_jax` | ordered multi-map field bank (first containing map, G4BL `extendY flip=By` reflection, coverage and safety, one scale) in NumPy with its device twin; device trilinear lookup of one map | - |
+| `msc_jax` | device twins of the multiple-scattering pieces a stepper keeps in its own loop: one-shot Highland width, single-scattering tail threshold and nuclear tail, small-mean Poisson, correlated kink core and direction turn; a thin layer crossed in one go (sliced Urban loss, one Highland kick) | - (scattering from `transport`, `eloss`) |
 | `materials` | NIST materials with density-effect and fluctuation parameters; `register()` for an experiment's own | G4NistMaterialBuilder, G4DensityEffectData, G4IonisParamMat |
 
 Bundled data: compact copies of G4EMLOW 8.6.1 `brem_SB` and of the G4MottData coefficients, each checked against
