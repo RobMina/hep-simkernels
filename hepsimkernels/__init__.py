@@ -4,6 +4,7 @@ NumPy references with JAX twins (float32 or float64, hepsimkernels.precision): e
 (eloss, eloss_jax), electron ionisation (eioni), multiple scattering (emsc), bremsstrahlung (ebrem), annihilation
 (eannihil), muon radiative losses (muradiative, muradiative_jax), electron slab propagation (eslab, eslab_jax,
 slab_jax), straight-line transport through GDML geometry (world, transport, crossings, geometry.annulus_jax),
+navigation in GDML geometry of signed convex pieces (gdml, navigator, navigator_jax),
 helix stepping in field maps (ehelix), and the materials they use (materials).
 
 Importing the package applies the GPU determinism setting (determinism.apply(), before JAX creates a backend).
