@@ -108,6 +108,21 @@ def box_exit(o, d, lo, hi):
     return jnp.maximum(t, 0.)
 
 
+def box_exit_gap(o, d, lo, hi):
+    """(box_exit, open): open is False for lanes within 4 ulps of their exit face in that face's coordinate. In
+    float32 a track that close cannot move: a step of box_exit (split at its kink) shifts the coordinate by less
+    than half an ulp, so it would step in place until max_iter; such a lane has left the box. Float64: ~1e-11 mm."""
+    ta, tb = (lo - o) / d, (hi - o) / d
+    big = jnp.finfo(dprec.float_of(o)).max
+    tt = jnp.nan_to_num(jnp.maximum(ta, tb), nan=big, posinf=big, neginf=-big)
+    a = jnp.argmin(tt, axis=1)[:, None]
+    rem = jnp.maximum(jnp.take_along_axis(tt, a, 1)[:, 0], 0.)
+    da = jnp.take_along_axis(d, a, 1)[:, 0]
+    face = jnp.where(da > 0, jnp.take(hi, a[:, 0]), jnp.take(lo, a[:, 0]))
+    tol = 4 * jnp.finfo(dprec.float_of(o)).eps * jnp.maximum(jnp.abs(face), 1.)
+    return rem, rem * jnp.abs(da) > tol
+
+
 def range_tables(mats):
     """Stacked (T [M, k], R [M, k]) CSDA tables (transport.range_table) of a list of materials (NumPy, float64)."""
     tabs = [T.range_table(m) for m in mats]
@@ -137,10 +152,15 @@ class StepTransport:
     seg_cap: polyline segments kept per track (each step closes at most one; default from the box diagonal, capped at
     max_iter + 1 so a large box with a short step cannot size the buffers past what a track can fill); a track
     that would need more raises, as does a track still inside the box after max_iter steps (as step_transport).
-    sampler: per-slice Urban sampler for slab_loss (default eloss_jax.sample_loss)."""
+    sampler: per-slice Urban sampler for slab_loss (default eloss_jax.sample_loss).
+    grid: the steps' column through an x-z grid of pieces (world_jax.column_grid, cost follows the pieces near each
+    step) instead of every piece (world_jax.column); None: the grid above GRID_MIN pieces. The straight-line
+    line_material always uses every piece."""
+
+    GRID_MIN = 64
 
     def __init__(self, pieces, mats, lo, hi, step=500.0, batch_size=8192, seg_cap=None, max_iter=400,
-                 radiative=True, sampler=None):
+                 radiative=True, sampler=None, grid=None):
         if batch_size < 1 or step <= 0:
             raise ValueError("batch_size and step must be positive")
         if pieces is not None and len(pieces):
@@ -160,19 +180,26 @@ class StepTransport:
         self.consts = [ej.consts(m) for m in self.mats]
         self.x0 = [float(eloss.radiation_length_mm(m)) for m in self.mats]
         self.tables = range_tables(self.mats) if self.mats else (np.zeros((0, 2)), np.zeros((0, 2)))
+        n_pieces = 0 if self.world is None else len(self.world[1])
+        self.use_grid = bool(n_pieces) and (n_pieces > self.GRID_MIN if grid is None else bool(grid))
+        self.cell = self.step * 1.01 + 1.0      # a step spans at most 2 x 2 cells, with room for rounding
+        self.grid = (WJ.pack_grid(self.world[2], self.world[3], self.lo, self.hi, self.cell) if self.use_grid
+                     else ())
         self.kernel = dprec.jit(self._batch)
         self.line_kernel = dprec.jit(self._line)
 
     # -- device programs -------------------------------------------------------------------------------------------
 
-    def _column(self, world, o, d, length):
+    def _column(self, world, o, d, length, dense=False):
         if self.world is None:
             z = jnp.zeros((len(o), 0), dprec.float_of(o))
             return z, z, z
-        return WJ.column(o, d, length, *world, len(self.names), moments=True)
+        if self.use_grid and not dense:
+            return WJ.column_grid(o, d, length, *world, len(self.names), self.cell, moments=True)
+        return WJ.column(o, d, length, *world[:4], len(self.names), moments=True)
 
     def _line(self, o, d, p, t, world, tg, rg):
-        m0, m1, m2 = self._column(world, o, d, t)
+        m0, m1, m2 = self._column(world, o, d, t, dense=True)
         f, X, lev2 = jnp.zeros_like(p), jnp.zeros_like(p), jnp.zeros_like(p)
         for j, x0 in enumerate(self.x0):
             f += m0[:, j] / jnp.maximum(csda_range(tg[j], rg[j], p), 1e-30)
@@ -199,8 +226,8 @@ class StepTransport:
         def step_body(st):
             (i, pos, dirn, pc, dist, xcum, stopped, active, s_start, s_dist, s_p, bufs, nseg, over) = st
             k = jax.random.fold_in(key, i)
-            rem = box_exit(pos, dirn, lo, hi)
-            act = active & (rem > 1e-6)
+            rem, open_ = box_exit_gap(pos, dirn, lo, hi)
+            act = active & (rem > 1e-6) & open_
             L = jnp.where(act, jnp.minimum(rem, self.step), 0.)
             m0, m1, m2 = self._column(world, pos, dirn, L)
             p_in = pc
@@ -215,11 +242,15 @@ class StepTransport:
                     pc, live, stop_at = args
                     lh = jnp.where(hit, ln, 0.)
                     tk0 = jnp.sqrt(pc * pc + eloss.MMU ** 2) - eloss.MMU
-                    loss = slab_loss(jax.random.fold_in(kj, 0), self.consts[j], pc, lh, self.sampler)
-                    if self.radiative:
-                        loss = RJ.after_ionisation(jax.random.fold_in(kj, RAD_FOLD), rads[j], pc, lh, loss)
                     rl = range_loss(tg[j], rg[j], pc, lh)
                     near = hit & (rl > T.RANGE_NEAR * tk0)
+                    # near the end of the range the straggled range loss replaces the slab loss, so those lanes are
+                    # left out of the slicing (each lane's loss law is unchanged; the loop no longer waits ~90 slices
+                    # for the lanes about to stop)
+                    li = jnp.where(near, 0., lh)
+                    loss = slab_loss(jax.random.fold_in(kj, 0), self.consts[j], pc, li, self.sampler)
+                    if self.radiative:
+                        loss = RJ.after_ionisation(jax.random.fold_in(kj, RAD_FOLD), rads[j], pc, li, loss)
                     g = jnp.where(near, jax.random.normal(jax.random.fold_in(kj, 2), pc.shape), 0.)
                     loss = jnp.where(near, range_loss(tg[j], rg[j], pc, lh, g), loss)
                     out = hit & (loss >= tk0)
@@ -287,7 +318,7 @@ class StepTransport:
 
     def _world_args(self):
         tg, rg = self.tables
-        return (self.world if self.world is not None else ()), tg, rg
+        return (tuple(self.world) + tuple(self.grid) if self.world is not None else ()), tg, rg
 
     def line_material(self, o, d, p, t):
         """transport.line_material on the device (this world): (range fraction, Highland angle, displacement [mm])."""

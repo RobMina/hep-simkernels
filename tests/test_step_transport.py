@@ -150,6 +150,47 @@ def test_device_column_is_the_pieceset_column():
             np.testing.assert_allclose(np.asarray(got[k])[:, j], ref[m][k], rtol=1e-9, atol=1e-6 * 10 ** (2 * k))
 
 
+def _crowded_world(seed, n=400):
+    """Many small pieces (some spanning several grid cells, some rotated) plus one large slab under them all."""
+    rng = np.random.default_rng(seed)
+    pieces = [box(EM.CONCRETE_MARS, np.array([-5000.0, -3900.0, -5000.0]), np.array([5000.0, -3500.0, 5000.0]))]
+    for i in range(n):
+        m = (EM.CONCRETE_MARS, EM.MILD_STEEL, EM.ALUMINIUM_6061)[i % 3]
+        c = rng.uniform(-3000, 3000, 3) * np.array([1.0, 0.5, 1.0]) + np.array([0.0, -2000.0, 0.0])
+        h = rng.uniform(5, 700, 3)
+        a = rng.uniform(0, np.pi, 2)
+        Rz = np.array([[np.cos(a[0]), -np.sin(a[0]), 0], [np.sin(a[0]), np.cos(a[0]), 0], [0, 0, 1]])
+        Rx = np.array([[1, 0, 0], [0, np.cos(a[1]), -np.sin(a[1])], [0, np.sin(a[1]), np.cos(a[1])]])
+        pieces.append(_rotated_box(m, c, h, Rz @ Rx) if i % 3 == 1 else box(m, c - h, c + h))
+    return W.PieceSet(pieces)
+
+
+def test_device_grid_column_is_the_pieceset_column():
+    pytest.importorskip("jax")
+    from hepsimkernels import world_jax as WJ
+    ps = _crowded_world(7)
+    rng = np.random.default_rng(8)
+    n, cell = 4000, 505.0
+    o = rng.uniform(LO, HI, (n, 3))
+    d = rng.normal(size=(n, 3))
+    d[:5] = [[1, 0, 0], [0, 0, 1], [0, -1, 0], [1, -1, 0], [0, 0, -1]]             # axis-parallel and in-plane
+    d /= np.linalg.norm(d, axis=1)[:, None]
+    t = rng.uniform(0, 500.0, n)
+    t[:50] = 0.0
+    ref = ps.column(o, d, t, moments=True)
+    (data, names) = WJ.pack(ps)
+    grid = WJ.pack_grid(data[2], data[3], LO, HI, cell)
+    dense = WJ.column(o, d, t, *data, len(names), moments=True)
+    for chunk in (1 << 12, 1 << 18):                      # several chunks per call, and one
+        got = WJ.column_grid(o, d, t, *data, *grid, len(names), cell, moments=True, chunk=chunk)
+        for j, m in enumerate(names):
+            for k in range(3):
+                tol = 1e-6 * 10 ** (2 * k)
+                np.testing.assert_allclose(np.asarray(got[k])[:, j], ref[m][k], rtol=1e-9, atol=tol)
+                np.testing.assert_allclose(np.asarray(got[k])[:, j], np.asarray(dense[k])[:, j], rtol=1e-9, atol=tol)
+    assert (np.asarray(got[0]).sum(1) > 0).mean() > 0.3    # the test world is actually crossed
+
+
 def test_device_line_material_is_the_numpy_one():
     pytest.importorskip("jax")
     from hepsimkernels import transport_jax as TJ
@@ -219,6 +260,21 @@ def test_device_transport_has_the_numpy_distributions():
     assert len(sg[0]) / n == pytest.approx(len(sr[0]) / n, abs=0.1)              # segments per track
 
 
+def test_device_grid_and_dense_steps_agree():
+    pytest.importorskip("jax")
+    ps = _crowded_world(9, n=150)
+    mats = mats_of(EM.CONCRETE_MARS, EM.MILD_STEEL, EM.ALUMINIUM_6061)
+    o, d, p = spread(3000, 10)
+    g = _device(ps, mats, step=400.0, batch_size=1024, grid=True)
+    assert g.use_grid and not _device(ps, mats, step=400.0, grid=False).use_grid
+    rg_ = g.run(o, d, p, 11)
+    rd_ = _device(ps, mats, step=400.0, batch_size=1024, grid=False).run(o, d, p, 11)
+    # same draws; the column sums differ only in summation order, so the results agree track by track
+    same = np.isclose(rg_[1], rd_[1], rtol=1e-6, atol=1e-6)
+    assert same.mean() > 0.99, same.mean()
+    assert abs(rg_[3].mean() - rd_[3].mean()) < 0.005
+
+
 def test_device_is_reproducible_and_fails_closed():
     pytest.importorskip("jax")
     ps = slab_world((EM.CONCRETE_MARS, -1800.0, -1000.0), (EM.MILD_STEEL, -2600.0, -2400.0))
@@ -258,6 +314,31 @@ last = np.r_[seg[0][1:] != seg[0][:-1], True]
 x = 500.0 / eloss.radiation_length_mm(EM.CONCRETE_MARS)
 th0 = 13.6 / 5000.0 * np.sqrt(x) * (1 + 0.038 * np.log(x))
 assert not stopped.any() and abs(np.std(seg[2][last][:, 0]) / th0 - 1) < 0.1
+# a track a few float32 ulps above the box bottom, in material, heading out: it must leave, not step in place
+blo, bhi = np.array([-8228.225, -2999.47, -3409.65]), np.array([1543.42, 4250.92, 19682.15])
+ps = slab_world((EM.CONCRETE_MARS, -3500.0, -2500.0))
+rng = np.random.default_rng(12)
+n = 512
+y = np.float32(blo[1]) + np.float32(2.44140625e-04) * rng.integers(1, 9, n)
+o = np.c_[rng.uniform(-6000, 0, n), y.astype(float), rng.uniform(0, 15000, n)]
+d = np.c_[rng.normal(0, 0.05, n), -rng.uniform(0.01, 0.9, n), -rng.uniform(0.3, 1.0, n)]
+d[0] = [-0.0342390313744545, -0.5151676535606384, -0.8564052581787109]
+d /= np.linalg.norm(d, axis=1)[:, None]
+seg, dist, pc, stopped = TJ.StepTransport(ps, mats_of(EM.CONCRETE_MARS), blo, bhi, step=500.0, batch_size=512,
+                                          max_iter=20).run(o, d, np.full(n, 12000.0), 6)
+assert not stopped.any() and dist.max() < 5.0, dist.max()
+# the grid column in float32: no pair lost to the rounding of the cell it counts in
+from hepsimkernels import world_jax as WJ
+from test_step_transport import _crowded_world
+ps = _crowded_world(7)
+rng = np.random.default_rng(8)
+o = rng.uniform(LO, HI, (4000, 3))
+d = rng.normal(size=(4000, 3)); d /= np.linalg.norm(d, axis=1)[:, None]
+t = rng.uniform(0, 500.0, 4000)
+data, names = WJ.pack(ps)
+got = np.asarray(WJ.column_grid(o, d, t, *data, *WJ.pack_grid(data[2], data[3], LO, HI, 505.0), len(names), 505.0))
+ref = ps.column(o, d, t)
+assert max(np.abs(got[:, j] - ref[m]).max() for j, m in enumerate(names)) < 0.05
 print("ok")
 '''
 

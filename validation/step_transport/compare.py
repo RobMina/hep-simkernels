@@ -52,7 +52,8 @@ def run(out: Path) -> int:
     pdg = json.loads((TABLES / "pdg_muon.json").read_text())["materials"]
     rec = {"dtype": precision.FLOAT.name, "criteria_sha256": hashlib.sha256(crit_bytes).hexdigest(),
            "tables_sha256": hashlib.sha256((TABLES / "pdg_muon.json").read_bytes()).hexdigest(),
-           "host": platform.processor() or platform.machine(), "device": str(jax.devices()[0]),
+           "host": platform.processor() or platform.machine(),
+           "device": f"{jax.devices()[0]} ({jax.devices()[0].device_kind})",
            "csda_range": {}, "stop_depth": {}, "checks": {}}
     ok = True
 
