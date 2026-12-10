@@ -1,0 +1,267 @@
+"""transport.step_transport (NumPy reference) and its device twin transport_jax.StepTransport: CSDA range-out,
+Highland scattering, the line-material summary, world_jax.column against world.PieceSet.column, and the device
+transport's distributions against the NumPy one (RNG streams differ, so the comparison is statistical)."""
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from hepsimkernels import eloss, transport as T, world as W                 # noqa: E402
+import example_materials as EM                                              # noqa: E402
+
+LO, HI = np.array([-5000.0, -4000.0, -5000.0]), np.array([5000.0, 1.0, 5000.0])
+
+
+def box(mat, lo, hi):
+    lo, hi = np.asarray(lo, float), np.asarray(hi, float)
+    planes = [[1, 0, 0, hi[0]], [-1, 0, 0, -lo[0]], [0, 1, 0, hi[1]], [0, -1, 0, -lo[1]], [0, 0, 1, hi[2]],
+              [0, 0, -1, -lo[2]]]
+    return (mat.name, planes, lo, hi)
+
+
+def slab_world(*layers):
+    """PieceSet of horizontal slabs (material, y_bottom, y_top) spanning the test box in x and z."""
+    return W.PieceSet([box(m, [-1e5, ya, -1e5], [1e5, yb, 1e5]) for m, ya, yb in layers])
+
+
+def column_of(ps):
+    return lambda o, d, t: ps.column(o, d, t, moments=True)
+
+
+def mats_of(*ms):
+    return {m.name: m for m in ms}
+
+
+def vertical(n, p, x=0.0):
+    return np.tile([x, 0.0, 0.0], (n, 1)), np.tile([0.0, -1.0, 0.0], (n, 1)), np.full(n, float(p))
+
+
+def spread(n, seed):
+    """Downward tracks with a spread of angles and momenta (some range out in the slabs, some cross)."""
+    rng = np.random.default_rng(seed)
+    o = np.c_[rng.uniform(-2000, 2000, n), np.zeros(n), rng.uniform(-2000, 2000, n)]
+    ct = rng.uniform(0.6, 1.0, n)
+    ph = rng.uniform(0, 2 * np.pi, n)
+    st = np.sqrt(1 - ct ** 2)
+    d = np.c_[st * np.cos(ph), -ct, st * np.sin(ph)]
+    return o, d, rng.uniform(150.0, 3000.0, n)
+
+
+def contiguous(seg, tracks):
+    for k in tracks:
+        s = np.flatnonzero(seg[0] == k)
+        np.testing.assert_allclose(seg[5][s][1:], (seg[5] + seg[3])[s][:-1], atol=1e-3)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# NumPy reference
+
+def test_range_tables_invert():
+    m = EM.CONCRETE_MARS
+    p = np.array([120.0, 300.0, 1000.0, 5000.0])
+    tk = np.sqrt(p ** 2 + eloss.MMU ** 2) - eloss.MMU
+    np.testing.assert_allclose(T.range_loss(m, p, T.csda_range(m, p)), tk, rtol=1e-9)
+    np.testing.assert_allclose(T.range_loss(m, p, np.zeros(4)), 0.0, atol=1e-9)
+    assert (np.diff(T.csda_range(m, p)) > 0).all()
+
+
+def test_step_transport_ranges_out_at_the_csda_range():
+    ps = slab_world((EM.CONCRETE_MARS, -3000.0, -1000.0))
+    o, d, p = vertical(400, 300.0)
+    seg, dist, pc, stopped = T.step_transport(np.random.default_rng(3), column_of(ps), mats_of(EM.CONCRETE_MARS),
+                                              o, d, p, LO, HI, step=200.0)
+    assert stopped.all() and (pc == 0).all()
+    r = T.csda_range(EM.CONCRETE_MARS, np.array([300.0]))[0]
+    depth = dist - 1000.0
+    assert np.mean(depth) == pytest.approx(r, rel=0.03)
+    assert 0.01 < np.std(depth) / np.mean(depth) < 0.08
+    contiguous(seg, range(0, 400, 97))
+
+
+def test_step_transport_scatters_as_highland():
+    ps = slab_world((EM.CONCRETE_MARS, -1500.0, -1000.0))
+    o, d, p = vertical(4000, 5000.0)
+    lo = np.array([-5000.0, -2000.0, -5000.0])
+    seg, dist, pc, stopped = T.step_transport(np.random.default_rng(4), column_of(ps), mats_of(EM.CONCRETE_MARS),
+                                              o, d, p, lo, HI, step=600.0)
+    assert not stopped.any()
+    last = np.r_[seg[0][1:] != seg[0][:-1], True]
+    x = 500.0 / eloss.radiation_length_mm(EM.CONCRETE_MARS)
+    th0 = 13.6 / 5000.0 * np.sqrt(x) * (1 + 0.038 * np.log(x))
+    assert np.std(seg[2][last][:, 0]) == pytest.approx(th0, rel=0.1)
+    assert np.mean(pc) < 5000.0
+
+
+def test_line_material_is_range_fraction_and_highland():
+    ps = slab_world((EM.CONCRETE_MARS, -1500.0, -1000.0))
+    o, d, p = vertical(3, 2000.0)
+    t = np.full(3, 3000.0)
+    f, th, sy = T.line_material(column_of(ps), mats_of(EM.CONCRETE_MARS), o, d, p, t)
+    x = 500.0 / eloss.radiation_length_mm(EM.CONCRETE_MARS)
+    np.testing.assert_allclose(f, 500.0 / T.csda_range(EM.CONCRETE_MARS, p), rtol=1e-12)
+    np.testing.assert_allclose(th, np.sqrt(T.highland_var_increment(p, 0.0, x)), rtol=1e-12)
+    # lever from the slab (centred 1250 mm down) to s = 3000: 1750 mm, plus the slab's own spread
+    lev2 = (3000.0 ** 2 * 500 - 2 * 3000.0 * (1500 ** 2 - 1000 ** 2) / 2 + (1500 ** 3 - 1000 ** 3) / 3) / 500
+    np.testing.assert_allclose(sy, th * np.sqrt(lev2), rtol=1e-9)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# device twin (float64 suite; float32 in a subprocess below)
+
+def _rotated_box(mat, c, h, R):
+    planes = []
+    for k in range(3):
+        n = R[:, k]
+        planes += [list(n) + [n @ c + h[k]], list(-n) + [-(n @ c) + h[k]]]
+    ext = np.abs(R) @ h
+    return (mat.name, planes, c - ext, c + ext)
+
+
+def _random_world(seed):
+    rng = np.random.default_rng(seed)
+    pieces = []
+    for i in range(12):
+        m = (EM.CONCRETE_MARS, EM.MILD_STEEL, EM.ALUMINIUM_6061)[i % 3]
+        c = rng.uniform(-1500, 1500, 3) + np.array([0.0, -2000.0, 0.0])
+        h = rng.uniform(50, 600, 3)
+        a = rng.uniform(0, np.pi, 3)
+        Rz = np.array([[np.cos(a[0]), -np.sin(a[0]), 0], [np.sin(a[0]), np.cos(a[0]), 0], [0, 0, 1]])
+        Rx = np.array([[1, 0, 0], [0, np.cos(a[1]), -np.sin(a[1])], [0, np.sin(a[1]), np.cos(a[1])]])
+        pieces.append(_rotated_box(m, c, h, Rz @ Rx) if i % 2 else box(m, c - h, c + h))
+    return W.PieceSet(pieces)
+
+
+def test_device_column_is_the_pieceset_column():
+    pytest.importorskip("jax")
+    from hepsimkernels import world_jax as WJ
+    ps = _random_world(1)
+    o, d, _ = spread(3000, 2)
+    t = np.random.default_rng(3).uniform(0, 6000, 3000)
+    ref = ps.column(o, d, t, moments=True)
+    (data, names) = WJ.pack(ps)
+    got = WJ.column(o, d, t, *data, len(names), moments=True)
+    for j, m in enumerate(names):
+        for k in range(3):
+            np.testing.assert_allclose(np.asarray(got[k])[:, j], ref[m][k], rtol=1e-9, atol=1e-6 * 10 ** (2 * k))
+
+
+def test_device_line_material_is_the_numpy_one():
+    pytest.importorskip("jax")
+    from hepsimkernels import transport_jax as TJ
+    ps = _random_world(4)
+    mats = mats_of(EM.CONCRETE_MARS, EM.MILD_STEEL, EM.ALUMINIUM_6061)
+    o, d, p = spread(2000, 5)
+    t = T.box_exit(o, d, LO, HI)
+    ref = T.line_material(column_of(ps), mats, o, d, p, t)
+    got = TJ.StepTransport(ps, mats, LO, HI, batch_size=1024).line_material(o, d, p, t)
+    for a, b in zip(got, ref):
+        np.testing.assert_allclose(a, b, rtol=1e-9, atol=1e-12)
+
+
+def _device(ps, mats, lo=LO, **kw):
+    from hepsimkernels import transport_jax as TJ
+    return TJ.StepTransport(ps, mats, lo, HI, **kw)
+
+
+def test_device_ranges_out_at_the_csda_range():
+    pytest.importorskip("jax")
+    ps = slab_world((EM.CONCRETE_MARS, -3000.0, -1000.0))
+    o, d, p = vertical(400, 300.0)
+    seg, dist, pc, stopped = _device(ps, mats_of(EM.CONCRETE_MARS), step=200.0, batch_size=256).run(o, d, p, 3)
+    assert stopped.all() and (pc == 0).all()
+    depth = dist - 1000.0
+    assert np.mean(depth) == pytest.approx(T.csda_range(EM.CONCRETE_MARS, np.array([300.0]))[0], rel=0.03)
+    assert 0.01 < np.std(depth) / np.mean(depth) < 0.08
+    contiguous(seg, range(0, 400, 97))
+
+
+def test_device_scatters_as_highland():
+    pytest.importorskip("jax")
+    ps = slab_world((EM.CONCRETE_MARS, -1500.0, -1000.0))
+    o, d, p = vertical(4000, 5000.0)
+    seg, dist, pc, stopped = _device(ps, mats_of(EM.CONCRETE_MARS), lo=np.array([-5000.0, -2000.0, -5000.0]),
+                                     step=600.0, batch_size=2048).run(o, d, p, 4)
+    assert not stopped.any()
+    last = np.r_[seg[0][1:] != seg[0][:-1], True]
+    x = 500.0 / eloss.radiation_length_mm(EM.CONCRETE_MARS)
+    th0 = 13.6 / 5000.0 * np.sqrt(x) * (1 + 0.038 * np.log(x))
+    assert np.std(seg[2][last][:, 0]) == pytest.approx(th0, rel=0.1)
+
+
+def test_device_transport_has_the_numpy_distributions():
+    pytest.importorskip("jax")
+    ps = slab_world((EM.CONCRETE_MARS, -1800.0, -1000.0), (EM.MILD_STEEL, -2600.0, -2400.0))
+    mats = mats_of(EM.CONCRETE_MARS, EM.MILD_STEEL)
+    o, d, p = spread(6000, 7)
+    ref = T.step_transport(np.random.default_rng(8), column_of(ps), mats, o, d, p, LO, HI, step=300.0)
+    got = _device(ps, mats, step=300.0, batch_size=2048).run(o, d, p, 8)
+    n = len(p)
+    for seg, dist, pc, stopped in (ref, got):
+        contiguous(seg, range(0, n, 509))
+        assert np.array_equal(np.unique(seg[0]), np.arange(n))      # every track has its segments, in track order
+        assert (np.diff(seg[0]) >= 0).all()
+    (sr, dr, pr, str_), (sg, dg, pg, stg) = ref, got
+    f_r, f_g = str_.mean(), stg.mean()
+    assert 0.1 < f_r < 0.9
+    assert abs(f_r - f_g) < 4 * np.sqrt(2 * f_r * (1 - f_r) / n)                 # stopped fraction
+    assert np.mean(dr[str_]) == pytest.approx(np.mean(dg[stg]), rel=0.03)         # where they stop
+    assert np.mean(pr[~str_]) == pytest.approx(np.mean(pg[~stg]), rel=0.02)       # what the survivors keep
+    last_r = np.r_[sr[0][1:] != sr[0][:-1], True]
+    last_g = np.r_[sg[0][1:] != sg[0][:-1], True]
+    dx_r = sr[2][last_r][~str_, 0] - d[~str_, 0]
+    dx_g = sg[2][last_g][~stg, 0] - d[~stg, 0]
+    assert np.std(dx_g) == pytest.approx(np.std(dx_r), rel=0.08)                  # scattering width
+    assert len(sg[0]) / n == pytest.approx(len(sr[0]) / n, abs=0.1)              # segments per track
+
+
+def test_device_is_reproducible_and_fails_closed():
+    pytest.importorskip("jax")
+    ps = slab_world((EM.CONCRETE_MARS, -1800.0, -1000.0), (EM.MILD_STEEL, -2600.0, -2400.0))
+    mats = mats_of(EM.CONCRETE_MARS, EM.MILD_STEEL)
+    o, d, p = spread(300, 9)
+    st = _device(ps, mats, step=300.0, batch_size=128)
+    a, b = st.run(o, d, p, 5), st.run(o, d, p, 5)
+    for x, y in zip(a[0] + a[1:], b[0] + b[1:]):
+        np.testing.assert_array_equal(x, y)
+    with pytest.raises(RuntimeError, match="seg_cap"):
+        _device(ps, mats, step=300.0, batch_size=128, seg_cap=1).run(o, d, np.full(len(p), 5000.0), 5)
+    with pytest.raises(ValueError, match="no Material"):
+        _device(ps, mats_of(EM.CONCRETE_MARS))
+
+
+FLOAT32_CHECK = r'''
+import sys
+import numpy as np
+sys.path.insert(0, sys.argv[1])
+from hepsimkernels import precision as dprec, eloss, transport as T, transport_jax as TJ
+import example_materials as EM
+from test_step_transport import slab_world, mats_of, vertical, LO, HI
+assert dprec.SINGLE
+ps = slab_world((EM.CONCRETE_MARS, -3000.0, -1000.0))
+o, d, p = vertical(400, 300.0)
+seg, dist, pc, stopped = TJ.StepTransport(ps, mats_of(EM.CONCRETE_MARS), LO, HI, step=200.0, batch_size=256).run(o, d, p, 3)
+r = T.csda_range(EM.CONCRETE_MARS, np.array([300.0]))[0]
+assert stopped.all() and abs(np.mean(dist - 1000.0) / r - 1) < 0.03, np.mean(dist - 1000.0) / r
+ps = slab_world((EM.CONCRETE_MARS, -1500.0, -1000.0))
+o, d, p = vertical(4000, 5000.0)
+seg, dist, pc, stopped = TJ.StepTransport(ps, mats_of(EM.CONCRETE_MARS), np.array([-5000.0, -2000.0, -5000.0]), HI,
+                                          step=600.0, batch_size=2048).run(o, d, p, 4)
+last = np.r_[seg[0][1:] != seg[0][:-1], True]
+x = 500.0 / eloss.radiation_length_mm(EM.CONCRETE_MARS)
+th0 = 13.6 / 5000.0 * np.sqrt(x) * (1 + 0.038 * np.log(x))
+assert not stopped.any() and abs(np.std(seg[2][last][:, 0]) / th0 - 1) < 0.1
+print("ok")
+'''
+
+
+def test_device_float32():
+    pytest.importorskip("jax")
+    env = dict(os.environ, HEPSIMK_DEVICE_FLOAT="float32", PYTHONPATH=os.pathsep.join([str(ROOT), str(ROOT / "tests")]))
+    out = subprocess.run([sys.executable, "-c", FLOAT32_CHECK, str(ROOT / "tests")], env=env, capture_output=True,
+                         text=True, timeout=900)
+    assert out.returncode == 0 and out.stdout.strip().endswith("ok"), out.stderr[-3000:]

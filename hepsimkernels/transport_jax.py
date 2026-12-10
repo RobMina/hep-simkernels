@@ -1,0 +1,342 @@
+"""JAX twins of the transport pieces: sliced slab loss, Highland increments, correlated scattering, the CSDA range
+rules, and transport.step_transport (material-only stepping through a world of convex pieces) on the device.
+
+Physics follows transport.py; RNG streams differ (jax.random keys folded per batch, step and material), the
+distributions do not. step_transport runs as one jitted program per fixed-shape batch: every lane takes the same
+number of steps (lanes that left the box or stopped are masked), and each lane's polyline segments go to a
+fixed-capacity buffer that the host compacts. Float32 and float64 follow hepsimkernels.precision.
+"""
+from functools import partial
+
+import numpy as np
+
+import jax
+import jax.numpy as jnp
+from jax import lax
+
+from . import eloss, eloss_jax as ej, materials, muradiative_jax as RJ
+from . import precision as dprec
+from . import transport as T
+from . import world_jax as WJ
+
+dprec.register(__name__)   # JAX creators and samplers here follow the device float
+
+jax.config.update("jax_enable_x64", True)
+
+RAD_FOLD = 0x52414401      # radiative stream of a slab: fold_in(slab key, RAD_FOLD)
+MSC_FOLD = 0x4D534301      # scattering stream of a step: fold_in(step key, MSC_FOLD)
+
+
+def p_after(p, loss):
+    """|p| after losing kinetic energy `loss` [MeV], floored at 0 (transport._p_after)."""
+    tk = jnp.sqrt(p * p + eloss.MMU ** 2) - eloss.MMU - loss
+    return jnp.sqrt(jnp.maximum((jnp.maximum(tk, 0.) + eloss.MMU) ** 2 - eloss.MMU ** 2, 0.))
+
+
+@partial(dprec.jit, static_argnames=("sampler",))
+def slab_loss(key, c, p, length, sampler=None):
+    """Ionisation part of transport.slab_loss (slicing, stopping and mean-tail rules) with fixed-shape lanes; c a
+    Material or eloss_jax.MatConsts. sampler(key, c, p, step, tcut): the per-slice Urban sampler, eloss_jax.sample_loss
+    by default (a faster execution twin with the same distribution may be passed). Radiative loss: after_ionisation."""
+    sampler = ej.sample_loss if sampler is None else sampler
+    tk0 = jnp.sqrt(p * p + eloss.MMU ** 2) - eloss.MMU
+
+    def cond(state):
+        i, left, lost = state
+        return (i < T.N_SLICES_MAX) & jnp.any((left > 0) & (tk0 - lost > T.TK_STOP))
+
+    def body(state):
+        i, left, lost = state
+        tk = tk0 - lost
+        go = (left > 0) & (tk > T.TK_STOP)
+        pg = jnp.sqrt(jnp.maximum((jnp.maximum(tk, 0.) + eloss.MMU) ** 2 - eloss.MMU ** 2, 1e-6))
+        dd = ej.dedx_restricted(c, pg, 1e9)
+        fine = T.SLICE_FRAC * tk / jnp.maximum(dd, 1e-30)
+        step = jnp.where(tk > 3. * dd * left, left / T.MAX_SLICES_PER_SLAB, fine)
+        step = jnp.minimum(left, jnp.maximum(step, fine))
+        step = jnp.where(left <= step * 1.0001, left, step)
+        step = jnp.where(go, step, 0.)
+        dl = sampler(jax.random.fold_in(key, i), c, pg, step, 1e9)
+        dl = jnp.where(dl >= tk, dd * step, dl)
+        return i + 1, left - step, lost + jnp.where(go, dl, 0.)
+
+    _, left, lost = lax.while_loop(cond, body, (0, length, jnp.zeros_like(p)))
+    rest = (left > 0) & (tk0 - lost > T.TK_STOP)
+    pg = jnp.sqrt(jnp.maximum((jnp.maximum(tk0 - lost, 0.) + eloss.MMU) ** 2 - eloss.MMU ** 2, 1e-6))
+    lost += jnp.where(rest, ej.dedx_restricted(c, pg, 1e9) * left, 0.)
+    return jnp.where(tk0 - lost <= T.TK_STOP, tk0, jnp.minimum(lost, tk0))
+
+
+def highland_var_increment(p, x_prev, x_new, mass=eloss.MMU):
+    """transport.highland_var_increment on the device."""
+    p = jnp.maximum(p, 1e-3)
+    beta2 = p * p / (p * p + mass * mass)
+
+    def g(x):
+        x = jnp.maximum(x, 0.)
+        return jnp.where(x > 0, x * (1 + 0.038 * jnp.log(jnp.maximum(x, 1e-30) / beta2)) ** 2, 0.)
+
+    return (13.6 ** 2 / (beta2 * p * p)) * jnp.maximum(g(x_new) - g(x_prev), 0.)
+
+
+def msc_sample(key, var, e1, e2):
+    """transport.msc_sample on the device: correlated (angle, displacement) [n, 2] in two transverse planes."""
+    kt, ky = jax.random.split(key)
+    z_t = jax.random.normal(kt, (len(var), 2))
+    z_y = jax.random.normal(ky, (len(var), 2))
+    a = jnp.sqrt(jnp.maximum(var, 0.))
+    dth = z_t * a[:, None]
+    dy = dth * e1[:, None] + z_y * (a * jnp.sqrt(jnp.maximum(e2 - e1 ** 2, 0.)))[:, None]
+    return dth, dy
+
+
+def kick(pos, d, dth, dy):
+    """transport.kick on the device."""
+    ref = jnp.where(jnp.abs(d[:, :1]) < 0.9, jnp.array([1., 0., 0.]), jnp.array([0., 0., 1.]))
+    u = jnp.cross(d, ref)
+    u /= jnp.linalg.norm(u, axis=1)[:, None]
+    v = jnp.cross(d, u)
+    dn = d + u * jnp.tan(dth[:, :1]) + v * jnp.tan(dth[:, 1:])
+    return pos + u * dy[:, :1] + v * dy[:, 1:], dn / jnp.linalg.norm(dn, axis=1)[:, None]
+
+
+def box_exit(o, d, lo, hi):
+    """transport.box_exit on the device."""
+    ta, tb = (lo - o) / d, (hi - o) / d
+    big = jnp.finfo(dprec.float_of(o)).max
+    t = jnp.nan_to_num(jnp.maximum(ta, tb), nan=big, posinf=big, neginf=-big).min(1)
+    return jnp.maximum(t, 0.)
+
+
+def range_tables(mats):
+    """Stacked (T [M, k], R [M, k]) CSDA tables (transport.range_table) of a list of materials (NumPy, float64)."""
+    tabs = [T.range_table(m) for m in mats]
+    return np.stack([t[0] for t in tabs]), np.stack([t[1] for t in tabs])
+
+
+def csda_range(tg, rg, p):
+    """CSDA range [mm] at |p| from one material's table (tg, rg)."""
+    return jnp.interp(jnp.sqrt(p * p + eloss.MMU ** 2) - eloss.MMU, tg, rg)
+
+
+def range_loss(tg, rg, p, length, g=None):
+    """transport.range_loss on the device, from one material's table (tg, rg)."""
+    tin = jnp.sqrt(p * p + eloss.MMU ** 2) - eloss.MMU
+    r0 = jnp.interp(tin, tg, rg)
+    if g is not None:
+        r0 = r0 * jnp.maximum(1 + T.RANGE_STRAGGLE * g, 0.)
+    rout = r0 - length
+    return tin - jnp.where(rout > 0, jnp.interp(rout, rg, tg), 0.)
+
+
+class StepTransport:
+    """transport.step_transport on the device for one world: pieces (a world.PieceSet, or None for no material) with
+    materials {name: Material}, the transport box [lo, hi], the step [mm]. Prepare once, then run() any number of
+    track sets; batches of batch_size lanes run as one compiled program each.
+
+    seg_cap: polyline segments kept per track (each step closes at most one; default from the box diagonal); a track
+    that would need more raises, as does a track still inside the box after max_iter steps (as step_transport).
+    sampler: per-slice Urban sampler for slab_loss (default eloss_jax.sample_loss)."""
+
+    def __init__(self, pieces, mats, lo, hi, step=500.0, batch_size=8192, seg_cap=None, max_iter=400,
+                 radiative=True, sampler=None):
+        if batch_size < 1 or step <= 0:
+            raise ValueError("batch_size and step must be positive")
+        if pieces is not None and len(pieces):
+            self.world, self.names = WJ.pack(pieces)
+        else:
+            self.world, self.names = None, []
+        missing = sorted(set(self.names) - set(mats))
+        if missing:
+            raise ValueError(f"step transport: no Material for {missing}")
+        self.mats = [mats[m] for m in self.names]
+        self.lo, self.hi = np.asarray(lo, float), np.asarray(hi, float)
+        self.step, self.batch_size, self.max_iter = float(step), int(batch_size), int(max_iter)
+        diag = float(np.linalg.norm(self.hi - self.lo))
+        self.seg_cap = int(seg_cap) if seg_cap else int(np.ceil(1.5 * diag / self.step)) + 8
+        self.radiative, self.sampler = bool(radiative), sampler
+        self.consts = [ej.consts(m) for m in self.mats]
+        self.x0 = [float(eloss.radiation_length_mm(m)) for m in self.mats]
+        self.tables = range_tables(self.mats) if self.mats else (np.zeros((0, 2)), np.zeros((0, 2)))
+        self.kernel = dprec.jit(self._batch)
+        self.line_kernel = dprec.jit(self._line)
+
+    # -- device programs -------------------------------------------------------------------------------------------
+
+    def _column(self, world, o, d, length):
+        if self.world is None:
+            z = jnp.zeros((len(o), 0), dprec.float_of(o))
+            return z, z, z
+        return WJ.column(o, d, length, *world, len(self.names), moments=True)
+
+    def _line(self, o, d, p, t, world, tg, rg):
+        m0, m1, m2 = self._column(world, o, d, t)
+        f, X, lev2 = jnp.zeros_like(p), jnp.zeros_like(p), jnp.zeros_like(p)
+        for j, x0 in enumerate(self.x0):
+            f += m0[:, j] / jnp.maximum(csda_range(tg[j], rg[j], p), 1e-30)
+            X += m0[:, j] / x0
+            lev2 += (t * t * m0[:, j] - 2 * t * m1[:, j] + m2[:, j]) / x0
+        var = highland_var_increment(p, 0., X)
+        return f, jnp.sqrt(var), jnp.sqrt(var * jnp.where(X > 0, lev2 / jnp.maximum(X, 1e-30), 0.))
+
+    def _batch(self, key, o, d, p, valid, world, tg, rg, lo, hi):
+        n, S, M = o.shape[0], self.seg_cap, len(self.names)
+        rows = jnp.arange(n)
+        rads = [RJ.table(m) for m in self.mats] if self.radiative else []
+        dedx_air = ej.dedx_restricted(materials.AIR, jnp.maximum(p, 1.), 1e9)
+        zero = jnp.zeros_like(p)
+
+        def append(bufs, nseg, overflow, flag, vals):
+            idx = jnp.minimum(nseg, S - 1)
+            out = []
+            for b, v in zip(bufs, vals):
+                f = flag[:, None] if b.ndim == 3 else flag
+                out.append(b.at[rows, idx].set(jnp.where(f, v, b[rows, idx])))
+            return tuple(out), nseg + flag.astype(nseg.dtype), overflow | jnp.any(flag & (nseg >= S))
+
+        def step_body(st):
+            (i, pos, dirn, pc, dist, xcum, stopped, active, s_start, s_dist, s_p, bufs, nseg, over) = st
+            k = jax.random.fold_in(key, i)
+            rem = box_exit(pos, dirn, lo, hi)
+            act = active & (rem > 1e-6)
+            L = jnp.where(act, jnp.minimum(rem, self.step), 0.)
+            m0, m1, m2 = self._column(world, pos, dirn, L)
+            p_in = pc
+            live, stop_at = act, jnp.full_like(p, jnp.inf)
+            xs, s1, s2, solid = zero, zero, zero, zero
+            for j in range(M):
+                ln, a1, a2 = m0[:, j], m1[:, j], m2[:, j]
+                hit = (ln > 0) & live
+                kj = jax.random.fold_in(k, j)
+
+                def mat_step(args, j=j, ln=ln, a1=a1, hit=hit, kj=kj):
+                    pc, live, stop_at = args
+                    lh = jnp.where(hit, ln, 0.)
+                    tk0 = jnp.sqrt(pc * pc + eloss.MMU ** 2) - eloss.MMU
+                    loss = slab_loss(jax.random.fold_in(kj, 0), self.consts[j], pc, lh, self.sampler)
+                    if self.radiative:
+                        loss = RJ.after_ionisation(jax.random.fold_in(kj, RAD_FOLD), rads[j], pc, lh, loss)
+                    rl = range_loss(tg[j], rg[j], pc, lh)
+                    near = hit & (rl > T.RANGE_NEAR * tk0)
+                    g = jnp.where(near, jax.random.normal(jax.random.fold_in(kj, 2), pc.shape), 0.)
+                    loss = jnp.where(near, range_loss(tg[j], rg[j], pc, lh, g), loss)
+                    out = hit & (loss >= tk0)
+                    r = csda_range(tg[j], rg[j], pc) * jnp.maximum(1 + T.RANGE_STRAGGLE * g, 0.)
+                    entry = jnp.maximum(a1 / jnp.where(ln > 0, ln, 1.) - ln / 2, 0.)
+                    stop_at = jnp.where(out, jnp.minimum(stop_at, entry + jnp.clip(r, 0., ln)), stop_at)
+                    pc = jnp.where(hit, jnp.where(out, 0., p_after(pc, loss)), pc)
+                    return pc, live & ~out, stop_at
+
+                pc, live, stop_at = lax.cond(jnp.any(hit), mat_step, lambda a: a, (pc, live, stop_at))
+                xs += ln / self.x0[j]
+                s1 += a1 / self.x0[j]
+                s2 += a2 / self.x0[j]
+                solid += ln
+            air = jnp.maximum(L - solid, 0.)
+            pc = jnp.where(live, p_after(pc, dedx_air * air), pc)
+            # ranged out in this step: close the segment at the stop point
+            dead = act & ~live
+            sl = jnp.minimum(stop_at, L)
+            bufs, nseg, over = append(bufs, nseg, over, dead,
+                                      (s_start, dirn, (dist - s_dist) + sl, s_p, s_dist))
+            dist = jnp.where(dead, dist + sl, dist)
+            stopped = stopped | dead
+            # no material in the step: move on, the segment stays open
+            sc = live & (xs > 0)
+            ns = live & ~(xs > 0)
+            pos = jnp.where(ns[:, None], pos + dirn * L[:, None], pos)
+            dist = jnp.where(ns, dist + L, dist)
+            # material: kink at its x/X0 centroid, close the segment there, open the next one after the kick
+            xsafe = jnp.where(xs > 0, xs, 1.)
+            c1, c2 = s1 / xsafe, s2 / xsafe
+            var = highland_var_increment(jnp.sqrt(p_in * jnp.maximum(pc, 1.)), xcum, xcum + xs)
+            dth, dy = msc_sample(jax.random.fold_in(k, MSC_FOLD), var, zero, jnp.maximum(c2 - c1 ** 2, 0.))
+            xcum = jnp.where(sc, xcum + xs, xcum)
+            kink = pos + dirn * c1[:, None]
+            bufs, nseg, over = append(bufs, nseg, over, sc,
+                                      (s_start, dirn, (dist - s_dist) + c1, s_p, s_dist))
+            d1 = dist + c1
+            pk, dk = kick(kink, dirn, dth, dy)
+            s_start = jnp.where(sc[:, None], pk, s_start)
+            s_dist = jnp.where(sc, d1, s_dist)
+            s_p = jnp.where(sc, pc, s_p)
+            rest = L - c1
+            pos = jnp.where(sc[:, None], pk + dk * rest[:, None], pos)
+            dirn = jnp.where(sc[:, None], dk, dirn)
+            dist = jnp.where(sc, d1 + rest, dist)
+            active = live & (pc > 1.)
+            return (i + 1, pos, dirn, pc, dist, xcum, stopped, active, s_start, s_dist, s_p, bufs, nseg, over)
+
+        def cond(st):
+            return (st[0] < self.max_iter) & jnp.any(st[7])
+
+        bufs = (jnp.zeros((n, S, 3)), jnp.zeros((n, S, 3)), jnp.zeros((n, S)), jnp.zeros((n, S)), jnp.zeros((n, S)))
+        st = (0, o, d, p, zero, zero, jnp.zeros(n, bool), valid & (p > 1.), o, zero, p, bufs,
+              jnp.zeros(n, jnp.int32), jnp.array(False))
+        st = lax.while_loop(cond, step_body, st)
+        (_, pos, dirn, pc, dist, _, stopped, active, s_start, s_dist, s_p, bufs, nseg, over) = st
+        # the open segments of the tracks that left the box (or never moved): to the box exit
+        op = ~stopped
+        bufs, nseg, over = append(bufs, nseg, over, op,
+                                  (s_start, dirn, (dist - s_dist) + box_exit(pos, dirn, lo, hi), s_p, s_dist))
+        return bufs, nseg, dist, pc, stopped, over, jnp.any(active & valid)
+
+    # -- host drivers ----------------------------------------------------------------------------------------------
+
+    def _world_args(self):
+        tg, rg = self.tables
+        return (self.world if self.world is not None else ()), tg, rg
+
+    def line_material(self, o, d, p, t):
+        """transport.line_material on the device (this world): (range fraction, Highland angle, displacement [mm])."""
+        o, d, p, t = (np.asarray(a, np.float64) for a in (o, d, p, t))
+        world, tg, rg = self._world_args()
+        out = [np.zeros(len(p)) for _ in range(3)]
+        b = self.batch_size
+        for start in range(0, len(p), b):
+            m = min(b, len(p) - start)
+            pad = lambda a, fill: np.concatenate([a[start:start + m], np.broadcast_to(fill, (b - m,) + a.shape[1:])])
+            res = dprec.host(jax.device_get(self.line_kernel(
+                *dprec.dev((pad(o, 0.), pad(d, np.array([0., -1., 0.])), pad(p, 1000.), pad(t, 0.), world, tg, rg)))))
+            for k in range(3):
+                out[k][start:start + m] = res[k][:m]
+        return tuple(out)
+
+    def run(self, o, d, p, seed, first_batch=0):
+        """step_transport's (segments, path length, |p| at the end, stopped) for tracks o + s d with |p| p; seed: an
+        integer (batch i draws from fold_in(key(seed), first_batch + i), so results depend on batch_size; a caller
+        that splits a sample into blocks passes the batches already used as first_batch)."""
+        o, d, p = (np.asarray(a, np.float64) for a in (o, d, p))
+        n = len(p)
+        if n and (not np.isfinite(o).all() or not np.isfinite(d).all() or not np.isfinite(p).all()):
+            raise ValueError("step transport needs finite tracks")
+        key = jax.random.key(int(seed) & 0xffffffff)
+        world, tg, rg = self._world_args()
+        b = self.batch_size
+        dist, pend, stopped = np.zeros(n), np.zeros(n), np.zeros(n, bool)
+        parts = []
+        for i, start in enumerate(range(0, n, b)):
+            m = min(b, n - start)
+            ob = np.tile(self.lo - 1.0, (b, 1)); ob[:m] = o[start:start + m]
+            db = np.tile([0., -1., 0.], (b, 1)); db[:m] = d[start:start + m]
+            pb = np.zeros(b); pb[:m] = p[start:start + m]
+            res = self.kernel(jax.random.fold_in(key, first_batch + i), *dprec.dev((ob, db, pb)), jnp.arange(b) < m,
+                              *dprec.dev((world, tg, rg, self.lo, self.hi)))
+            bufs, nseg, dd, pc, st, over, still = dprec.host(jax.device_get(res))
+            if bool(over):
+                raise RuntimeError(f"step transport: a track needs more than seg_cap={self.seg_cap} segments")
+            if bool(still):
+                raise RuntimeError(f"step transport: tracks still inside the box after {self.max_iter} steps")
+            nseg = np.asarray(nseg[:m], np.int64)
+            keep = np.arange(self.seg_cap)[None] < nseg[:, None]
+            parts.append((np.repeat(np.arange(start, start + m), nseg),) + tuple(a[:m][keep] for a in bufs))
+            dist[start:start + m], pend[start:start + m], stopped[start:start + m] = dd[:m], pc[:m], st[:m]
+        if parts:
+            seg = tuple(np.concatenate([q[j] for q in parts]) for j in range(6))
+        else:
+            seg = (np.zeros(0, np.int64), np.zeros((0, 3)), np.zeros((0, 3)), np.zeros(0), np.zeros(0), np.zeros(0))
+        return seg, dist, pend, stopped
+
+    def n_batches(self, n):
+        """Batches run() uses for n tracks."""
+        return -(-int(n) // self.batch_size)
