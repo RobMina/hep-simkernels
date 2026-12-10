@@ -19,12 +19,18 @@ dprec.register(__name__)
 __all__ = ["isotropic", "boost", "two_body_momentum", "two_body_massless"]
 
 
+def _dtype(dtype):
+    """dtype as a keyword, or none: with dtype=None precision's float32-mode sampler wrapper adds the device float as
+    a keyword itself (a dtype=None keyword or positional argument would be given twice)."""
+    return {} if dtype is None else {"dtype": dtype}
+
+
 def isotropic(key, n, dtype=None):
     """n unit vectors uniform on the sphere, [n, 3]. Keys: split(key) -> (cos(theta), phi)."""
     k1, k2 = jax.random.split(key)
-    c = 2 * jax.random.uniform(k1, (n,), dtype=dtype) - 1
+    c = 2 * jax.random.uniform(k1, (n,), **_dtype(dtype)) - 1
     s = jnp.sqrt(jnp.maximum(1 - c * c, 0.0))
-    ph = 2 * jnp.pi * jax.random.uniform(k2, (n,), dtype=dtype)
+    ph = 2 * jnp.pi * jax.random.uniform(k2, (n,), **_dtype(dtype))
     return jnp.stack([s * jnp.cos(ph), s * jnp.sin(ph), c], 1)
 
 
@@ -51,9 +57,8 @@ def two_body_massless(key_cos, key_phi, p, m_parent, m_daughter, dtype=None, par
     Draws: cos(theta) uniform in [-1, 1) from key_cos, phi uniform in [0, 2 pi) from key_phi, shape (N,), in dtype
     (the device float when None). m_parent and m_daughter are Python floats."""
     shape = p.shape[:-1]
-    # dtype by keyword: in float32 mode precision's sampler wrapper supplies the device float as a keyword for None
-    costh = jax.random.uniform(key_cos, shape, dtype=dtype, minval=-1.0, maxval=1.0)
-    phi = jax.random.uniform(key_phi, shape, dtype=dtype, minval=0.0, maxval=2 * np.pi)
+    costh = jax.random.uniform(key_cos, shape, minval=-1.0, maxval=1.0, **_dtype(dtype))
+    phi = jax.random.uniform(key_phi, shape, minval=0.0, maxval=2 * np.pi, **_dtype(dtype))
     sinth = jnp.sqrt(jnp.maximum(1 - costh * costh, 0.0))
     dirn = jnp.stack([sinth * jnp.cos(phi), sinth * jnp.sin(phi), costh], 1)
     pstar = (m_parent - m_daughter) * (m_parent + m_daughter) / (2 * m_parent)
