@@ -159,6 +159,7 @@ FUNCS = ("energy_loss", "energy_loss_var", "scatter_angle_var", "mpv")
 def test_jax_float64_matches_numpy(db):
     jax = pytest.importorskip("jax")
     import jax.numpy as jnp
+    jax.config.update("jax_enable_x64", True)
     from hepsimkernels import fitmaterial_jax as FJ
     P, L = _grid()
     for name in NAMES:
@@ -205,6 +206,7 @@ sys.path.insert(0, os.environ["PYTHONPATH"])
 from hepsimkernels import precision as dprec
 assert dprec.NAME == "float32"
 import jax, jax.numpy as jnp
+jax.config.update("jax_enable_x64", True)
 from hepsimkernels import fitmaterial as F, fitmaterial_jax as FJ
 db = F.MatEnv.from_dir(DIR)
 out = {}

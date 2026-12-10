@@ -3,7 +3,8 @@
 The host side (MatEnv database, det_material constants) is fitmaterial's: build the per-material dict there and close
 over it (its values are Python floats, folded as constants) or pass it as a pytree of scalars. The functions compute
 in the dtype of their inputs, so they run in float32 or float64 under hepsimkernels.precision; they create no
-arrays without a shape template.
+arrays without a shape template. Importing the module leaves the jax_enable_x64 flag alone (a caller such as a
+stock-exact fit may switch it per trace); float64 inputs need x64 on, as everywhere.
 
 Arithmetic hook (`ops`): every product, quotient, power and square root goes through an `Ops` namespace, in the
 order the C++ evaluates them. The default `PLAIN` is ordinary JAX arithmetic. A caller that must reproduce a C++
@@ -14,12 +15,9 @@ left-to-right product rounded after every factor, `dv(a, b)` the IEEE quotient, 
 import math
 from typing import Callable, NamedTuple
 
-import jax
 import jax.numpy as jnp
 
 from .fitmaterial import ME, DGEV, TWOLN10, MOYAL_MEAN
-
-jax.config.update("jax_enable_x64", True)
 
 
 def _prod(*xs):
