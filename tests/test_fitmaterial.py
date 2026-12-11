@@ -83,8 +83,6 @@ def test_derived_constants(db):
     assert ps["elossmode"] == 0 and F.det_material(al, **CFG)["elossmode"] == 1       # list mode wins
     gas = F.det_material(db.material("ArCO2"), **CFG)
     assert gas["scatterfrac"] == CFG["gas"] and F.det_material(al, **CFG)["scatterfrac"] == CFG["solid"]
-    with pytest.raises(ValueError):
-        F.det_material(al, **{**CFG, "elossmode": 2})
 
 
 def test_density_effect_vs_eloss(db):
@@ -127,7 +125,8 @@ def test_edges_and_electrons(db):
 
 
 def test_scatter_vs_highland(db):
-    """The Lynch-Dahl width with scatterfrac 0.98 (their recommended core fraction) is within 15 % of Highland for a few % X0 (muons, Al)."""
+    """The Lynch-Dahl width with scatterfrac 0.98 (their recommended core fraction) is within 15 % of Highland for a
+    few % X0 (muons, Al)."""
     M = F.det_material(db.material("Aluminum"), **{**CFG, "solid": 0.98})
     p = np.array([100.0, 300.0, 1000.0])
     L = 0.03 * M["radthick"] / M["density"]
@@ -176,27 +175,98 @@ def test_jax_float64_matches_numpy(db):
                                    F.radiation_fraction(M, L), rtol=1e-15)
 
 
+# ops each function routes through (muons at 300 and 1000 MeV/c in Al: x0 < x < x1, so the density term's pow runs)
+USES = {"mpv": {"g", "m", "dv", "pow", "sqrt", "log"}, "energy_loss": {"g", "m", "dv", "pow", "sqrt", "log"},
+        "energy_loss_var": {"g", "m", "dv", "sqrt"}, "scatter_angle_var": {"g", "m", "dv", "sqrt", "log"}}
+
+
 def test_jax_ops_hook(db):
-    """Every product / quotient / power / sqrt goes through the ops namespace: an ops set that tags its results
-    changes the answer, and the default reproduces PLAIN."""
+    """Every product, quotient, power, sqrt and log goes through the ops namespace: perturbing one Ops field at a
+    time by a factor 1 + 1e-6 changes the output of every function that uses that operation (a bypassed operation
+    would leave it unchanged) and leaves the others bit for bit."""
     pytest.importorskip("jax")
     import jax.numpy as jnp
     from hepsimkernels import fitmaterial_jax as FJ
     M = F.det_material(db.material("Aluminum"), **CFG)
-    calls = {k: 0 for k in FJ.Ops._fields}
-
-    def wrap(k, f):
-        def h(*a):
-            calls[k] += 1
-            return f(*a)
-        return h
-    ops = FJ.Ops(**{k: wrap(k, getattr(FJ.PLAIN, k)) for k in FJ.Ops._fields})
+    assert FJ.Ops(*FJ.PLAIN[:5]).log is jnp.log                         # five-field Ops keep jnp.log
     p, L = jnp.asarray([300.0, 1000.0]), jnp.asarray([1.0, 2.0])
-    for fn in FUNCS:
-        a = getattr(FJ, fn)(M, p, L, MMU, ops)
-        b = getattr(FJ, fn)(M, p, L, MMU)
-        np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
-    assert all(v > 0 for v in calls.values()), calls
+    k = 1 + 1e-6
+
+    def bumped(name):
+        f = getattr(FJ.PLAIN, name)
+        return FJ.PLAIN._replace(**{name: lambda *a: f(*a) * k})
+    for op in FJ.Ops._fields:
+        ops = bumped(op)
+        for fn, uses in USES.items():
+            a = np.asarray(getattr(FJ, fn)(M, p, L, MMU, ops))
+            b = np.asarray(getattr(FJ, fn)(M, p, L, MMU))
+            if op in uses:
+                assert np.all(a != b), (op, fn)
+            else:
+                np.testing.assert_array_equal(a, b, err_msg=f"{op} {fn}")
+        r = np.asarray(FJ.radiation_fraction(M, L, ops)) != np.asarray(FJ.radiation_fraction(M, L))
+        assert bool(np.all(r)) == (op in ("g", "dv")), op
+
+
+def test_scatter_angle_var_at_zero_path(db):
+    """pathlen 0 with mom > 0: (1 + v) log(1 + v) / v is 0 / 0; DetMaterial's std::max(0.0, NaN) gives 0."""
+    for name in ("Aluminum", "ArCO2"):
+        M = F.det_material(db.material(name), **CFG)
+        np.testing.assert_array_equal(F.scatter_angle_var(M, np.array([50.0, 300.0]), 0.0, MMU), [0.0, 0.0])
+    jax = pytest.importorskip("jax")
+    import jax.numpy as jnp
+    from hepsimkernels import fitmaterial_jax as FJ
+    jax.config.update("jax_enable_x64", True)
+    M = F.det_material(db.material("Aluminum"), **CFG)
+    out = jax.jit(lambda p, l: FJ.scatter_angle_var(M, p, l, MMU))(jnp.asarray([50.0, 300.0]), jnp.zeros(2))
+    np.testing.assert_array_equal(np.asarray(out), [0.0, 0.0])
+
+
+def _integral(f, y, n=20001):
+    """Composite Simpson integral of f over [0, y] (exact for the polynomials here up to rounding)."""
+    t = np.linspace(0.0, y, n)
+    w = np.ones(n)
+    w[1:-1:2], w[2:-1:2] = 4.0, 2.0
+    return float(np.sum(w * f(t)) * (y / (n - 1)) / 3.0)
+
+
+def test_erad_models(db):
+    """Electron radiative loss per radiation length against the brems spectrum k dsigma/dk ~ 4/3 - 4/3 y + y^2
+    that eradvar integrates: default (KinKal v3.10.0) erad = int_0^ymax of it, eradvar = int of y times it; the
+    legacy model (KinKal before v3.10.0) is 4y - 2y^2 + y^3, three times the default."""
+    spec = lambda y: 4.0 / 3.0 - 4.0 * y / 3.0 + y * y
+    mp = db.material("Mylar")
+    for ymax in (0.03, 0.2, 0.5, 1.0):
+        cfg = {**CFG, "ebrems": ymax}
+        d, leg = F.det_material(mp, **cfg), F.det_material(mp, **cfg, erad_model="legacy")
+        inv = d["density"] / d["radthick"]
+        assert d["erad"] / inv == pytest.approx(_integral(spec, ymax), rel=1e-12)
+        assert d["eradvar"] / inv ** 2 == pytest.approx(_integral(lambda y: y * spec(y), ymax), rel=1e-12)
+        assert leg["erad"] / inv == pytest.approx(4 * ymax - 2 * ymax ** 2 + ymax ** 3, rel=1e-15)
+        assert leg["erad"] == pytest.approx(3 * d["erad"], rel=1e-14)
+        assert leg["eradvar"] == d["eradvar"]
+        assert F.det_material(mp, **cfg, erad_model="kinkal_v3_10")["erad"] == d["erad"]
+    p, L = 100.0, 0.5
+    for model in ("kinkal_v3_10", "legacy"):
+        M = F.det_material(mp, **CFG, erad_model=model)
+        rad = F.energy_loss(M, p, L, F.ME) - F.energy_loss({**M, "erad": 0.0}, p, L, F.ME)
+        assert rad == pytest.approx(-p * L * M["erad"], rel=1e-9)
+    with pytest.raises(ValueError):
+        F.det_material(mp, **CFG, erad_model="v3_09")
+
+
+def test_validation_errors(db, tmp_path):
+    for bad in (2, 3, -1, "1"):
+        with pytest.raises(ValueError):
+            F.det_material(db.material("Aluminum"), **{**CFG, "elossmode": bad})
+    (tmp_path / "e.data").write_text(ELEMENTS)
+    (tmp_path / "m.data").write_text("Materials_list\nAl2 2.7 0 0 1 1.0 Aluminium 0 -1 0 0 0 1 solid bogus\n")
+    with pytest.raises(ValueError, match="bogus"):
+        F.MatEnv(str(tmp_path / "e.data"), str(tmp_path / "m.data"))
+    (tmp_path / "m2.data").write_text("Materials_list\nAl3 2.7 0 0 1 1.0 Aluminium 0 -1 0 0 0 1 solid bethemean\n")
+    db2 = F.MatEnv(str(tmp_path / "e.data"), str(tmp_path / "m2.data"))
+    with pytest.raises(ValueError, match="bethemean"):
+        F.det_material(db2.material("Al3"), **CFG)
 
 
 FLOAT32 = r'''
