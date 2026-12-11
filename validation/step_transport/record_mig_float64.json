@@ -1,0 +1,286 @@
+{
+ "dtype": "float64",
+ "criteria_sha256": "a04304e52ee86b99ba53770fd7e55e42d3519078e4ef8a25f0f0dfd6f5ca8a87",
+ "tables_sha256": "ea1b574fad6efaf8e3d1dbe911b29585c007aa3407a4fd4bd29d589c0a2e762a",
+ "host": "x86_64",
+ "device": "cuda:0 (NVIDIA RTX PRO 6000 Blackwell Server Edition MIG 1g.24gb)",
+ "csda_range": {
+  "G4_Al": {
+   "material_match": true,
+   "max_abs_rel": 0.009173537630894568,
+   "at_T_MeV": 10000.0,
+   "signed": 0.009173537630894568,
+   "below_range_max_abs_rel": 0.008031478000348091
+  },
+  "G4_Si": {
+   "material_match": true,
+   "max_abs_rel": 0.009361405101008913,
+   "at_T_MeV": 10000.0,
+   "signed": 0.009361405101008913,
+   "below_range_max_abs_rel": 0.007936637555692183
+  },
+  "G4_Cu": {
+   "material_match": true,
+   "max_abs_rel": 0.012955460241332428,
+   "at_T_MeV": 10000.0,
+   "signed": 0.012955460241332428,
+   "below_range_max_abs_rel": 0.002799098695113633
+  },
+  "G4_W": {
+   "material_match": true,
+   "max_abs_rel": 0.02170260502014032,
+   "at_T_MeV": 10000.0,
+   "signed": 0.02170260502014032,
+   "below_range_max_abs_rel": 0.01978986864798038
+  },
+  "G4_Au": {
+   "material_match": true,
+   "max_abs_rel": 0.022395371755275617,
+   "at_T_MeV": 10000.0,
+   "signed": 0.022395371755275617,
+   "below_range_max_abs_rel": 0.026100269450227698
+  },
+  "G4_Pb": {
+   "material_match": true,
+   "max_abs_rel": 0.022305510195508527,
+   "at_T_MeV": 10000.0,
+   "signed": 0.022305510195508527,
+   "below_range_max_abs_rel": 0.02967317177961759
+  },
+  "G4_AIR": {
+   "material_match": true,
+   "max_abs_rel": 0.006639825110926756,
+   "at_T_MeV": 10000.0,
+   "signed": 0.006639825110926756,
+   "below_range_max_abs_rel": 0.011401443881841056
+  },
+  "G4_CESIUM_IODIDE": {
+   "material_match": true,
+   "max_abs_rel": 0.017546633969702352,
+   "at_T_MeV": 10000.0,
+   "signed": 0.017546633969702352,
+   "below_range_max_abs_rel": 0.012388960293019391
+  },
+  "G4_POLYETHYLENE": {
+   "material_match": false,
+   "max_abs_rel": 0.005894121896554472,
+   "at_T_MeV": 10000.0,
+   "signed": 0.005894121896554472,
+   "below_range_max_abs_rel": 0.011062832857489546
+  },
+  "G4_MYLAR": {
+   "material_match": true,
+   "max_abs_rel": 0.008542171196072923,
+   "at_T_MeV": 1000.0,
+   "signed": -0.008542171196072923,
+   "below_range_max_abs_rel": 0.011524734744319254
+  },
+  "G4_POLYSTYRENE": {
+   "material_match": true,
+   "max_abs_rel": 0.007106308061873845,
+   "at_T_MeV": 10000.0,
+   "signed": 0.007106308061873845,
+   "below_range_max_abs_rel": 0.011448394436643472
+  },
+  "G4_SILICON_DIOXIDE": {
+   "material_match": false,
+   "max_abs_rel": 0.014413650991095261,
+   "at_T_MeV": 10000.0,
+   "signed": 0.014413650991095261,
+   "below_range_max_abs_rel": 0.011733350606843995
+  }
+ },
+ "stop_depth": {
+  "G4_Al 200 MeV": {
+   "numpy": {
+    "stopped": 1.0,
+    "rel": 0.004977738049352087,
+    "spread": 0.030626534534202117
+   },
+   "device": {
+    "stopped": 1.0,
+    "rel": 0.004965449049749937,
+    "spread": 0.030638283392139896
+   }
+  },
+  "G4_Al 500 MeV": {
+   "numpy": {
+    "stopped": 1.0,
+    "rel": 0.001791187274944539,
+    "spread": 0.03254330040708267
+   },
+   "device": {
+    "stopped": 1.0,
+    "rel": 0.0014430055954397503,
+    "spread": 0.03417275002115985
+   }
+  },
+  "G4_Al 1000 MeV": {
+   "numpy": {
+    "stopped": 1.0,
+    "rel": 0.001141654640373968,
+    "spread": 0.037624661543352964
+   },
+   "device": {
+    "stopped": 1.0,
+    "rel": 0.00023786127058911255,
+    "spread": 0.039366946177765046
+   }
+  },
+  "G4_Cu 200 MeV": {
+   "numpy": {
+    "stopped": 1.0,
+    "rel": 0.005124844416912522,
+    "spread": 0.03053317915172842
+   },
+   "device": {
+    "stopped": 1.0,
+    "rel": 0.004631351915284965,
+    "spread": 0.030625403685344957
+   }
+  },
+  "G4_Cu 500 MeV": {
+   "numpy": {
+    "stopped": 1.0,
+    "rel": 0.0015342894440915078,
+    "spread": 0.033433692760930674
+   },
+   "device": {
+    "stopped": 1.0,
+    "rel": 0.0011016285625851108,
+    "spread": 0.03411273056458785
+   }
+  },
+  "G4_Cu 1000 MeV": {
+   "numpy": {
+    "stopped": 1.0,
+    "rel": 0.0013907580884913173,
+    "spread": 0.03848155068729698
+   },
+   "device": {
+    "stopped": 1.0,
+    "rel": 0.00010175434066761468,
+    "spread": 0.039280750397827274
+   }
+  },
+  "G4_Pb 200 MeV": {
+   "numpy": {
+    "stopped": 1.0,
+    "rel": 0.0009236347272298939,
+    "spread": 0.030687189994503584
+   },
+   "device": {
+    "stopped": 1.0,
+    "rel": 0.0020876282362027876,
+    "spread": 0.03055571843127079
+   }
+  },
+  "G4_Pb 500 MeV": {
+   "numpy": {
+    "stopped": 1.0,
+    "rel": 0.0008115345891950287,
+    "spread": 0.033130881892747904
+   },
+   "device": {
+    "stopped": 1.0,
+    "rel": -5.3434596900880926e-05,
+    "spread": 0.033789752293784815
+   }
+  },
+  "G4_Pb 1000 MeV": {
+   "numpy": {
+    "stopped": 1.0,
+    "rel": 0.00010241344477268655,
+    "spread": 0.037274188650724356
+   },
+   "device": {
+    "stopped": 1.0,
+    "rel": -0.00046475705258208766,
+    "spread": 0.038902121505130054
+   }
+  },
+  "G4_POLYSTYRENE 200 MeV": {
+   "numpy": {
+    "stopped": 0.9995,
+    "rel": 0.005923639812483561,
+    "spread": 0.03029924793665695
+   },
+   "device": {
+    "stopped": 1.0,
+    "rel": 0.00548635903350414,
+    "spread": 0.03074532807695824
+   }
+  },
+  "G4_POLYSTYRENE 500 MeV": {
+   "numpy": {
+    "stopped": 1.0,
+    "rel": 0.0021404316133391,
+    "spread": 0.0337788105609238
+   },
+   "device": {
+    "stopped": 1.0,
+    "rel": 0.0016407046187048024,
+    "spread": 0.034393909948948184
+   }
+  },
+  "G4_POLYSTYRENE 1000 MeV": {
+   "numpy": {
+    "stopped": 1.0,
+    "rel": 0.0014035299294556935,
+    "spread": 0.038410948778287664
+   },
+   "device": {
+    "stopped": 1.0,
+    "rel": 0.0003498127204686341,
+    "spread": 0.03966618449176389
+   }
+  }
+ },
+ "checks": {
+  "csda_range": {
+   "worst_matched": 0.022395371755275617,
+   "pass": false
+  },
+  "stop_depth": {
+   "worst": 0.005923639812483561,
+   "spread_range": [
+    0.03029924793665695,
+    0.03966618449176389
+   ],
+   "pass": true
+  },
+  "highland": {
+   "worst": 0.00512357544214348,
+   "pass": true
+  },
+  "device_vs_numpy": {
+   "stopped_numpy": 0.2772,
+   "stopped_device": 0.27595,
+   "sigma": 0.0044761608550185055,
+   "stop_depth_rel": -0.0013089294747196112,
+   "pass": true
+  }
+ },
+ "highland": {
+  "G4_Al 0.02 X0": {
+   "numpy": 0.00512357544214348,
+   "device": 0.002137886213926743
+  },
+  "G4_Cu 0.1 X0": {
+   "numpy": 0.0027002379717935288,
+   "device": 0.0022812132324683265
+  },
+  "G4_Pb 0.2 X0": {
+   "numpy": 0.0028063706245102793,
+   "device": 0.0022404733692609202
+  }
+ },
+ "throughput": {
+  "tracks": 20000,
+  "numpy_one_core_tracks_per_s": 22766.813220012114,
+  "device_warm_tracks_per_s": 55545.81281908677,
+  "device_first_call_s": 9.91444143699482,
+  "device_over_numpy": 2.4397710949840707
+ },
+ "pass": false
+}
