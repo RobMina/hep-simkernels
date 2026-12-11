@@ -20,6 +20,7 @@ FOIL = (75.0, 0.1, (-400.0, -200.0, 0.0))   # rmax, half thickness, z of the Al 
 PANEL = (300.0, 300.0, 5.0, 1500.0)     # half x, half y, half z, z: Al box in the inner mother
 HOLE = 20.0                             # a steel plate with a round hole (subtraction) in the bore, at z = 2500
 ROOTS = ("Bore", "Inner", "Shell")      # the G4Region roots
+COPY = GD.COPY_INDICES                  # the foils carry copy indices (Foil_0, Foil_1, ...)
 
 
 def make_gdml():
@@ -78,7 +79,7 @@ def gdml(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def geom(gdml):
-    return N.Navigator.from_gdml(gdml, roots=ROOTS, ngon=NGON)
+    return N.Navigator.from_gdml(gdml, copy=COPY, roots=ROOTS, ngon=NGON)
 
 
 def truth(x):
@@ -102,7 +103,7 @@ def near_round_edge(x, tol=0.05):
 
 
 def test_regions_from_the_volume_tree(gdml, geom):
-    reg = GD.region_of_volumes(gdml, ROOTS)
+    reg = GD.region_of_volumes(gdml, ROOTS, copy=COPY)
     assert reg["Panel"] == "Inner" and reg["Inner"] == "Inner"
     assert reg["Foil"] == "Bore" and reg["Plate"] == "Bore"
     assert reg["Shell"] == "Shell" and reg["World"] == GD.DEFAULT_REGION
@@ -113,6 +114,9 @@ def test_regions_from_the_volume_tree(gdml, geom):
     names, idx = geom.regions()
     assert names == sorted(set(geom.region)) and [names[i] for i in idx] == geom.region
     assert not geom.skipped
+    # without a copy pattern each foil keeps its own name
+    plain = N.Navigator.from_gdml(gdml, roots=ROOTS, ngon=64)
+    assert {f"Foil_{i}|G4_Al" for i in range(len(FOIL[2]))} <= set(plain.labels) and "Foil|G4_Al" not in plain.labels
 
 
 def test_locate_matches_the_solids(geom):
@@ -162,19 +166,20 @@ def test_columns_are_consistent_with_locate(geom):
 def test_exclude_sides_and_vacuum(gdml):
     """Excluded volumes leave no pieces and are counted; with chord_tol each round solid gets its own sides; the
     vacuum materials are the caller's."""
-    g = N.Navigator.from_gdml(gdml, roots=ROOTS, ngon=NGON, exclude=r"Foil")
+    g = N.Navigator.from_gdml(gdml, copy=COPY, roots=ROOTS, ngon=NGON, exclude=r"Foil")
     assert "Foil|G4_Al" not in g.labels
     assert g.skipped[("Foil", "excluded", "G4_Al")] == 3
     assert g.locate(np.array([[0.0, 0.0, -200.0]]))[0] == 0          # a foil point is its mother's (vacuum)
-    coarse = N.Navigator.from_gdml(gdml, roots=ROOTS, ngon=NGON, chord_tol=1.0)
-    assert coarse.planes.shape[1] < N.Navigator.from_gdml(gdml, roots=ROOTS, ngon=NGON).planes.shape[1]
-    only_shell = N.Navigator.from_gdml(gdml, mothers="Shell", ngon=64)
+    coarse = N.Navigator.from_gdml(gdml, copy=COPY, roots=ROOTS, ngon=NGON, chord_tol=1.0)
+    assert coarse.planes.shape[1] < N.Navigator.from_gdml(gdml, copy=COPY, roots=ROOTS,
+                                                          ngon=NGON).planes.shape[1]
+    only_shell = N.Navigator.from_gdml(gdml, copy=COPY, mothers="Shell", ngon=64)
     assert only_shell.labels == [N.VACUUM, "Shell|StainlessSteel"]
-    steel_is_vacuum = N.Navigator.from_gdml(gdml, ngon=64, vacuum=r"Vacuum|Galactic|StainlessSteel")
+    steel_is_vacuum = N.Navigator.from_gdml(gdml, copy=COPY, ngon=64, vacuum=r"Vacuum|Galactic|StainlessSteel")
     assert not any("StainlessSteel" in k for k in steel_is_vacuum.labels)
-    assert "Bore|Vacuum" in N.Navigator.from_gdml(gdml, ngon=64, vacuum=r"Galactic").labels
+    assert "Bore|Vacuum" in N.Navigator.from_gdml(gdml, copy=COPY, ngon=64, vacuum=r"Galactic").labels
     with pytest.raises(ValueError):
-        N.Navigator.from_gdml(gdml, mothers="Nothing")
+        N.Navigator.from_gdml(gdml, copy=COPY, mothers="Nothing")
 
 
 # ---- the adaptive grid --------------------------------------------------------------------------------------------
@@ -291,7 +296,8 @@ def disc_builder(calls):
 @pytest.fixture(scope="module")
 def exact_geom(gdml):
     calls = []
-    g = N.Navigator.from_gdml(gdml, roots=ROOTS, ngon=NGON, exact_volume="Foil", exact_builder=disc_builder(calls))
+    g = N.Navigator.from_gdml(gdml, copy=COPY, roots=ROOTS, ngon=NGON, exact_volume="Foil",
+                              exact_builder=disc_builder(calls))
     assert calls == [("Foil", None, None)]
     return g
 
@@ -316,6 +322,121 @@ def test_exact_model_replaces_its_volume(exact_geom):
     np.testing.assert_allclose(c.sum(1), 2000.0, rtol=1e-12)
     lo, hi = g.extent()
     assert (lo <= g.exact.box()[0].min(0)).all() and (hi >= g.exact.box()[1].max(0)).all()
+
+
+# ---- placements: rotations, units, a cone, references and assemblies, an exact volume in a material mother --------
+
+BLOCK, TARGET = 100.0, (50.0, 5.0)      # Al block half size; W target disc radius, half thickness (centred in it)
+
+
+def placed_gdml():
+    r = ET.Element("gdml")
+    sol = ET.SubElement(r, "solids")
+    ET.SubElement(sol, "box", name="WorldBox", x="2000", y="2000", z="2000", lunit="mm")
+    ET.SubElement(sol, "box", name="BlockBox", x=str(2 * BLOCK), y=str(2 * BLOCK), z=str(2 * BLOCK), lunit="mm")
+    ET.SubElement(sol, "tube", name="TargetTube", rmin="0", rmax=str(TARGET[0]), z=str(2 * TARGET[1]),
+                  deltaphi="360", aunit="deg", lunit="mm")
+    ET.SubElement(sol, "box", name="SlabBox", x="100", y="10", z="10", lunit="mm")
+    ET.SubElement(sol, "cone", name="CapCone", rmin1="0", rmax1="40", rmin2="0", rmax2="20", z="40", startphi="0",
+                  deltaphi="6.283185307179586", aunit="rad", lunit="mm")
+    st = ET.SubElement(r, "structure")
+
+    def vol(name, mat, solid):
+        v = ET.SubElement(st, "volume", name=name)
+        ET.SubElement(v, "materialref", ref=mat)
+        ET.SubElement(v, "solidref", ref=solid)
+        return v
+
+    def place(mother, ref, pos=None, rot=None, posref=None):
+        pv = ET.SubElement(mother, "physvol")
+        ET.SubElement(pv, "volumeref", ref=ref)
+        if pos is not None:
+            ET.SubElement(pv, "position", name=ref + "_p", **pos)
+        if rot is not None:
+            ET.SubElement(pv, "rotation", name=ref + "_r", **rot)
+        if posref is not None:
+            ET.SubElement(pv, "positionref", ref=posref)
+
+    vol("Target_00xc1", "G4_W", "TargetTube")
+    block = vol("Block0xc2", "G4_Al", "BlockBox")
+    place(block, "Target_00xc1")
+    vol("Slab0xc3", "G4_Fe", "SlabBox")
+    vol("Cap0xc4", "G4_Al", "CapCone")
+    asm = ET.SubElement(st, "assembly", name="Asm0xc5")
+    place(asm, "Slab0xc3")
+    world = vol("World0xc0", "G4_Galactic", "WorldBox")
+    place(world, "Block0xc2")
+    place(world, "Slab0xc3", dict(x="0", y="0", z="300", unit="mm"), dict(x="0", y="0", z="90", unit="deg"))
+    place(world, "Slab0xc3", dict(x="0", y="0", z="500"), dict(z="1.5707963267948966", unit="radian"))
+    place(world, "Cap0xc4", dict(x="0", y="0", z="-30", unit="cm"))
+    place(world, "Asm0xc5", dict(x="0", y="0", z="700"))
+    place(world, "Slab0xc3", posref="SomewhereDefined")
+    ET.SubElement(ET.SubElement(r, "setup"), "world", ref="World0xc0")
+    return r
+
+
+@pytest.fixture(scope="module")
+def placed(tmp_path_factory):
+    p = tmp_path_factory.mktemp("p") / "placed.gdml"
+    ET.ElementTree(placed_gdml()).write(p)
+    return p
+
+
+def test_rotated_scaled_and_referenced_placements(placed):
+    """Rotations in deg and radian, a position in cm and a cone are placed where Geant4 puts them; assembly and
+    positionref placements are not followed but counted."""
+    g = N.Navigator.from_gdml(placed, ngon=256, copy=COPY)
+    assert g.skipped == {("Asm", "assembly", ""): 1, ("Slab", "placement", ""): 1}
+    lab = lambda x: [g.labels[i] for i in g.locate(np.asarray(x, float))]        # noqa: E731
+    for z in (300.0, 500.0):                    # the slab turned by 90 degrees: long along y
+        assert lab([[0, 40, z], [4, -45, z]]) == ["Slab|G4_Fe"] * 2
+        assert lab([[40, 0, z], [0, 0, z + 6]]) == [N.VACUUM] * 2
+    # the cone at z = -300 mm (-30 cm): radius 40 at its bottom (z = -320) to 20 at its top (z = -280)
+    assert lab([[0, 0, -300], [35, 0, -315], [0, -22, -290]]) == ["Cap|G4_Al"] * 3
+    assert lab([[35, 0, -285], [0, 0, -325], [0, 0, -275]]) == [N.VACUUM] * 3
+    c = g.columns([[0.0, 0.0, -400.0]], [[0.0, 0.0, -200.0]])
+    np.testing.assert_allclose(c[0, g.label_index("Cap|G4_Al")], 40.0, rtol=1e-12)
+
+
+def target_builder(gdml_path, volume, mothers, bbox):
+    return Discs([[0.0, 0.0, 0.0]], TARGET[1], [0.0, 30.0, TARGET[0]], ["Core|G4_Cu", "Target|G4_W"])
+
+
+def test_exact_volume_cuts_its_material_mother(placed):
+    """The exact target inside the Al block: the block's path is its chord minus the target's, nothing is counted
+    twice, and locate agrees with the columns."""
+    g = N.Navigator.from_gdml(placed, mothers="Block", ngon=512, copy=COPY, exact_volume="Target",
+                              exact_builder=target_builder)
+    assert {"Block|G4_Al", "Target|G4_W", "Core|G4_Cu"} <= set(g.labels)
+    al_pieces = g.sign[g.label == g.label_index("Block|G4_Al")]
+    assert (al_pieces == -1).any()                                     # the target's solid cuts the block
+    assert set(g.skipped) == {("Asm", "assembly", ""), ("Slab", "placement", "")}     # placements not followed
+    al, w, cu = (g.label_index(k) for k in ("Block|G4_Al", "Target|G4_W", "Core|G4_Cu"))
+    x0 = np.array([[10.0, 0.0, -150.0], [40.0, 0.0, -150.0], [0.0, 80.0, -150.0]])
+    c = g.columns(x0, x0 + [0.0, 0.0, 300.0])
+    np.testing.assert_allclose(c[:, al], [2 * BLOCK - 2 * TARGET[1]] * 2 + [2 * BLOCK], rtol=1e-12)
+    np.testing.assert_allclose(c[:, cu], [2 * TARGET[1], 0.0, 0.0], atol=1e-12)
+    np.testing.assert_allclose(c[:, w], [0.0, 2 * TARGET[1], 0.0], atol=1e-12)
+    np.testing.assert_allclose(c.sum(1), 300.0, rtol=1e-12)
+    assert [g.labels[i] for i in g.locate([[10.0, 0, 0], [40.0, 0, 0], [0, 0, 50.0], [0, 0, 150.0]])] == \
+        ["Core|G4_Cu", "Target|G4_W", "Block|G4_Al", N.VACUUM]
+    rng = np.random.default_rng(13)
+    a = np.r_[rng.uniform(-120, 120, (200, 3)), np.c_[rng.uniform(-60, 60, (200, 2)), rng.uniform(-8, 8, 200)]]
+    b = a + rng.normal(0, 30, a.shape)
+    c = g.columns(a, b)
+    s = np.linspace(0, 1, 2001)[:, None, None]
+    lab = g.locate((a[None] + s * (b - a)[None]).reshape(-1, 3)).reshape(len(s), len(a))
+    L = np.linalg.norm(b - a, axis=1)
+    for k in range(g.n_labels):
+        np.testing.assert_allclose(c[:, k], (lab == k).mean(0) * L, atol=L.max() / 300 + 1e-6)
+
+
+def test_empty_geometry_has_no_extent():
+    g = N.Navigator.from_pieces([], {})
+    with pytest.raises(ValueError):
+        g.extent()
+    with pytest.raises(ValueError):
+        N.build_grid(g, cell=100.0, reach=100.0)
 
 
 # ---- the device twin -------------------------------------------------------------------------------------------------
@@ -390,7 +511,7 @@ import test_navigator as T
 assert dprec.SINGLE
 out = sys.argv[2]
 ET.ElementTree(T.make_gdml()).write(out + ".gdml")
-g = N.Navigator.from_gdml(out + ".gdml", roots=T.ROOTS, ngon=T.NGON)
+g = N.Navigator.from_gdml(out + ".gdml", copy=T.COPY, roots=T.ROOTS, ngon=T.NGON)
 d = NJ.DeviceNavigator(g, cell=100.0, reach=120.0, dtype=dprec.FLOAT)
 rng = np.random.default_rng(4)
 x0 = rng.uniform([-1000, -1000, -3100], [1000, 1000, 3100], (4000, 3))
@@ -402,7 +523,7 @@ near = T.near_round_edge(x0, 0.01)
 assert (loc == g.locate(x0))[~near].mean() > 0.999
 err = np.abs(col - g.columns(x0, x1))
 assert err.max() < 0.01, err.max()
-ge = N.Navigator.from_gdml(out + ".gdml", roots=T.ROOTS, ngon=T.NGON, exact_volume="Foil",
+ge = N.Navigator.from_gdml(out + ".gdml", copy=T.COPY, roots=T.ROOTS, ngon=T.NGON, exact_volume="Foil",
                            exact_builder=T.disc_builder([]))
 de = NJ.DeviceNavigator(ge, cell=100.0, reach=100.0, exact_device=T.DeviceDiscs)
 x0 = np.c_[rng.uniform(-90, 90, (2000, 2)), rng.choice(T.FOIL[2], 2000) + rng.uniform(-30, 30, 2000)]

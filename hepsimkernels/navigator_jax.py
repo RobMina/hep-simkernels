@@ -1,6 +1,7 @@
 """Device twin of navigator.Navigator: the label at points and the path length per label along chords, on the adaptive
 candidate grid (navigator.build_grid). Same arithmetic as the NumPy reference, in the dtype of the positions (the
-tables are held in `dtype`, float64 by default, and cast to the positions' dtype at use).
+tables are held in `dtype`, by default the device float of hepsimkernels.precision, and cast to the positions' dtype
+at use). In float32, plane offsets and positions are absolute coordinates: about 1e-7 relative, 0.01 mm at 1e5 mm.
 
 A chord from x0 must be no longer than `reach_at(x0)`, the reach of the leaf holding x0 (a transport caps its steps
 by it): then the leaf's candidates are every piece the chord can touch. Points are tested against the candidates of
@@ -35,7 +36,7 @@ class DeviceNavigator:
         self.geom, self.reach = geom, float(reach)
         g = build_grid(geom, cell, reach, cap, depth)
         self.grid = g
-        dt = jnp.float64 if dtype is None else dtype
+        dt = dprec.FLOAT if dtype is None else dtype
         self.n_labels = geom.n_labels
         self.origin = jnp.asarray(g.origin, dt)
         self.cell = g.cell

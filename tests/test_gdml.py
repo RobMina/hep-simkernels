@@ -169,7 +169,91 @@ def test_sides_per_solid():
 
 
 def test_leaf_names():
-    assert G.leaf("Foil_10x7f3a") == "Foil" and G.leaf("Panel_3_12") == "Panel" and G.leaf("Box2") == "Box2"
+    assert G.leaf("Foil_10x7f3a") == "Foil_1" and G.leaf("Panel_3_12") == "Panel_3_12" and G.leaf("Box2") == "Box2"
+    c = G.COPY_INDICES
+    assert G.leaf("Foil_10x7f3a", c) == "Foil" and G.leaf("Panel_3_12", c) == "Panel" and G.leaf("Box2", c) == "Box2"
+
+
+def inside(solid, sols, x, ngon=256):
+    pieces = G.signed_local(solid, sols, ngon)
+    assert pieces is not None
+    return count(pieces, np.asarray(x, float)) > 0
+
+
+def boolean(tag, first, second, *extra):
+    b = ET.Element(tag, name="AB")
+    ET.SubElement(b, "first", ref=first)
+    ET.SubElement(b, "second", ref=second)
+    for k, attrs in extra:
+        ET.SubElement(b, k, {a: str(v) for a, v in attrs.items()})
+    return b
+
+
+def test_boolean_placements_and_units():
+    """A boolean's second solid rotated (unit degree or rad) and its first solid moved (firstposition, in cm):
+    both placed as Geant4 places them; an unknown unit or a reference to a defined position is not supported."""
+    sols = {"A": solid("box", x=200, y=20, z=20, lunit="mm"), "B": solid("box", x=200, y=10, z=100, lunit="mm")}
+    pts = [[0, 0, 0], [50, 0, 0], [120, 0, 0], [-80, 0, 0], [-60, 0, 0], [3, 5, 0], [0, 8, 0]]
+    want = [False, True, True, False, True, False, False]
+    for rot in (dict(z=90, unit="degree"), dict(z=np.pi / 2, unit="rad"), dict(z=-90)):
+        b = boolean("subtraction", "A", "B", ("firstposition", dict(x=3, unit="cm")), ("rotation", rot))
+        assert inside(b, sols, pts).tolist() == want, rot
+    # unrotated, the second box covers the first's whole length near y = 0
+    b = boolean("subtraction", "A", "B", ("firstposition", dict(x=30)))
+    assert not inside(b, sols, [[50, 0, 0]])[0] and inside(b, sols, [[50, 7, 0]])[0]
+    for extra in (("position", dict(x=1, unit="inch")), ("rotation", dict(z=1, unit="grad")),
+                  ("positionref", dict(ref="p")), ("firstrotationref", dict(ref="r"))):
+        assert G.signed_local(boolean("union", "A", "B", extra), sols) is None, extra
+
+
+def test_units_of_solids():
+    """mm only for lengths; angles in deg, degree, rad or radian."""
+    assert G.signed_local(solid("box", x=10, y=10, z=10, lunit="cm"), {}) is None
+    assert G.signed_local(solid("tube", rmax=10, z=10, deltaphi=1, aunit="grad"), {}) is None
+    x = np.random.default_rng(14).uniform(-12, 12, (5000, 3))
+    ref = inside(solid("tube", rmin=2, rmax=10, z=10, startphi=0, deltaphi=180, aunit="deg"), {}, x)
+    for kw in (dict(deltaphi=180, aunit="degree"), dict(deltaphi=np.pi, aunit="rad"),
+               dict(deltaphi=np.pi, aunit="radian")):
+        assert np.array_equal(inside(solid("tube", rmin=2, rmax=10, z=10, startphi=0, **kw), {}, x), ref), kw
+    pc = solid("polycone", startphi=0, deltaphi=np.pi, aunit="radian")
+    for zz in (-5, 5):
+        pc.append(solid("zplane", z=zz, rmin=2, rmax=10))
+    assert np.array_equal(inside(pc, {}, x), ref)
+
+
+def test_polyhedra_sector():
+    """A polyhedra of 4 sides over 240 degrees from 30: each face planar at its tangent radius; a side of 180
+    degrees or more is not supported."""
+    rng = np.random.default_rng(15)
+    poly = solid("polyhedra", startphi=30, deltaphi=240, numsides=4, aunit="deg")
+    for zz in (-10, 10):
+        poly.append(solid("zplane", z=zz, rmin=0, rmax=50))
+    x = rng.uniform([-110, -110, -12], [110, 110, 12], (40000, 3))
+    rel = np.mod(np.degrees(np.arctan2(x[:, 1], x[:, 0])) - 30, 360)
+    k = np.floor(rel / 60)
+    t = np.hypot(x[:, 0], x[:, 1]) * np.cos(np.radians(rel - 60 * k - 30))
+    truth = (rel < 240) & (t < 50) & (np.abs(x[:, 2]) < 10)
+    edge = (np.abs(t - 50) < 1e-6) | (np.minimum(rel, 360 - rel) < 1e-6) | (np.abs(rel - 240) < 1e-6)
+    assert np.array_equal(inside(poly, {}, x)[~edge], truth[~edge])
+    wide = solid("polyhedra", startphi=0, deltaphi=240, numsides=1, aunit="deg")
+    for zz in (-10, 10):
+        wide.append(solid("zplane", z=zz, rmin=0, rmax=50))
+    assert G.signed_local(wide, {}) is None
+
+
+def test_xtru_offsets():
+    v = [(0, 0), (10, 0), (10, 10), (0, 10)]
+
+    def xtru(o0, o1):
+        x = ET.Element("xtru")
+        for px, py in v:
+            x.append(solid("twoDimVertex", x=px, y=py))
+        x.append(solid("section", zOrder=0, zPosition=-5, xOffset=o0[0], yOffset=o0[1], scalingFactor=1))
+        x.append(solid("section", zOrder=1, zPosition=5, xOffset=o1[0], yOffset=o1[1], scalingFactor=1))
+        return x
+
+    assert inside(xtru((20, 5), (20, 5)), {}, [[25, 10, 0], [5, 5, 0]]).tolist() == [True, False]
+    assert G.signed_local(xtru((0, 0), (5, 0)), {}) is None
 
 
 MATS = """<gdml><materials>
@@ -227,3 +311,32 @@ def test_gdml_materials_leave_the_element_table_alone(tmp_path):
     with pytest.raises(KeyError):
         get("Nothing")
     assert G.materials_lookup(m, registry=lambda n: m["Gas"])("Mix") is m["Gas"]
+
+
+ENRICHED = """<gdml><materials>
+<isotope N="10" Z="5" name="B100x1"><atom unit="g/mole" value="10.0129"/></isotope>
+<isotope N="11" Z="5" name="B110x2"><atom unit="g/mole" value="11.0093"/></isotope>
+<element name="Boron0x10"><fraction n="0.199" ref="B100x1"/><fraction n="0.801" ref="B110x2"/></element>
+<element name="B10Enriched0x11"><fraction n="0.95" ref="B100x1"/><fraction n="0.05" ref="B110x2"/></element>
+<element name="B0x12"><fraction n="0.95" ref="B100x1"/><fraction n="0.05" ref="B110x2"/></element>
+<material name="Natural0x20" state="solid"><MEE unit="eV" value="76"/><D unit="g/cm3" value="2.37"/>
+  <fraction n="1" ref="Boron0x10"/></material>
+<material name="Enriched0x21" state="solid"><MEE unit="eV" value="76"/><D unit="g/cm3" value="2.2"/>
+  <fraction n="0.5" ref="B10Enriched0x11"/><fraction n="0.5" ref="B0x12"/></material>
+<material name="NoMee0x22" state="solid"><D unit="g/cm3" value="2.2"/><fraction n="1" ref="Boron0x10"/></material>
+</materials></gdml>"""
+
+
+def test_enriched_elements_keep_their_mass(tmp_path):
+    """An element whose A is more than ENRICHED_TOL from the table's for its Z keeps its own symbol and A (also one
+    named like a table symbol); a natural one takes the table's symbol; a material without MEE is left out."""
+    p = tmp_path / "e.gdml"
+    p.write_text(ENRICHED)
+    m, added = G.gdml_materials(p)
+    a = 0.95 * 10.0129 + 0.05 * 11.0093
+    assert m["Natural"].fractions == {"B": 1.0}
+    assert set(added) == {"B10Enriched", f"B_A{a:.4f}"}
+    for k in added:
+        assert added[k][0] == 5.0 and added[k][1] == pytest.approx(a)
+    assert m["Enriched"].fractions == pytest.approx({"B10Enriched": 0.5, f"B_A{a:.4f}": 0.5})
+    assert "NoMee" not in m

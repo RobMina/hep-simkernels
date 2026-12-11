@@ -11,8 +11,9 @@ Exact solids: a geometry may carry an `exact` model next to its pieces (e.g. man
 millions of n-gon pieces), with its own labels `exact.keys`; it provides `box()` -> (lo, hi) [m, 3] of its parts,
 `locate_layer(x)` -> [n] 1 + the index of the key at x (0: none) and `layer_columns(x0, x1)` -> [n, len(keys)] path
 per key along chords. Its keys win over the pieces where it says a point is inside, and its paths add to the chords'.
-`Navigator.from_gdml(..., exact_volume=name, exact_builder=f)` leaves that volume out of the pieces and builds the
-model with f(gdml_path, name, mothers, bbox).
+`Navigator.from_gdml(..., exact_volume=name, exact_builder=f)` leaves that volume (and what is below it) out of the
+pieces and builds the model with f(gdml_path, name, mothers, bbox); the volume's solid still cuts a material mother,
+so inside it only the model's keys count.
 
 `build_grid`: the adaptive candidate grid. Level-0 cells of size `cell` list the pieces whose box overlaps the cell
 grown by `reach` and that no face plane separates from it; a cell with more than `cap` candidates splits into octants
@@ -24,7 +25,6 @@ Units: mm.
 """
 from dataclasses import dataclass, field
 from typing import NamedTuple
-import re
 
 import numpy as np
 
@@ -54,21 +54,21 @@ class Navigator:
 
     @classmethod
     def from_gdml(cls, gdml_path, mothers=None, bbox=None, roots=(), ngon=WD.NGON, exclude=None, chord_tol=None,
-                  exact_volume=None, exact_builder=None, vacuum=GD.VACUUM_MATERIALS):
+                  exact_volume=None, exact_builder=None, vacuum=GD.VACUUM_MATERIALS, copy=None):
         """The pieces of the placed volumes `mothers` (logical volume names, or one name; each with everything below
         it), overlapping bbox ((lo, hi) global corners, mm); default: every volume of the world. roots: the G4Region
-        root volumes (gdml.region_of_volumes). exclude, chord_tol, vacuum: as gdml.subtree_pieces. exact_volume: a
-        volume name left out of the pieces and modelled by exact_builder(gdml_path, exact_volume, mothers, bbox)."""
-        if exact_volume:
-            exclude = re.escape(exact_volume) if not exclude else f"(?:{exclude})|{re.escape(exact_volume)}"
-        pieces, skipped = GD.subtree_pieces(gdml_path, mothers, bbox, ngon, exclude, chord_tol, vacuum)
+        root volumes (gdml.region_of_volumes). exclude, chord_tol, vacuum, copy: as gdml.subtree_pieces.
+        exact_volume: a volume name left out of the pieces (with everything below it) and modelled by
+        exact_builder(gdml_path, exact_volume, mothers, bbox); its solid still cuts a material mother, so the exact
+        model owns everything inside it (its layers; the rest of it counts as vacuum)."""
+        pieces, skipped = GD.subtree_pieces(gdml_path, mothers, bbox, ngon, exclude, chord_tol, vacuum,
+                                            exact=exact_volume or None, copy=copy)
         ex = None
         if exact_volume:
             ex = exact_builder(gdml_path, exact_volume, mothers, bbox)
-            skipped = {k: v for k, v in skipped.items() if k[0] != exact_volume}
         if not pieces and ex is None:
             raise ValueError(f"no material volumes for {mothers} in {gdml_path}")
-        return cls.from_pieces(pieces, GD.region_of_volumes(gdml_path, roots), skipped, ex)
+        return cls.from_pieces(pieces, GD.region_of_volumes(gdml_path, roots, copy=copy), skipped, ex)
 
     @classmethod
     def from_pieces(cls, pieces, regions, skipped=None, exact=None):
@@ -93,6 +93,8 @@ class Navigator:
 
     def extent(self):
         """(lo, hi) [3] of the pieces and the exact solids."""
+        if not len(self.sign) and self.exact is None:
+            raise ValueError("an empty geometry has no extent")
         lo, hi = [self.lo], [self.hi]
         if self.exact is not None:
             slo, shi = self.exact.box()
@@ -134,17 +136,19 @@ class Navigator:
             out = np.where(lay > 0, self.exact_label[np.maximum(lay - 1, 0)], out)
         return out
 
-    def columns(self, x0, x1):
+    def columns(self, x0, x1, chunk=2048):
         """[n, L] path length per label along the chords x0 -> x1 (label 0: the rest of the chord)."""
         x0, x1 = np.atleast_2d(np.asarray(x0, float)), np.atleast_2d(np.asarray(x1, float))
         L = np.linalg.norm(x1 - x0, axis=1)
         out = np.zeros((len(x0), self.n_labels))
-        blo, bhi = np.minimum(x0, x1), np.maximum(x0, x1)
-        hit = np.all((bhi[:, None] >= self.lo[None] - 1e-9) & (blo[:, None] <= self.hi[None] + 1e-9), axis=2)
-        for q in np.nonzero(hit.any(0))[0]:
-            rows = np.nonzero(hit[:, q])[0]
-            t = clip(self.planes[q][None], x0[rows], x1[rows])
-            out[rows, self.label[q]] += self.sign[q] * t
+        for a in range(0, len(x0), chunk):                           # box masks of at most chunk chords
+            xa, xb = x0[a:a + chunk], x1[a:a + chunk]
+            blo, bhi = np.minimum(xa, xb), np.maximum(xa, xb)
+            hit = np.all((bhi[:, None] >= self.lo[None] - 1e-9) & (blo[:, None] <= self.hi[None] + 1e-9), axis=2)
+            for q in np.nonzero(hit.any(0))[0]:
+                rows = np.nonzero(hit[:, q])[0]
+                t = clip(self.planes[q][None], xa[rows], xb[rows])
+                out[a + rows, self.label[q]] += self.sign[q] * t
         out = np.clip(out, 0.0, None) * L[:, None]
         if self.exact is not None:
             sl = self.exact.layer_columns(x0, x1)

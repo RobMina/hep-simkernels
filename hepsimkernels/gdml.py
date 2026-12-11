@@ -31,6 +31,7 @@ hepsimkernels.materials.ELEMENTS: a caller that uses the materials with the kern
 
 Units: mm (positions, lengths), g/cm3 (density), eV (MEE).
 """
+import copy as _copy
 import re
 import xml.etree.ElementTree as ET
 
@@ -39,22 +40,46 @@ import numpy as np
 from . import world as WD
 
 DEFAULT_REGION = "DefaultRegionForTheWorld"          # Geant4's default region (the world's)
-VACUUM_MATERIALS = r"AIR|Vacuum|VACUUM|Galactic"     # materials that make no pieces (world.signed_subtree's)
-_COPY = re.compile(r"(_[0-9]+)+$")
+VACUUM_MATERIALS = r"AIR|Vacuum|VACUUM|Galactic"     # materials that make no pieces (world.signed_subtree's); searched
+                                                     # in the name, so any name containing one of these is vacuum
+COPY_INDICES = r"(_[0-9]+)+$"    # copy indices some writers append to volume names ('Panel_3_12'): pass as `copy`
+ENRICHED_TOL = 0.01              # relative A difference from the element table above which an element keeps its own A
+_LUNIT = {"mm": 1.0, "cm": 10.0, "m": 1000.0}
+_AUNIT = {"deg": np.pi / 180, "degree": np.pi / 180, "rad": 1.0, "radian": 1.0}
 
 
-def leaf(name):
-    """A GDML volume name without its pointer suffix and copy indices ('Foil_10x7f..' -> 'Foil')."""
-    return _COPY.sub("", WD._strip(name))
+def leaf(name, copy=None):
+    """A GDML volume name without its pointer suffix ('Foil0x7f..' -> 'Foil') and, with `copy` (a regular
+    expression, e.g. COPY_INDICES), without the copy indices it matches at the end ('Panel_3_120x7f..' -> 'Panel')."""
+    n = WD._strip(name)
+    return re.sub(copy, "", n) if copy else n
+
+
+def _position(q):
+    """Placement translation [3] in mm of a GDML position element (zeros for none; None: an unknown unit)."""
+    if q is None:
+        return np.zeros(3)
+    u = _LUNIT.get(q.get("unit", "mm"))
+    return None if u is None else np.array([float(q.get(a, 0)) for a in "xyz"]) * u
+
+
+def _rotation(r):
+    """world._rot of a GDML rotation element, also for unit 'degree' / 'radian' (None: unknown unit)."""
+    if r is None or r.get("unit", "deg") in ("deg", "rad"):
+        return WD._rot(r)
+    if r.get("unit") not in _AUNIT:
+        return None
+    r2 = ET.Element(r.tag, dict(r.attrib, unit="deg" if r.get("unit") == "degree" else "rad"))
+    return WD._rot(r2)
 
 
 _leaf = leaf
 
 
-def region_of_volumes(gdml_path, roots, default=DEFAULT_REGION):
-    """{volume name (no pointer suffix, no copy indices): G4Region} from the GDML tree: a volume named in `roots` is
-    its own region and its daughters inherit it down to the next root; the rest is in `default`. A name placed under
-    two different regions is refused."""
+def region_of_volumes(gdml_path, roots, default=DEFAULT_REGION, copy=None):
+    """{volume name (leaf(name, copy)): G4Region} from the GDML tree: a volume named in `roots` is its own region and
+    its daughters inherit it down to the next root; the rest is in `default`. A name placed under two different
+    regions is refused. Assembly placements are not followed."""
     root = ET.parse(gdml_path).getroot()
     vols = {v.get("name"): v for v in root.find("structure").findall("volume")}
     roots = set(roots)
@@ -63,14 +88,16 @@ def region_of_volumes(gdml_path, roots, default=DEFAULT_REGION):
     def walk(lv, region):
         for pv in vols[lv].findall("physvol"):
             child = pv.find("volumeref").get("ref")
-            n = _leaf(child)
+            if child not in vols:
+                continue
+            n = _leaf(child, copy)
             reg = n if n in roots else region
             if out.setdefault(n, reg) != reg:
                 raise ValueError(f"volume {n} is placed in regions {out[n]} and {reg}")
             walk(child, reg)
 
     top = root.find("setup/world").get("ref")
-    out[_leaf(top)] = default
+    out[_leaf(top, copy)] = default
     walk(top, default)
     return out
 
@@ -140,6 +167,8 @@ def _cone(solid, ngon, ang):
 def _polyhedra(solid, ang):
     phi0, dphi = float(solid.get("startphi", 0)) * ang, float(solid.get("deltaphi", 360)) * ang
     n = int(solid.get("numsides"))
+    if dphi / n >= np.pi:                         # a side of 180 degrees or more: no convex wedge
+        return None
     zp = sorted((float(z.get("z")), float(z.get("rmin", 0)), float(z.get("rmax"))) for z in solid.findall("zplane"))
     out = []
     for (z0, a0, b0), (z1, a1, b1) in zip(zp[:-1], zp[1:]):
@@ -251,16 +280,25 @@ def _xtru(solid):
     sec = solid.findall("section")
     if len(sec) != 2 or any(float(x.get("scalingFactor", 1)) != 1 for x in sec):
         return None
-    v = [[float(p.get("x")), float(p.get("y"))] for p in solid.findall("twoDimVertex")]
+    off = [(float(x.get("xOffset", 0)), float(x.get("yOffset", 0))) for x in sec]
+    if off[0] != off[1]:                          # a sheared prism: not supported
+        return None
+    v = [[float(p.get("x")) + off[0][0], float(p.get("y")) + off[0][1]] for p in solid.findall("twoDimVertex")]
     z0, z1 = float(sec[0].get("zPosition")), float(sec[1].get("zPosition"))
     return [(1, *WD._prism(q, z0, z1)) for q in _slabs(v)]
 
 
 def signed_local(solid, solids, ngon=WD.NGON, chord_tol=None):
     """hepsimkernels.world.signed_local plus cone, polyhedra (exact) and torus (polygonal), also inside booleans;
-    None if a part is not supported. chord_tol: the torus's arc and tube sides by ngon_for."""
+    None if a part is not supported (also a length unit other than mm, an unknown angle unit, or a reference to a
+    defined position or rotation). chord_tol: the torus's arc and tube sides by ngon_for."""
     tag = solid.tag
-    ang = np.pi / 180 if solid.get("aunit", "deg") == "deg" else 1.0
+    if solid.get("lunit", "mm") != "mm" or solid.get("aunit", "deg") not in _AUNIT:
+        return None
+    ang = _AUNIT[solid.get("aunit", "deg")]
+    if solid.get("aunit") in ("degree", "radian"):    # world.signed_local reads 'deg' and radians otherwise
+        solid = _copy.copy(solid)                     # same children
+        solid.set("aunit", "deg" if solid.get("aunit") == "degree" else "rad")
     if tag == "cone":
         return _cone(solid, ngon, ang)
     if tag == "polyhedra":
@@ -274,12 +312,20 @@ def signed_local(solid, solids, ngon=WD.NGON, chord_tol=None):
     if tag in ("subtraction", "union", "intersection"):
         A = signed_local(solids[solid.find("first").get("ref")], solids, ngon, chord_tol)
         B = signed_local(solids[solid.find("second").get("ref")], solids, ngon, chord_tol)
-        if A is None or B is None or solid.find("rotationref") is not None or solid.find("positionref") is not None:
+        if A is None or B is None or any(solid.find(k) is not None for k in
+                                         ("rotationref", "positionref", "firstrotationref", "firstpositionref")):
             return None
-        p = solid.find("position")
-        if p is not None or solid.find("rotation") is not None:
-            t = np.array([float(p.get(a, 0)) for a in "xyz"]) if p is not None else np.zeros(3)
-            B = WD._move(B, WD._rot(solid.find("rotation")), t)
+        for which, pk, rk in (("A", "firstposition", "firstrotation"), ("B", "position", "rotation")):
+            p, r = solid.find(pk), solid.find(rk)
+            if p is None and r is None:
+                continue
+            t, R = _position(p), _rotation(r)
+            if t is None or R is None:
+                return None
+            if which == "A":
+                A = WD._move(A, R, t)
+            else:
+                B = WD._move(B, R, t)
         AB = [q for q in (WD._intersect(a, b) for a in A for b in B) if q is not None]
         if tag == "intersection":
             return AB
@@ -299,9 +345,11 @@ def gdml_materials(gdml_path, elements=None):
     count, or Z with its atom mass; state 'gas' kept), and the elements the materials use that `elements` lacks.
 
     elements: the element table {symbol: (Z, A [g/mol])} to read (default hepsimkernels.materials.ELEMENTS); it is not
-    changed. A GDML element whose Z is in the table takes the table's (first) symbol for that Z; another is added under
-    its name (no pointer suffix) with A from its isotopes, and a material given by Z alone that the table lacks as
-    `Z<z>`. The materials name those symbols, so before a kernel uses them, add the returned elements to
+    changed. A GDML element whose Z is in the table, with an A within ENRICHED_TOL of the table's, takes the table's
+    (first) symbol for that Z; another (also an enriched or depleted one) is added under its name (no pointer suffix;
+    `<name>_A<A>` if the table has that name with another A) with A from its isotopes, and a material given by Z
+    alone that the table lacks as `Z<z>`. Materials without a density or a mean excitation energy are left out. The
+    materials name those symbols, so before a kernel uses them, add the returned elements to
     hepsimkernels.materials.ELEMENTS (the kernels read Z and A there). The density-effect parameters are Sternheimer
     1971's (no NIST table)."""
     from . import materials as HM
@@ -327,7 +375,11 @@ def gdml_materials(gdml_path, elements=None):
             Z = e.get("Z") or (iso[fr[0].get("ref")][1] if fr else None)
             sym = WD._strip(name)
             if Z is not None:
-                sym = by_z.get(int(round(float(Z))), sym)
+                zsym = by_z.get(int(round(float(Z))))
+                if zsym is not None and abs(A - table[zsym][1]) <= ENRICHED_TOL * table[zsym][1]:
+                    sym = zsym
+                elif sym in table and abs(A - table[sym][1]) > ENRICHED_TOL * table[sym][1]:
+                    sym = f"{sym}_A{A:.4f}"                  # the table's symbol, another isotope mix
             if sym not in table:
                 zz = float(Z) if Z is not None else None
                 if zz is None:
@@ -418,14 +470,18 @@ def ngon_for(r, ngon=WD.NGON, chord_tol=None):
 
 
 def subtree_pieces(gdml_path, mothers=None, bbox=None, ngon=WD.NGON, exclude=None, chord_tol=None,
-                   vacuum=VACUUM_MATERIALS):
+                   vacuum=VACUUM_MATERIALS, exact=None, copy=None):
     """hepsimkernels.world.signed_subtree with labels, keeping the mothers' own solids: signed global convex pieces
     [(sign, 'volume|material', P, lo, hi)] of every non-vacuum volume in `mothers` (names; None: the whole world) and
     below them, each daughter subtracted from a non-vacuum mother; and the skipped placements. exclude: a regular
     expression of volume names (no pointer suffix, no copy indices) left out with everything below them, counted in
     the skipped placements as solid "excluded" (their mother is not cut by them: they count as its content).
     chord_tol: polygon sides per solid by ngon_for (default: `ngon` for every round solid). vacuum: a regular
-    expression of material names (no pointer suffix) that make no pieces."""
+    expression searched in material names (no pointer suffix) that make no pieces. exact: a volume name left out with
+    everything below it, that still cuts its mother (an exact model owns its content). copy: leaf()'s copy-index
+    pattern for volume names. Placements by reference (positionref, rotationref), scaled ones, ones with an unknown
+    unit and assembly placements are not followed: they are counted in the skipped placements as "placement" or
+    "assembly". Lengths in mm (a solid in other units is skipped as unsupported)."""
     root = ET.parse(gdml_path).getroot()
     vols = {v.get("name"): v for v in root.find("structure").findall("volume")}
     solids = {x.get("name"): x for x in root.find("solids")}
@@ -443,12 +499,27 @@ def subtree_pieces(gdml_path, mothers=None, bbox=None, ngon=WD.NGON, exclude=Non
     def walk(lv, R, t, inside, mkey):
         for pv in vols[lv].findall("physvol"):
             child = pv.find("volumeref").get("ref")
-            n = _leaf(child)
-            q = pv.find("position")
-            pos = np.array([float(q.get(a, 0)) for a in "xyz"]) if q is not None else np.zeros(3)
-            R2, t2 = R @ WD._rot(pv.find("rotation")), R @ pos + t
+            n = _leaf(child, copy)
+            pos, Rl = _position(pv.find("position")), _rotation(pv.find("rotation"))
+            if child not in vols or pos is None or Rl is None or \
+                    any(pv.find(k) is not None for k in ("positionref", "rotationref", "scale")):
+                k = (n, "assembly" if child not in vols else "placement", "")
+                skipped[k] = skipped.get(k, 0) + 1
+                continue
+            R2, t2 = R @ Rl, R @ pos + t
             ins = inside or (want is not None and n in want)
             key = None
+            if ins and exact is not None and n == exact:
+                if mkey is not None:                     # the exact volume cuts a material mother
+                    mat = WD._strip(vols[child].find("materialref").get("ref"))
+                    solid = solids[vols[child].find("solidref").get("ref")]
+                    local = signed_local(solid, solids, ngon_for(_rmax(solid, solids), ngon, chord_tol), chord_tol)
+                    if local is None:
+                        k = (n, solid.tag, mat)
+                        skipped[k] = skipped.get(k, 0) + 1
+                    else:
+                        emit(local, R2, t2, mkey, -1)
+                continue
             if ins and skip is not None and skip.fullmatch(n):
                 k = (n, "excluded", WD._strip(vols[child].find("materialref").get("ref")))
                 skipped[k] = skipped.get(k, 0) + 1
