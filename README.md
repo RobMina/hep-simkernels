@@ -23,6 +23,7 @@ NumPy (the reference) and, where it runs on a device, in JAX with float32 and fl
 | `transport` (`step_transport`), `transport_jax`, `world_jax` | material-only stepping transport through a world of convex pieces: straggled slab loss, CSDA range-out with range straggling, Highland kinks at each step's x/X0 centroid, polyline segments per track; device twin with fixed-shape batches and an x-z grid broadphase for worlds of thousands of pieces | - (loss and scattering from the models above) |
 | `cylinders`, `crossings_jax`, `reach`, `reach_jax` | straight lines through finite cylinders (entry/exit, exact chord per coaxial layer, containment, axis distance; one code for NumPy and JAX); device-resident nearest box crossings with a capacity and an overflow flag; exact required margins and entries of segments against boxes and axis-aligned cylinders, and a muon range table with reference-equivalent material columns (will a primary reach a detector), with device twins | - (range from `eloss`) |
 | `ehelix` | helix and RK4 stepping in constant or mapped fields; G4BL-format field maps | - |
+| `fitmaterial`, `fitmaterial_jax` | deterministic material effects for track fits: most-probable or Moyal-mean ionization loss with density and shell corrections, electron radiative loss, their variances, scattering-angle variance (Lynch-Dahl), radiation fraction; MatEnv-format element and material lists (read from the experiment's files, none bundled) | KinKal MatEnv / DetMaterial (electron radiative loss of KinKal v3.10.0, or the earlier form with `erad_model="legacy"`); not a Geant4 model |
 | `materials` | NIST materials with density-effect and fluctuation parameters; `register()` for an experiment's own | G4NistMaterialBuilder, G4DensityEffectData, G4IonisParamMat |
 
 Bundled data: compact copies of G4EMLOW 8.6.1 `brem_SB` and of the G4MottData coefficients, each checked against
@@ -81,7 +82,10 @@ Extracted from [mu2e-fastsim](https://github.com/RobMina/mu2e-fastsim), which ke
 field-map scale and its GPU launch settings and uses this package for the rest (see NOTICE). The kernels were
 validated there against Geant4 (slab and gun comparisons, and chains compared with full simulation stage by stage).
 The tests here (`python -m pytest`) check every kernel against its NumPy reference and against the Geant4 numbers
-in the tests, on CPU.
+in the tests, on CPU. `fitmaterial` is checked against independent formulas (the electron radiative loss and its
+variance against the integrals of the brems spectrum) and against `eloss` (radiation length, density effect far above
+x1, MPV below the Bethe mean) on synthetic MatEnv lists; a caller that needs C++-exact arithmetic passes it through
+the JAX twin's `ops` hook.
 
 Public-data validation in this repository: [stopping powers against NIST ESTAR and the PDG muon tables](validation/estar_pdg/README.md)
 (electrons pass; muon ionization above about 30 GeV and muon pair production in high-Z materials are open);
