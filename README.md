@@ -65,7 +65,8 @@ float):
   materials of an experiment's geometry with `materials.register(*materials)` (by GDML name) and per-region delta
   production thresholds with `materials.add_cuts(name, region=cut_MeV)`.
 - `settings.MAP_SCALE`: a callable `header_path -> factor` that `ehelix.read_g4bl` applies to a field map.
-- `settings.PROVENANCE_HOOKS`: callables whose dicts `precision.provenance()` adds.
+- `settings.PROVENANCE_HOOKS`: callables whose dicts `precision.provenance()` adds. An experiment that selects device loops records
+  `devloops.state()` and `devloops.concurrency_state()` through one.
 - `devloops.register(workflows, exclusive)`: the experiment's measured choice of device loops and graph concurrency
   per workflow name, and the workflows whose programs must never run with both on.
 - `device.hoist.register_package(name)`: a package whose objects `hoist` walks into.

@@ -8,10 +8,14 @@ on first use, with x64 on (64-bit indices: the precision contract keeps x64 on i
 """
 import numpy as np
 
+_X64 = []
+
 
 def _jnp():
     import jax
-    jax.config.update("jax_enable_x64", True)
+    if not _X64:
+        jax.config.update("jax_enable_x64", True)
+        _X64.append(True)
     import jax.numpy as jnp
     return jnp
 

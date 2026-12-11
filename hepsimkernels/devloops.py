@@ -20,14 +20,17 @@ turned off with a warning.
 
 Overrides, per setting: select's `loops` / `concurrency` argument (an entry point's command-line option), then
 <PREFIX>_DEVICE_LOOPS / <PREFIX>_GRAPH_CONCURRENCY = 1 or 0, then the table. A value the user put in XLA_FLAGS for
-either flag is left alone (except the EXCLUSIVE combination above).
+either flag is left alone (except the EXCLUSIVE combination above). The tokens this module added are listed in
+HEPSIMKERNELS_DEVLOOPS_OWN, which a child process inherits with XLA_FLAGS, so a child that selects another workflow
+can still change them (they do not count as the user's).
 
 XLA reads XLA_FLAGS when JAX creates its first backend. `apply()` runs once, before any backend (an experiment calls
 it at package import, as for determinism): it appends a flag only when its setting is forced on (1). A workflow entry
 point then calls `select(workflow)` before it creates a JAX backend. The first select of a process decides; a later
 one changes a setting only with an explicit argument. A select after a JAX backend exists cannot change anything: it
 is recorded as `late`, with a warning when it would have. `state()` and `concurrency_state()` give the setting, the
-workflow, what decided it and the flag value XLA sees (for provenance). Standard library only.
+workflow, what decided it and the flag value XLA sees; the experiment records them through
+settings.PROVENANCE_HOOKS. Standard library only.
 """
 import os
 import warnings
@@ -45,6 +48,7 @@ WORKFLOWS = {}
 EXCLUSIVE = {}
 _STATE = {}
 _CONCURRENCY = {}
+_OWN = "HEPSIMKERNELS_DEVLOOPS_OWN"   # XLA_FLAGS tokens added here (inherited by child processes with XLA_FLAGS)
 
 
 def register(workflows=None, exclusive=None):
@@ -87,9 +91,9 @@ def concurrency_requested():
 def _forced(name, value):
     if value in (None, "auto"):
         return None
-    if value in (True, "on", "1"):
+    if value in (True, "on", "1", "true", "yes"):
         return True
-    if value in (False, "off", "0"):
+    if value in (False, "off", "0", "false", "no"):
         return False
     raise ValueError(f"{name} must be on, off or auto, not {value!r}")
 
@@ -126,6 +130,24 @@ def _value(flag):
     return value
 
 
+def _owned():
+    return set(os.environ.get(_OWN, "").split())
+
+
+def _own(remove, add=()):
+    own = (_owned() - set(remove)) | set(add)
+    if own:
+        os.environ[_OWN] = " ".join(sorted(own))
+    else:
+        os.environ.pop(_OWN, None)
+
+
+def _user(flag):
+    """Whether XLA_FLAGS has a token of this flag that this module did not add (in this process or a parent)."""
+    own = _owned()
+    return any(t.startswith(flag + "=") and t not in own for t in _flags().split())
+
+
 def _put(flag, value, on):
     """Add or remove our own token of a flag (never a value the user set)."""
     tok = flag + "=" + value
@@ -133,6 +155,14 @@ def _put(flag, value, on):
     if on:
         parts.append(tok)
     os.environ["XLA_FLAGS"] = " ".join(parts)
+    _own([tok], [tok] if on else ())
+
+
+def _drop(flag):
+    """Remove every token of a flag, ours or the user's."""
+    gone = [p for p in _flags().split() if p.startswith(flag + "=")]
+    os.environ["XLA_FLAGS"] = " ".join(p for p in _flags().split() if p not in gone)
+    _own(gone)
 
 
 def _loops_on():
@@ -161,10 +191,11 @@ def apply():
         return dict(_STATE)
     for flag, value, on, rec in ((FLAG, VALUE, requested(), _STATE),
                                  (CONCURRENCY_FLAG, CONCURRENCY_VALUE, concurrency_requested(), _CONCURRENCY)):
-        user = flag in _flags()
+        user, inherited = _user(flag), _value(flag) is not None
         if on and not user:
             _put(flag, value, True)
-        rec.update(workflow=None, requested=on, flag_source="user" if user else ("setting" if on else "none"),
+        rec.update(workflow=None, requested=on,
+                   flag_source="user" if user else ("setting" if on else ("inherited" if inherited else "none")),
                    late=bool(on and not user and _backend_started()))
     _STATE.update(setting=setting())
     _CONCURRENCY.update(setting=concurrency_setting())
@@ -208,25 +239,28 @@ def select(workflow=None, loops=None, concurrency=None):
         if _STATE["flag_source"] != "user":
             _set(on)
             _STATE.update(requested=on, flag_source="setting" if on else "none")
-        _STATE.update(workflow=workflow, decided_by=_source(loops, setting()), late=False)
+        _STATE.update(workflow=workflow, late=False, decided_by="user" if _STATE["flag_source"] == "user"
+                      else _source(loops, setting()))
     if redo_conc:
         if _CONCURRENCY["flag_source"] != "user":
             _put(CONCURRENCY_FLAG, CONCURRENCY_VALUE, conc)
             _CONCURRENCY.update(requested=conc, flag_source="setting" if conc else "none")
-        _CONCURRENCY.update(workflow=workflow, decided_by=_source(concurrency, concurrency_setting()), late=False)
-    _CONCURRENCY.pop("dropped_for", None)
+        _CONCURRENCY.update(workflow=workflow, late=False, decided_by="user" if _CONCURRENCY["flag_source"] == "user"
+                            else _source(concurrency, concurrency_setting()))
+        _CONCURRENCY.pop("dropped_for", None)
     if workflow in EXCLUSIVE and _loops_on() and _concurrency_on():
         warnings.warn(f"graph concurrency is off for {workflow} with device loops on ({EXCLUSIVE[workflow]} hangs "
                       "with both)", RuntimeWarning, stacklevel=2)
-        os.environ["XLA_FLAGS"] = " ".join(p for p in _flags().split() if not p.startswith(CONCURRENCY_FLAG + "="))
+        _drop(CONCURRENCY_FLAG)
         _CONCURRENCY.update(requested=False, flag_source="none", dropped_for=workflow)
     return dict(_STATE)
 
 
 def state():
     """Device-loop record for provenance: the setting (auto/on/off), the workflow named by select, whether loops are
-    requested, where the flag came from (and, after select, what decided it: workflow, setting or flag), the flag
-    value XLA sees now, and `late` (the requested setting could not take effect because a JAX backend existed)."""
+    requested, where the flag came from (user, setting, none, or inherited: a parent process's select; and, after
+    select, what decided it: workflow, setting, flag or user), the flag value XLA sees now, and `late` (the requested
+    setting could not take effect because a JAX backend existed)."""
     s = dict(_STATE) if _STATE else {"setting": setting(), "workflow": None, "requested": requested(),
                                      "flag_source": "not applied", "late": False}
     s["xla_gpu_enable_command_buffer"] = _value(FLAG)

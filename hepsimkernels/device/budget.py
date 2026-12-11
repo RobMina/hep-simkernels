@@ -27,11 +27,11 @@ def memory_budget(bytes_per_item, device=None, fraction=0.6, reserve=0, lo=1 << 
 def batch_bounds(group_key, est, budget=None, max_items=10000):
     """Index cuts [a, b) of whole groups (group_key sorted, e.g. the event of each step): at most max_items items and,
     when budget is given, at most budget estimated work (sum of est) per batch. A group over either limit gets a batch
-    of its own."""
+    of its own. No items: one empty batch [(0, 0)]."""
+    if not len(group_key):
+        return [(0, 0)]
     starts = np.flatnonzero(np.r_[True, group_key[1:] != group_key[:-1]])
     ends = np.r_[starts[1:], len(group_key)]
-    if not len(starts):
-        return []
     cum_items = ends.astype(float)                             # items up to the end of each group
     cum_est = np.cumsum(np.add.reduceat(est, starts)) if budget is not None else None
     out, i = [], 0

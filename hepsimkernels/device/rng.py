@@ -66,9 +66,9 @@ class ReplayRandom:
         if self.index >= len(self.draws):
             raise ValueError("replay exhausted")
         out = self.draws[self.index]
-        self.index += 1
         if np.shape(out) != (n,):
             raise ValueError(f"replay draw shape {np.shape(out)} != {(n,)}")
+        self.index += 1
         return out
 
 
@@ -118,6 +118,8 @@ def poisson_chunks(keys, mean, chunk):
     max_iters = dtype.type(np.iinfo(dtype).max)          # as jax.random.poisson
     lam = mean.astype(jnp.float32)                       # jax.random.poisson draws with a float32 mean
     n = lam.shape[0]
+    if n == 0:
+        return jnp.zeros(0, jnp.int64)
     chunk = min(int(chunk), n)
     nch = -(-n // chunk)
     order = jnp.argsort(jnp.where(jnp.isnan(lam), -1.0, lam), stable=True)
@@ -151,6 +153,8 @@ def gamma_kept(lanes, alpha, use, chunk):
     sampler = gamma_one()
     draw = alpha.dtype
     n = alpha.shape[0]
+    if n == 0:
+        return jnp.zeros(0, draw)
     u = use.astype(jnp.int64)
     nuse = u.sum()
     at = jnp.where(use, jnp.cumsum(u) - 1, nuse + jnp.cumsum(1 - u) - 1)      # kept lanes first, each group in order

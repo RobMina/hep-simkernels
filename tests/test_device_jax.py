@@ -187,6 +187,17 @@ def test_poisson_chunks_bit_identical(chunk):
     np.testing.assert_array_equal(np.asarray(rng.poisson_chunks(raw, mean, chunk)), np.asarray(ref))
 
 
+def test_chunked_samplers_take_empty_batches():
+    keys = jax.random.split(jax.random.key(3), 0)
+    if rng.poisson_parts() is not None:
+        out = rng.poisson_chunks(keys, jnp.zeros(0), 8)
+        assert out.shape == (0,) and out.dtype == jnp.int64
+    if rng.gamma_one() is not None:
+        for dtype in (jnp.float32, jnp.float64):
+            out = rng.gamma_kept(keys, jnp.zeros(0, dtype), jnp.zeros(0, bool), 8)
+            assert out.shape == (0,) and out.dtype == dtype
+
+
 @pytest.mark.parametrize("dtype", [np.float64, np.float32])
 @pytest.mark.parametrize("chunk", [1, 7, 512])
 def test_gamma_kept_bit_identical(dtype, chunk):
@@ -249,6 +260,53 @@ def test_compile_cache_second_process_hits(tmp_path):
     first, second = run(), run()
     assert first["path"] == str(cache.resolve()) and any(cache.iterdir())
     assert not first["hit"] and second["hit"] and first["y"] == second["y"]
+
+
+LANES_ALONE = """
+import json
+from typing import NamedTuple
+import jax, jax.numpy as jnp, numpy as np
+from hepsimkernels.device import lanes
+x64 = bool(jax.config.jax_enable_x64)
+
+
+class S(NamedTuple):
+    steps: jnp.ndarray
+    t: jnp.ndarray
+    live: jnp.ndarray
+
+
+@jax.jit
+def step(key, s):
+    steps = jnp.where(s.live, s.steps + 1, s.steps)
+    return S(steps, s.t, s.live & (steps < s.t))
+
+
+def live(s):
+    return s.live
+
+
+def kill(s, pad):
+    return s._replace(live=s.live & ~pad)
+
+
+t = np.random.default_rng(1).integers(1, 9, 40)
+ok = []
+for on in (False, True):
+    jax.config.update("jax_enable_x64", on)
+    st = S(jnp.zeros(40, jnp.int32), jnp.asarray(t, jnp.int32), jnp.ones(40, bool))
+    out, _ = lanes.run_resident(step, st, live, kill, jax.random.key(0), min_bucket=4, pool=16, warm_ladder=True)
+    ok.append(np.asarray(out.steps).tolist() == t.tolist())
+print(json.dumps({"x64_at_import": x64, "ok": ok, "warmed": len(lanes._WARMED)}))
+"""
+
+
+def test_lanes_alone_follow_the_callers_x64_and_warm_per_state():
+    env = {**os.environ, "PYTHONPATH": str(ROOT)}
+    r = subprocess.run([sys.executable, "-c", LANES_ALONE], env=env, capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0, r.stderr[-2000:]
+    out = json.loads(r.stdout.strip().splitlines()[-1])
+    assert out == {"x64_at_import": False, "ok": [True, True], "warmed": 2}
 
 
 FLOAT32 = """

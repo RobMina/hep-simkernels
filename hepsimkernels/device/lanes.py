@@ -6,8 +6,9 @@ host. An optional warm-up compiles every bucket size (the ladder) on killed lane
 new data. Plus two small selection helpers (rank_fit, gather) for fixed-size slot assignment inside kernels.
 
 The state is a pytree (e.g. a NamedTuple) of arrays with the lane axis first; the caller gives live_of(state) -> bool
-[n] and kill(state, mask) -> state with the masked lanes made inactive. This module never changes the JAX x64 setting
-(the caller's precision scope applies).
+[n] and kill(state, mask) -> state with the masked lanes made inactive. This module never changes the JAX x64 setting:
+the caller's precision scope applies (a chain may run a float32 scope with x64 off), and the warm-up cache is keyed on
+it, so a ladder warmed under one x64 state is warmed again under the other.
 """
 import time
 from functools import partial
@@ -76,7 +77,7 @@ def _warm(run_chunk, state, live_of, kill, key, size, min_bucket, result, tail=N
     range), so that new inputs whose tails reach other sizes never compile during a run."""
     n = state[0].shape[0]
     chunk_of = _chunk_for(run_chunk, tail)
-    sig = (run_chunk, tail, live_of, kill, n, size, min_bucket,
+    sig = (run_chunk, tail, live_of, kill, n, size, min_bucket, str(jax.dtypes.canonicalize_dtype(jnp.int64)),
            tuple((a.shape[1:], str(a.dtype)) for a in jax.tree_util.tree_leaves(state)))
     if sig in _WARMED:
         return result

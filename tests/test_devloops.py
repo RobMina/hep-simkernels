@@ -12,8 +12,9 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
+OWN = "HEPSIMKERNELS_DEVLOOPS_OWN"
 CLEAR = ("XLA_FLAGS", "HEPSIMK_DEVICE_LOOPS", "HEPSIMK_GRAPH_CONCURRENCY", "HEPSIMK_DEVICE_DETERMINISTIC",
-         "HEPSIMKERNELS_ENV_PREFIX")
+         "HEPSIMKERNELS_ENV_PREFIX", OWN)
 LOOPS = "--xla_gpu_enable_command_buffer=+CONDITIONAL,+WHILE"
 CONC = "--xla_gpu_graph_enable_concurrent_region=true"
 TABLE = ("d.register({'A': (True, True), 'B': (False, True), 'C': (True, False), 'D': (False, False)}, "
@@ -32,6 +33,7 @@ def probe(calls=(), jax_first=False, **env):
             "with warnings.catch_warnings(record=True) as w:\n    warnings.simplefilter('always')\n    pass\n"
             + "".join(f"    d.select{c}\n" for c in calls) +
             "print(json.dumps({'flags': os.environ.get('XLA_FLAGS') or '', 'loops': d.state(),\n"
+            f"                  'own': os.environ.get({OWN!r}, ''),\n"
             "                  'conc': d.concurrency_state(), 'warnings': [str(x.message) for x in w]}))")
     r = run(code, **env)
     assert r.returncode == 0, r.stderr
@@ -103,6 +105,24 @@ def test_user_values_stay():
         out = probe([f"({wf!r})"], XLA_FLAGS=flags)
         assert out["flags"] == flags
         assert out["loops"]["flag_source"] == "user" and out["conc"]["flag_source"] == "user"
+
+
+def test_user_values_are_decided_by_the_user():
+    out = probe(['("C")', '("C", "off", "on")'], XLA_FLAGS=f"{LOOPS} {CONC}")
+    assert toks(out) == [LOOPS, CONC] and out["own"] == ""
+    assert out["loops"]["decided_by"] == out["conc"]["decided_by"] == "user"
+
+
+def test_a_child_process_can_reselect_the_parents_flags():
+    parent = probe(['("A")'])
+    assert toks(parent) == [LOOPS, CONC] and sorted(parent["own"].split()) == sorted([LOOPS, CONC])
+    idle = probe([], XLA_FLAGS=parent["flags"], **{OWN: parent["own"]})               # inherited, no select
+    assert toks(idle) == [LOOPS, CONC] and idle["loops"]["flag_source"] == idle["conc"]["flag_source"] == "inherited"
+    child = probe(['("C")'], XLA_FLAGS=parent["flags"], **{OWN: parent["own"]})
+    assert toks(child) == [LOOPS] and child["own"] == LOOPS
+    assert child["conc"]["flag_source"] == "none" and child["conc"]["decided_by"] == "workflow"
+    child = probe(['("D")'], XLA_FLAGS=f"--a=1 {parent['flags']}", **{OWN: parent["own"]})
+    assert toks(child) == ["--a=1"] and child["own"] == ""
 
 
 def test_a_select_after_the_backend_exists_is_late_and_warned():

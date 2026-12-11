@@ -13,5 +13,6 @@ recordable random streams and chunked Poisson/gamma samplers, and order-independ
     sums           quantize, onehot_sum, seg_reduce, ordered_dot: exact fixed-point and fixed-order sums
 
 The GPU command-buffer settings per workflow are hepsimkernels.devloops (next to hepsimkernels.determinism).
-Submodules are imported on use: shapes, capacity, compile_cache and budget need no JAX.
+Submodules are imported on use. shapes, capacity, compile_cache and budget need no JAX; hoist, csr and rng import it
+on first use; lanes and sums import it at load.
 """

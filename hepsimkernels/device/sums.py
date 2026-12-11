@@ -29,7 +29,9 @@ def seg_reduce(q, cstart, cend):
 
 
 def ordered_dot(x, w):
-    """x [..., M] . w [M] summed in a fixed order, left to right."""
+    """x [..., M] . w [M] summed in a fixed order, left to right. The order is fixed, so a device repeats its result
+    bit for bit; XLA may still fuse a multiply and an add (FMA, on GPU in particular), so the result need not equal
+    NumPy's bit for bit."""
     out = x[..., 0] * w[0]
     for i in range(1, x.shape[-1]):
         out = out + x[..., i] * w[i]
