@@ -1,8 +1,11 @@
 """JAX twin of decays: isotropic directions, Lorentz boosts, the two-body rest-frame momentum and the two-body decay
 in flight with a massless partner (pi -> mu nu), for fixed-shape lanes inside a caller's jitted step.
 
-The functions trace into the caller's program and compute in the dtype they are given (`dtype`) or of their inputs;
-with dtype=None the samplers draw in the device float (precision.FLOAT, this module is registered with precision).
+The functions trace into the caller's program and compute in the dtype they are given (`dtype`) or of their inputs.
+With dtype=None, two_body_massless draws in precision.float_of(p): the device float inside a precision.jit kernel,
+else the dtype of p (float32 p -> float32, float64 p -> float64), so eager and plain-jit callers get no mixed
+dtypes; isotropic has no input array and draws in the device float (this module is registered with precision), so a
+plain-jit caller passes its dtype. Inputs are 2-D lane stacks: p [N, 3], pv and P [n, 3].
 Masses are Python floats, folded into the program as constants exactly as the caller's own arithmetic did. The
 module does not change jax_enable_x64. Draws use jax.random keys, so they differ from the NumPy sampler (decays); the
 distributions do not.
@@ -55,7 +58,11 @@ def two_body_massless(key_cos, key_phi, p, m_parent, m_daughter, dtype=None, par
     mass m_parent decaying isotropically to m_daughter + a massless partner (decays.two_body_massless).
 
     Draws: cos(theta) uniform in [-1, 1) from key_cos, phi uniform in [0, 2 pi) from key_phi, shape (N,), in dtype
-    (the device float when None). m_parent and m_daughter are Python floats."""
+    (precision.float_of(p) when None). p is 2-D, [N, 3]. m_parent and m_daughter are Python floats: the rest-frame
+    energy jnp.hypot(pstar, m_daughter) stays a weakly typed JAX constant, as in the callers this replaced (a NumPy
+    hypot could differ from XLA's in the last bit and would change their float64 draws)."""
+    if dtype is None:
+        dtype = dprec.float_of(p)
     shape = p.shape[:-1]
     costh = jax.random.uniform(key_cos, shape, minval=-1.0, maxval=1.0, **_dtype(dtype))
     phi = jax.random.uniform(key_phi, shape, minval=0.0, maxval=2 * np.pi, **_dtype(dtype))

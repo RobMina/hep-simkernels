@@ -11,6 +11,7 @@ from hepsimkernels import decays as D                                     # noqa
 
 M = D.PDG_MASS_MEV
 MPI, MMU, MK, MPI0 = M[211], M[13], M[321], M[111]
+# a caller-style table: (111, -13) decays K mu3 as two-body without its neutrino (an approximation of the table)
 K_CHANNELS = ((0.6356, (-13,)), (0.2067, (211, 111)), (0.05583, (211, 211, -211)), (0.01760, (211, 111, 111)),
               (0.03352, (111, -13)), (0.0507, ()))
 CHANNELS = {211: ((1.0, (-13,)),), 321: K_CHANNELS}
@@ -24,6 +25,10 @@ def test_tables_and_lookups():
     np.testing.assert_array_equal(D.mass_mev([211, -211, 13, -13]), [MPI, MPI, MMU, MMU])
     assert np.ndim(D.mass_mev(211)) == 0 and float(D.mass_mev(-321)) == MK
     np.testing.assert_array_equal(D.lifetime_ns([[211], [13]]), [[26.033], [2196.9811]])
+    with pytest.raises(TypeError):
+        D.PDG_MASS_MEV[211] = 0.0                                              # the defaults are read-only
+    np.testing.assert_allclose(D.two_body_momentum(np.array([MK, MK]), MPI, np.array([MPI, MPI0])),
+                               [D.two_body_momentum(MK, MPI, MPI), D.two_body_momentum(MK, MPI, MPI0)], rtol=0)
     own = {211: 139.0, -211: 139.0}
     assert float(D.mass_mev(-211, own)) == 139.0
     for bad in (0, 22, 211.5, np.nan, [211, 2212]):
@@ -88,17 +93,81 @@ def test_two_and_three_body_at_rest_conserve_four_momentum():
         D.at_rest(MK, [], 3, _rng())
 
 
-def test_three_body_dalitz_is_flat():
-    n = 200_000
-    t = D.three_body(MK, [MPI, MPI0, MPI0], n, _rng(4))
-    e1 = np.hypot(np.linalg.norm(t[:, 0], axis=1), MPI)
-    e3 = np.hypot(np.linalg.norm(t[:, 2], axis=1), MPI0)
-    # uniform phase space: the Dalitz density in (E1, E3) is flat inside the boundary; compare two equal-area cells
-    # around the centre of the kinematic range
-    c1, c3 = np.median(e1), np.median(e3)
-    a = np.sum((np.abs(e1 - c1) < 2) & (np.abs(e3 - c3 - 3) < 2))
-    b = np.sum((np.abs(e1 - c1) < 2) & (np.abs(e3 - c3 + 3) < 2))
-    assert abs(a - b) < 5 * np.sqrt(a + b)
+def _m12(t, m1, m2):
+    e = np.hypot(np.linalg.norm(t[:, 0], axis=1), m1) + np.hypot(np.linalg.norm(t[:, 1], axis=1), m2)
+    return np.sqrt(np.maximum(e ** 2 - ((t[:, 0] + t[:, 1]) ** 2).sum(1), 0.0))
+
+
+def _m12_cdf(M, ms, weight=lambda m12: 1.0):
+    """CDF of m12 for dGamma ~ |p1*| |p3| dm12 (uniform phase space) times weight(m12), on a fine grid."""
+    m1, m2, m3 = ms
+    g = np.linspace(m1 + m2, M - m3, 20_001)
+    q = np.sqrt(np.maximum((g ** 2 - (m1 + m2) ** 2) * (g ** 2 - (m1 - m2) ** 2), 0)) / (2 * g)
+    p3 = np.sqrt(np.maximum((M ** 2 - (g + m3) ** 2) * (M ** 2 - (g - m3) ** 2), 0)) / (2 * M)
+    f = q * p3 * weight(g)
+    c = np.concatenate([[0.0], np.cumsum(0.5 * (f[1:] + f[:-1]) * np.diff(g))])
+    return lambda x: np.interp(x, g, c / c[-1])
+
+
+@pytest.mark.parametrize("ms", [[MPI0, MPI0, MPI], [MPI, MPI, MPI]])
+def test_three_body_m12_follows_phase_space(ms):
+    # the whole m12 spectrum against the analytic phase-space shape (KS); 100k decays resolve a few % tilt
+    from scipy.stats import kstest
+    n = 100_000
+    flat = _m12(D.three_body(MK, ms, n, _rng(4)), ms[0], ms[1])
+    assert kstest(flat, _m12_cdf(MK, ms)).pvalue > 1e-4
+    # legacy_m12sq: m12^2 drawn uniformly with the same weight, so its m12 density is flat phase space times m12
+    legacy = _m12(D.three_body(MK, ms, n, _rng(4), phase_space="legacy_m12sq"), ms[0], ms[1])
+    assert kstest(legacy, _m12_cdf(MK, ms, weight=lambda m: m)).pvalue > 1e-4
+    assert kstest(legacy, _m12_cdf(MK, ms)).pvalue < 1e-8
+    assert kstest(flat, _m12_cdf(MK, ms, weight=lambda m: m)).pvalue < 1e-8
+
+
+def test_three_body_power_against_a_ten_percent_tilt():
+    # the KS check above rejects a 10 % linear tilt across the m12 range at this sample size
+    from scipy.stats import kstest
+    ms = [MPI0, MPI0, MPI]
+    lo, hi = ms[0] + ms[1], MK - ms[2]
+    flat = _m12(D.three_body(MK, ms, 100_000, _rng(5)), ms[0], ms[1])
+    tilt = _m12_cdf(MK, ms, weight=lambda m: 1 + 0.1 * (m - lo) / (hi - lo))
+    assert kstest(flat, tilt).pvalue < 1e-4
+
+
+def test_three_body_rejects_bad_input():
+    with pytest.raises(ValueError, match="threshold"):
+        D.three_body(MPI, [MPI0, MPI0, MMU], 3, _rng())
+    with pytest.raises(ValueError, match="phase_space"):
+        D.three_body(MK, [MPI, MPI, MPI], 3, _rng(), phase_space="m12sq")
+    assert D.three_body(MK, [MPI, MPI, MPI], 0, _rng()).shape == (0, 3, 3)
+
+
+def test_legacy_three_body_draws_are_the_former_algorithm():
+    # bit for bit the accept-reject the beamline consumer used (m12^2 uniform, weight q p3)
+    M, (m1, m2, m3), n = MK, (MPI, MPI0, MPI0), 3000
+    got = D.three_body(M, [m1, m2, m3], n, _rng(8), phase_space="legacy_m12sq")
+    rng = _rng(8)
+    out = np.zeros((n, 3, 3))
+    todo = np.arange(n)
+    while todo.size:
+        k = todo.size
+        lo, hi = (m1 + m2) ** 2, (M - m3) ** 2
+        m12 = np.sqrt(lo + (hi - lo) * rng.random(k))
+        q = np.sqrt(np.maximum((m12 ** 2 - (m1 + m2) ** 2) * (m12 ** 2 - (m1 - m2) ** 2), 0)) / (2 * m12)
+        p3 = np.sqrt(np.maximum((M ** 2 - (m12 + m3) ** 2) * (M ** 2 - (m12 - m3) ** 2), 0)) / (2 * M)
+        pmax = np.sqrt(((M ** 2 - (m1 + m2 + m3) ** 2) * (M ** 2 - (m1 + m2 - m3) ** 2))) / (2 * M) + 1e-12
+        qmax = np.sqrt(((M - m3) ** 2 - (m1 + m2) ** 2) * ((M - m3) ** 2 - (m1 - m2) ** 2)) / (2 * (M - m3)) + 1e-12
+        ok = rng.random(k) < (q * p3) / (qmax * pmax)
+        i = todo[ok]
+        m12, q, p3 = m12[ok], q[ok], p3[ok]
+        P3 = D.isotropic(rng, i.size) * p3[:, None]
+        dq = D.isotropic(rng, i.size)
+        E12 = np.sqrt(m12 ** 2 + p3 ** 2)
+        for j, (e, pv) in enumerate(((np.sqrt(q ** 2 + m1 ** 2), dq * q[:, None]),
+                                     (np.sqrt(q ** 2 + m2 ** 2), -dq * q[:, None]))):
+            out[i, j] = D.boost(e, pv, -P3, E12, m12)
+        out[i, 2] = P3
+        todo = todo[~ok]
+    np.testing.assert_array_equal(got, out)
 
 
 def test_two_body_massless_in_flight():

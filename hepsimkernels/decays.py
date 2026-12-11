@@ -4,21 +4,26 @@ partner (pi -> mu nu), and a table-driven decay of a batch of parents in flight.
 times ns. JAX twin: decays_jax.
 
 The physics tables are data: every function takes its masses, lifetimes and channels as arguments. PDG_MASS_MEV and
-PDG_LIFETIME_NS are defaults (PDG 2024) for callers without their own. No spin or polarisation is tracked and
-three-body decays are uniform in phase space (no matrix element).
+PDG_LIFETIME_NS are read-only defaults (PDG 2024) for callers without their own. No spin or polarisation is tracked
+and three-body decays are uniform in phase space by default (no matrix element; three_body(phase_space=...)).
 
 Random draws are part of the interface: each function documents the order in which it consumes the generator, so a
 caller that switches to these functions keeps its random streams.
 """
+from types import MappingProxyType
+
 import numpy as np
 
 __all__ = ["PDG_MASS_MEV", "PDG_LIFETIME_NS", "mass_mev", "lifetime_ns", "sample_proper_lifetime", "isotropic",
            "boost", "two_body_momentum", "two_body", "three_body", "at_rest", "two_body_massless",
            "charge_conjugate", "decay"]
 
-PDG_MASS_MEV = {11: 0.51099895, -11: 0.51099895, 13: 105.6583755, -13: 105.6583755, 111: 134.9768,
-                211: 139.57039, -211: 139.57039, 130: 497.611, 321: 493.677, -321: 493.677}
-PDG_LIFETIME_NS = {13: 2196.9811, -13: 2196.9811, 211: 26.033, -211: 26.033, 321: 12.380, -321: 12.380}
+PDG_MASS_MEV = MappingProxyType({11: 0.51099895, -11: 0.51099895, 13: 105.6583755, -13: 105.6583755, 111: 134.9768,
+                                 211: 139.57039, -211: 139.57039, 130: 497.611, 321: 493.677, -321: 493.677})
+# pi0 (8.4e-8 ns) is left out: it decays at its production point; electrons are stable
+PDG_LIFETIME_NS = MappingProxyType({13: 2196.9811, -13: 2196.9811, 211: 26.033, -211: 26.033, 130: 51.16,
+                                    321: 12.380, -321: 12.380})
+PHASE_SPACE = ("flat", "legacy_m12sq")
 
 
 def _lookup(pdg, table, what):
@@ -71,8 +76,8 @@ def boost(e, pv, P, E, M):
 
 
 def two_body_momentum(M, m1, m2):
-    """Momentum of either daughter of a two-body decay M -> m1 m2 at rest (M > m1 + m2)."""
-    return np.sqrt(max((M ** 2 - (m1 + m2) ** 2) * (M ** 2 - (m1 - m2) ** 2), 0.0)) / (2 * M)
+    """Momentum of either daughter of a two-body decay M -> m1 m2 at rest (M > m1 + m2); scalars or arrays."""
+    return np.sqrt(np.maximum((M ** 2 - (m1 + m2) ** 2) * (M ** 2 - (m1 - m2) ** 2), 0.0)) / (2 * M)
 
 
 def two_body(M, m1, m2, n, rng):
@@ -81,18 +86,32 @@ def two_body(M, m1, m2, n, rng):
     return np.stack([d, -d], axis=1)
 
 
-def three_body(M, ms, n, rng):
-    """Momenta [n, 3, 3] of a three-body decay at rest, uniform in phase space (accept-reject on the Dalitz plane).
+def three_body(M, ms, n, rng, phase_space="flat"):
+    """Momenta [n, 3, 3] of a three-body decay M -> m1 m2 m3 at rest (accept-reject on the Dalitz plane).
 
-    Draws per pass over the k pending decays: k uniforms for m12, k for the acceptance, then isotropic(rng, a) for
-    the direction of daughter 3 and isotropic(rng, a) for the 1-2 axis (a = accepted); passes repeat until done."""
+    phase_space="flat" (default): uniform in phase space, dGamma ~ |p1*| |p3| dm12 (PDG kinematics): m12 uniform on
+    [m1 + m2, M - m3], accepted with weight q p3 (q = |p1*| in the 12 frame, p3 in the rest frame).
+    phase_space="legacy_m12sq": m12^2 uniform with the same weight q p3, so the m12 density carries an extra factor
+    m12 (not phase space: about a 30 % tilt across the Dalitz plot of K -> pi pi0 pi0). Kept to reproduce the draws
+    of earlier callers bit for bit.
+
+    Draws per pass over the k pending decays: k uniforms for m12 (or m12^2), k for the acceptance, then
+    isotropic(rng, a) for the direction of daughter 3 and isotropic(rng, a) for the 1-2 axis (a = accepted); passes
+    repeat until done. M <= m1 + m2 + m3 raises ValueError."""
+    if phase_space not in PHASE_SPACE:
+        raise ValueError(f"phase_space must be one of {PHASE_SPACE}, not {phase_space!r}")
     m1, m2, m3 = ms
+    if not M > m1 + m2 + m3:
+        raise ValueError(f"three-body decay below threshold: M = {M} <= {m1} + {m2} + {m3}")
     out = np.zeros((n, 3, 3))
     todo = np.arange(n)
     while todo.size:
         k = todo.size
-        lo, hi = (m1 + m2) ** 2, (M - m3) ** 2
-        m12 = np.sqrt(lo + (hi - lo) * rng.random(k))
+        if phase_space == "flat":
+            m12 = (m1 + m2) + ((M - m3) - (m1 + m2)) * rng.random(k)
+        else:
+            lo, hi = (m1 + m2) ** 2, (M - m3) ** 2
+            m12 = np.sqrt(lo + (hi - lo) * rng.random(k))
         # momenta in the 12 frame and of 3 in the rest frame
         q = np.sqrt(np.maximum((m12 ** 2 - (m1 + m2) ** 2) * (m12 ** 2 - (m1 - m2) ** 2), 0)) / (2 * m12)
         p3 = np.sqrt(np.maximum((M ** 2 - (m12 + m3) ** 2) * (M ** 2 - (m12 - m3) ** 2), 0)) / (2 * M)
@@ -117,15 +136,15 @@ def three_body(M, ms, n, rng):
     return out
 
 
-def at_rest(M, ms, n, rng):
-    """Daughter momenta [n, len(ms), 3] at rest: one mass means a massless neutral partner (two-body, partner not
-    returned), two masses a two-body decay, three a flat three-body decay."""
+def at_rest(M, ms, n, rng, phase_space="flat"):
+    """Daughter momenta at rest: one mass -> [n, 2, 3], the daughter and its massless neutral partner (two-body);
+    two masses -> [n, 2, 3] (two-body); three masses -> [n, 3, 3] (three_body with phase_space)."""
     if len(ms) == 1:
         return two_body(M, ms[0], 0.0, n, rng)
     if len(ms) == 2:
         return two_body(M, ms[0], ms[1], n, rng)
     if len(ms) == 3:
-        return three_body(M, ms, n, rng)
+        return three_body(M, ms, n, rng, phase_space)
     raise ValueError(f"1 to 3 daughter masses, not {len(ms)}")
 
 
@@ -162,13 +181,16 @@ def charge_conjugate(codes, sign, self_conjugate=(111,)):
     return tuple(a if a in self_conjugate else sign * a for a in codes)
 
 
-def decay(rng, pdg, u, p, channels, masses, keep=None, self_conjugate=(111,)):
+def decay(rng, pdg, u, p, channels, masses, keep=None, self_conjugate=(111,), phase_space="flat"):
     """Daughters of the parents in flight with directions u [N, 3] and momenta p [N]: dict pdg [K], parent [K]
     (row in the input), pvec [K, 3].
 
     channels: {positive parent code: ((branching ratio, daughter codes of the positive parent), ...)}, in the order
     the parents are decayed; the negative parent takes the charge-conjugate daughters (self_conjugate codes stay).
-    A channel with one daughter has a massless neutral partner (mu nu); a channel with no daughters emits nothing.
+    Only a channel with one daughter has an implicit massless neutral partner (mu nu); a channel with two or three
+    daughters is decayed as exactly those daughters, so listing a semileptonic decay without its neutrino (K+ ->
+    pi0 mu+ nu as (111, -13)) decays it as two-body: an approximation of the caller's table. A channel with no
+    daughters emits nothing. Three-body channels use three_body(phase_space=...).
     masses: code -> mass for the parents and daughters (lanes of other codes take mass 0 and are not decayed).
     keep(code) -> bool selects the daughters returned (all by default); the others are drawn but not returned.
 
@@ -201,7 +223,7 @@ def decay(rng, pdg, u, p, channels, masses, keep=None, self_conjugate=(111,)):
             codes = tuple(chans[0][1])
             if not codes:
                 continue
-            moms = at_rest(M, [masses[a] for a in codes], lanes.size, rng)
+            moms = at_rest(M, [masses[a] for a in codes], lanes.size, rng, phase_space)
             for sign in (1, -1):
                 k = lanes[sgn == sign]
                 if k.size:
@@ -215,7 +237,7 @@ def decay(rng, pdg, u, p, channels, masses, keep=None, self_conjugate=(111,)):
                 if not k.size or not codes:
                     continue
                 cc = charge_conjugate(codes, sign, self_conjugate)
-                emit(k, cc, at_rest(M, [masses[a] for a in cc], k.size, rng))
+                emit(k, cc, at_rest(M, [masses[a] for a in cc], k.size, rng, phase_space))
     if not blocks:
         return dict(pdg=np.zeros(0, np.int64), parent=np.zeros(0, np.int64), pvec=np.zeros((0, 3)))
     return dict(pdg=np.concatenate([b[0] for b in blocks]), parent=np.concatenate([b[1] for b in blocks]),

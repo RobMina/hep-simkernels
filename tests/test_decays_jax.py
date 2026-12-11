@@ -87,6 +87,15 @@ def test_two_body_massless_distribution_in_flight():
     assert abs(e.std() - er.std()) < 0.02 * er.std()
 
 
+def test_default_dtype_follows_the_momenta():
+    # dtype=None outside a precision.jit kernel: the draws follow p, so eager and plain-jit callers mix no dtypes
+    kc, kp = jax.random.split(jax.random.key(2))
+    p32 = jnp.ones((5, 3), jnp.float32)
+    assert DJ.two_body_massless(kc, kp, p32, MPI, MMU).dtype == np.float32
+    assert jax.jit(DJ.two_body_massless, static_argnums=(3, 4))(kc, kp, p32, MPI, MMU).dtype == np.float32
+    assert DJ.two_body_massless(kc, kp, jnp.ones((5, 3), jnp.float64), MPI, MMU).dtype == np.float64
+
+
 FLOAT32 = r'''
 import numpy as np, jax, jax.numpy as jnp
 jax.config.update("jax_enable_x64", True)
@@ -106,6 +115,9 @@ mu, nu, iso = k(jax.random.key(11), p)
 assert mu.dtype == np.float32 and nu.dtype == np.float32 and iso.dtype == np.float32
 iso64 = DJ.isotropic(jax.random.key(1), 3, jnp.float64)
 assert iso64.dtype == np.float64                           # an explicit dtype is kept
+kc, kp = jax.random.split(jax.random.key(3))               # outside a dprec.jit kernel the draws follow p
+assert DJ.two_body_massless(kc, kp, jnp.ones((4, 3), jnp.float64), M[211], M[13]).dtype == np.float64
+assert DJ.two_body_massless(kc, kp, jnp.ones((4, 3), jnp.float32), M[211], M[13]).dtype == np.float32
 np.savez(OUT, mu=np.asarray(mu, float), nu=np.asarray(nu, float), iso=np.asarray(iso, float))
 print("ok")
 '''
