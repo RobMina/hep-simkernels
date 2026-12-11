@@ -286,9 +286,12 @@ def world_loss(rng, o, d, p, world, band_edges_y, return_band_p=False, return_ta
     return_tail=True appends the single-scattering inputs per band: nuclear chi_c^2 [N, nbands] at the band's mean |p| and the
     chi_c^2-weighted form-factor angle theta_nuclear (msc_to_plane band_chic2, band_thn).
     return_band_len=True appends the path length in each band [N, nbands] (msc_to_plane band_len), after the tail outputs.
-    Draw order: the materials of a band draw their slab losses in the order of the column's dict, unless the world
-    carries mat_order (a list per band of material names; e.g. first appearance in the piece list, so a banded world
-    and the plain piece list give the same draws for a seed); materials of the band not named there draw after them.
+    Draw order: the materials of a band draw their slab losses in the order of the column's dict (sorted names for a
+    PieceSet or BandedWorld band, first appearance for a plain piece list), unless the world carries mat_order: one list
+    of material names per band (len(mat_order) == number of bands, else ValueError; None = the default). Named materials
+    draw first, in that order, a repeated name once; materials of the band not named draw after them in the column's
+    order; a material whose column is zero for every track draws nothing. first_appearance_order(pieces, band_edges_y)
+    gives the piece-list order, so a BandedWorld carrying it draws as the plain piece list does for a seed.
     """
     edges = np.asarray(band_edges_y, float)
     y_plane = edges[-1]
@@ -302,6 +305,9 @@ def world_loss(rng, o, d, p, world, band_edges_y, return_band_p=False, return_ta
     band_thw = np.zeros((len(p), nb))
     band_len = np.zeros((len(p), nb))
     x0_air = eloss.radiation_length_mm(materials.AIR)
+    mat_order = getattr(world, "mat_order", None)
+    if mat_order is not None and len(mat_order) != nb:
+        raise ValueError(f"world.mat_order has {len(mat_order)} bands, band_edges_y gives {nb}")
     for k in range(nb):
         y_top, y_bot = edges[k], edges[k + 1]
         loss_in = loss.copy()
@@ -318,8 +324,8 @@ def world_loss(rng, o, d, p, world, band_edges_y, return_band_p=False, return_ta
         solid = np.zeros(len(p))
         cols = []
         order = list(col)
-        if hasattr(world, "mat_order"):
-            named = [m for m in world.mat_order[k] if m in col]
+        if mat_order is not None:
+            named = list(dict.fromkeys(m for m in mat_order[k] if m in col))
             order = named + [m for m in col if m not in named]
         for name, c in ((m, col[m]) for m in order):
             if not c.any():
@@ -360,8 +366,20 @@ def _p_after(p, loss):
     return np.sqrt(np.clip((np.maximum(tk, 0) + eloss.MMU) ** 2 - eloss.MMU ** 2, 0, None))
 
 
+def first_appearance_order(pieces, band_edges_y):
+    """Per band of world_loss (band_edges_y decreasing), the band's material names in order of first appearance in the
+    piece list: the draw order of world_loss on the plain list, to set as BandedWorld.mat_order for the same draws."""
+    edges = np.asarray(band_edges_y, float)
+    return [list(dict.fromkeys(q[0] for q in pieces if q[3][1] >= edges[k + 1] and q[2][1] <= edges[k]))
+            for k in range(len(edges) - 1)]
+
+
 class BandedWorld:
-    """World pieces pre-split into the height bands of world_loss, each band packed as a world.PieceSet."""
+    """World pieces pre-split into the height bands of world_loss, each band packed as a world.PieceSet.
+
+    A band draws its materials in sorted-name order in world_loss; set mat_order = first_appearance_order(pieces,
+    band_edges_y) to draw as the plain piece list does (same output for a seed).
+    """
 
     def __init__(self, pieces, band_edges_y, cell=500.0):
         self._pieces, self._cell = pieces, cell
