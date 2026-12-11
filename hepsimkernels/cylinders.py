@@ -9,6 +9,10 @@ v = w - (w.a) a give |v + s u|^2 = r^2; the interval is then clipped to |w.a + s
 axis is inside the radius for every s or for none.
 
 Units: whatever the caller uses (mm in the examples).
+
+Precision: with xp = jax.numpy the cylinder parameters are cast to the dtype of the line points, so a float32 kernel
+stays float32. In float32, chord_layers loses accuracy for chords that start far from the axis compared with the
+radii (C0 - r^2 cancels): about 1e-7 of |w|^2 / r per layer.
 """
 import numpy as np
 
@@ -20,6 +24,25 @@ def _dot(x, y, xp):
     return xp.sum(x * y, -1)
 
 
+def _cast(xp, ref, *xs):
+    """On JAX, the arguments in the dtype of ref (Python floats and float64 parameters would promote a float32
+    kernel); NumPy keeps its own promotion."""
+    if xp is np:
+        return xs
+    dt = xp.asarray(ref).dtype
+    return tuple(xp.asarray(x, dt) for x in xs)
+
+
+def _edot(x, y, xp):
+    """Dot product over the last axis; NumPy through einsum. line_cylinder and contains keep the einsum summation of
+    the straw-tracker code they come from, so its host results stay bit-identical (einsum and sum(x * y) may round
+    differently); chord_layers keeps sum(x * y), as its source did."""
+    if xp is np:
+        x, y = np.broadcast_arrays(np.asarray(x), np.asarray(y))
+        return np.einsum("ij,ij->i", x, y) if x.ndim == 2 else np.einsum("...i,...i->...", x, y)
+    return xp.sum(x * y, -1)
+
+
 def line_cylinder(o, d, c, a, h, r, xp=np):
     """(s_in, s_out, hit) of lines o + s d [..., 3] through finite cylinders (centre c, unit axis a, half length h,
     radius r; all broadcast): the interval where the line is inside, s_in clipped at 0 (the line starts at o), and
@@ -27,14 +50,15 @@ def line_cylinder(o, d, c, a, h, r, xp=np):
 
     The radial roots are the textbook (-B -+ sqrt(B^2 - 4AC)) / 2A, kept as the tracker straw crossing wrote them
     (the radius and the distance to the axis are of the same scale there, so the cancellation is harmless)."""
+    c, a, h, r = _cast(xp, o, c, a, h, r)
     w = o - c
-    da = _dot(d, a, xp)
-    wa = _dot(w, a, xp)
+    da = _edot(d, a, xp)
+    wa = _edot(w, a, xp)
     u = d - da[..., None] * a
     v = w - wa[..., None] * a
-    A = _dot(u, u, xp)
-    B = 2 * _dot(u, v, xp)
-    C = _dot(v, v, xp) - r ** 2
+    A = _edot(u, u, xp)
+    B = 2 * _edot(u, v, xp)
+    C = _edot(v, v, xp) - r ** 2
     disc = B * B - 4 * A * C
     par = A <= PARALLEL
     ok = xp.where(par, C <= 0, disc > 0)
@@ -58,7 +82,9 @@ def chord_layers(x0, x1, c, a, h, radii, xp=np):
     c [..., 3], unit axis a [..., 3], half length h [...] and layer radii [Ly + 1] (radii[0] = 0, increasing; layer j
     fills radii[j] < rho < radii[j + 1]); everything broadcasts. Exact: each radius is intersected analytically, the
     interval clipped to the chord and the length, and layer j gets the difference of the chord inside radii[j + 1] and
-    inside radii[j]. A chord along the axis is inside a radius for all of its length or for none of it."""
+    inside radii[j]. A chord along the axis is inside a radius for all of its length or for none of it. radii[0] is
+    taken as 0 (layer 0 is everything inside radii[1])."""
+    c, a, h, radii = _cast(xp, x0, c, a, h, radii)
     d = x1 - x0
     L = xp.sqrt(_dot(d, d, xp))
     w = x0 - c
@@ -89,13 +115,15 @@ def chord_layers(x0, x1, c, a, h, radii, xp=np):
 
 def contains(x, c, a, h, r, xp=np):
     """Points x [..., 3] inside (or on) finite cylinders: distance to the axis at most r and |axial| at most h."""
+    c, a, h, r = _cast(xp, x, c, a, h, r)
     w = x - c
-    wa = _dot(w, a, xp)
-    return (_dot(w, w, xp) - wa * wa <= r ** 2) & (xp.abs(wa) <= h)
+    wa = _edot(w, a, xp)
+    return (_edot(w, w, xp) - wa * wa <= r ** 2) & (xp.abs(wa) <= h)
 
 
 def axis_distance(x, c, a, h, xp=np):
     """Distance of points x [..., 3] to the finite axis segments (the axial coordinate clipped to [-h, h])."""
+    c, a, h = _cast(xp, x, c, a, h)
     w = x - c
     wa = xp.clip(_dot(w, a, xp), -h, h)
     q = w - wa[..., None] * a

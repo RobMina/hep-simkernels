@@ -11,7 +11,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from hepsimkernels import eloss, reach as R                                 # noqa: E402
+from hepsimkernels import reach as R                                        # noqa: E402
 import example_materials as EM                                              # noqa: E402
 
 BOX = (np.array([-100.0, -50.0, -200.0]), np.array([100.0, 50.0, 200.0]))
@@ -73,16 +73,33 @@ def test_bounded_cylinder_margin():
 
 
 def test_range_table():
-    rt = R.RangeTable(EM.CONCRETE_MARS, densities={"Unknown": 2 * EM.CONCRETE_MARS.rho})
+    rt = R.RangeTable(EM.CONCRETE_MARS, densities={"Unknown": 2 * EM.CONCRETE_MARS.rho, "Vacuum": 0.0})
     tk = np.array([10.0, 100.0, 1000.0, 1e4])
     r = rt.range_of(tk)
     assert np.all(np.diff(r) > 0)
     assert np.allclose(rt.ke_after(tk, np.zeros(4)), tk, rtol=1e-9)
     assert np.all(rt.ke_after(tk, r * 1.0001) == -1.0)
     assert rt.scale(EM.CONCRETE_MARS.name) == 1.0 and rt.scale("Unknown") == 2.0 and rt.unknown == {"Unknown"}
-    # range of 1 GeV muons in concrete: PDG CSDA ~ 2.2 kg/cm^2 / 2.35 g/cm3 -> ~ 2 m within a few %
-    p = np.sqrt((1000.0 + eloss.MMU) ** 2 - eloss.MMU ** 2)
-    assert 1500.0 < rt.range_of(1000.0) < 2500.0 and p > 1000.0
+    assert rt.scale("Vacuum") == 0.0 and rt.unknown == {"Unknown", "Vacuum"}       # a known zero density is kept
+    # range of a 1 GeV muon in concrete: about 1 GeV / 2 MeV cm^2/g ~ 5e2 g/cm^2, / 2.35 g/cm3 ~ 2 m
+    assert 1500.0 < rt.range_of(1000.0) < 2500.0
+
+
+def test_empty_batch():
+    z = np.zeros((0, 3))
+    assert R.box_required_margin(z, z, *BOX).shape == (0,) and R.box_entry(z, z, *BOX, 1.0).shape == (0,)
+    assert R.cylinder_required_margin(z, z, **CYL).shape == (0,) and R.cylinder_entry(z, z, **CYL, m=1.0).shape == (0,)
+
+
+def test_cylinder_shrunk_below_zero():
+    """A margin that makes the radius or the half length negative leaves nothing to enter."""
+    o, d = lines(2000, 7)
+    c = CYL["center"]
+    o[:5] = c + [[0.0, 0.0, -400.0], [1.0, 0.0, -400.0], [0.0, 400.0, 0.0], [0.0, 0.0, 0.0], [5.0, 5.0, 5.0]]
+    d[:5] = [[0, 0, 1], [0, 0, 1], [0, -1, 0], [1, 0, 0], [0, 0, 1]]
+    assert np.isfinite(R.cylinder_entry(o, d, **CYL, m=-79.0)[:2]).all()
+    assert np.isinf(R.cylinder_entry(o, d, **CYL, m=-100.0)).all()            # radius -20, half length 50
+    assert np.isinf(R.cylinder_entry(o, d, **dict(CYL, half=30.0), m=-40.0)).all()   # radius 40, half length -10
 
 
 def same(got, ref):
@@ -129,6 +146,26 @@ def test_device_twin_float64():
     gm = np.asarray(RJ.group_min(np.asarray(got), np.array([1, 0, 1]), 3))
     assert np.array_equal(gm[:, 1], np.minimum(got[:, 0], got[:, 2])) and np.array_equal(gm[:, 0], got[:, 1])
     assert np.all(np.isinf(gm[:, 2]))
+    with pytest.raises(ValueError):
+        RJ.group_min(np.asarray(got), np.array([1, 0, 3]), 3)
+
+
+def test_device_edge_cases_float64():
+    pytest.importorskip("jax")
+    from hepsimkernels import reach_jax as RJ
+    z = np.zeros((0, 3))
+    lo, hi = BOX[0][None], BOX[1][None]
+    assert np.asarray(RJ.box_required_margin(z, z, lo, hi)).shape == (0, 1)
+    cyls, pk = _cyl_pack()
+    o, d = lines(2000, 7)
+    for m in (-100.0, -45.0):          # radius or half length of each cylinder below zero for one of the two
+        got = np.asarray(RJ.cylinder_entry(o, d, *pk[:5], m))
+        ref = np.stack([R.cylinder_entry(o, d, **c, m=m) for c in cyls], 1)
+        assert same(got, ref)
+    per_env = np.array([[25.0, 5.0, 60.0]])                              # [1, E]: one margin per envelope
+    got = np.asarray(RJ.cylinder_entry(o, d, *pk[:5], per_env))
+    ref = np.stack([R.cylinder_entry(o, d, **c, m=per_env[0, e]) for e, c in enumerate(cyls)], 1)
+    assert same(got, ref)
 
 
 def test_device_range_float64():
@@ -138,13 +175,16 @@ def test_device_range_float64():
     rng = np.random.default_rng(4)
     tk = rng.uniform(0.5, 5e4, 3000)
     L = rng.uniform(0, 4e3, (3000, 3)); t = L.sum(1) + rng.uniform(0, 1e4, 3000)
-    sc = rt.scales([EM.CONCRETE_MARS.name, EM.MILD_STEEL.name, "Air"])
-    eq_ref = np.zeros(3000)
+    sc = rt.scales([EM.CONCRETE_MARS.name, EM.MILD_STEEL.name, "G4_AIR"])
+    assert not rt.unknown
+    eq_loop = np.zeros(3000)
     solid = np.zeros(3000)
     for j in range(3):
         solid += L[:, j]
-        eq_ref += sc[j] * L[:, j]
-    eq_ref = eq_ref + rt.scale("G4_AIR") * np.clip(t - solid, 0, None)
+        eq_loop += sc[j] * L[:, j]
+    eq_loop = eq_loop + rt.scale("G4_AIR") * np.clip(t - solid, 0, None)
+    eq_ref = R.equivalent_length(L, sc, t, rt.scale("G4_AIR"))
+    assert np.array_equal(eq_ref, eq_loop)
     eq = np.asarray(RJ.equivalent_length(L, sc, t, rt.scale("G4_AIR")))
     assert same(eq, eq_ref)
     assert same(RJ.ke_after(tk, eq, rt.tk, rt.r), rt.ke_after(tk, eq_ref))
@@ -163,14 +203,37 @@ o32, d32 = o.astype(np.float32), d.astype(np.float32)
 got = np.asarray(RJ.box_required_margin(o, d, BOX[0][None], BOX[1][None]))[:, 0]
 assert got.dtype == np.float32
 ref = R.box_required_margin(o32, d32, *BOX)
-assert np.abs(got - ref).max() <= 1e-3 * (1 + np.abs(ref)).max(), np.abs(got - ref).max()
+err = np.abs(got - ref) - (5e-3 + 1e-5 * np.abs(ref))
+assert err.max() <= 0, err.max()
 cyls, pk = _cyl_pack()
+center, tr, axis, radius, half, clo, chi = pk
 got = np.asarray(RJ.cylinder_required_margin(o, d, *pk[:5]))
 ref = np.stack([R.cylinder_required_margin(o, d, **c) for c in cyls], 1)
+# the float32 ternary search resolves t to ulp(t_max) ~ 0.06 mm
 assert got.dtype == np.float32 and np.abs(got - ref).max() < 0.05, np.abs(got - ref).max()
+got = np.asarray(RJ.cylinder_required_margin_bounded(o, d, *pk[:5], clo, chi, 500.0))
+ref = np.stack([R.cylinder_required_margin_bounded(o, d, **c, exact_up_to=500.0) for c in cyls], 1)
+boxm = np.stack([R.box_required_margin(o, d, clo[e], chi[e]) for e in range(len(cyls))], 1)
+keep = np.abs(boxm - 500.0) > 0.1                       # the exact/box selection may flip right at the threshold
+assert got.dtype == np.float32 and np.abs(got - ref)[keep].max() < 0.05, np.abs(got - ref)[keep].max()
+got = np.asarray(RJ.cylinder_entry(o, d, *pk[:5], 25.0))
+ref = np.stack([R.cylinder_entry(o, d, **c, m=25.0) for c in cyls], 1)
+assert got.dtype == np.float32
+fin = np.isfinite(got) & np.isfinite(ref)
+assert (np.isfinite(got) != np.isfinite(ref)).mean() <= 1e-3      # grazing lines may flip
+diff = np.abs(got - ref)[fin]
+assert np.quantile(diff, 0.999) < 1e-2 and diff.max() < 1.0, (np.quantile(diff, 0.999), diff.max())
+gm = np.asarray(RJ.group_min(got, np.array([1, 0, 1]), 2))
+assert gm.dtype == np.float32 and np.array_equal(gm[:, 1], np.minimum(got[:, 0], got[:, 2]))
+rng = np.random.default_rng(4)
+L = rng.uniform(0, 4e3, (3000, 3)); t = L.sum(1) + rng.uniform(0, 1e4, 3000)
+rt = R.RangeTable(EM.CONCRETE_MARS)
+sc = rt.scales([EM.CONCRETE_MARS.name, EM.MILD_STEEL.name, "G4_AIR"])
+eq = np.asarray(RJ.equivalent_length(L, sc, t, rt.scale("G4_AIR")))
+eq_ref = R.equivalent_length(L, sc, t, rt.scale("G4_AIR"))
+assert eq.dtype == np.float32 and np.allclose(eq, eq_ref, rtol=1e-5, atol=1e-2), np.abs(eq - eq_ref).max()
 m = np.asarray(RJ.box_required_margin(o, d, BOX[0][None], BOX[1][None]))[:, 0]
 assert np.all(np.isfinite(np.asarray(RJ.box_entry(o, d, BOX[0][None], BOX[1][None], m + 0.05))))
-rt = R.RangeTable(EM.CONCRETE_MARS)
 tk = np.array([10.0, 100.0, 1000.0])
 assert np.allclose(np.asarray(RJ.ke_after(tk, np.array([1.0, 10.0, 100.0]), rt.tk, rt.r)),
                    rt.ke_after(tk, np.array([1.0, 10.0, 100.0])), rtol=1e-4)
