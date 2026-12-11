@@ -286,6 +286,12 @@ def world_loss(rng, o, d, p, world, band_edges_y, return_band_p=False, return_ta
     return_tail=True appends the single-scattering inputs per band: nuclear chi_c^2 [N, nbands] at the band's mean |p| and the
     chi_c^2-weighted form-factor angle theta_nuclear (msc_to_plane band_chic2, band_thn).
     return_band_len=True appends the path length in each band [N, nbands] (msc_to_plane band_len), after the tail outputs.
+    Draw order: the materials of a band draw their slab losses in the order of the column's dict (sorted names for a
+    PieceSet or BandedWorld band, first appearance for a plain piece list), unless the world carries mat_order: one list
+    of material names per band (len(mat_order) == number of bands, else ValueError; None = the default). Named materials
+    draw first, in that order, a repeated name once; materials of the band not named draw after them in the column's
+    order; a material whose column is zero for every track draws nothing. first_appearance_order(pieces, band_edges_y)
+    gives the piece-list order, so a BandedWorld carrying it draws as the plain piece list does for a seed.
     """
     edges = np.asarray(band_edges_y, float)
     y_plane = edges[-1]
@@ -299,6 +305,9 @@ def world_loss(rng, o, d, p, world, band_edges_y, return_band_p=False, return_ta
     band_thw = np.zeros((len(p), nb))
     band_len = np.zeros((len(p), nb))
     x0_air = eloss.radiation_length_mm(materials.AIR)
+    mat_order = getattr(world, "mat_order", None)
+    if mat_order is not None and len(mat_order) != nb:
+        raise ValueError(f"world.mat_order has {len(mat_order)} bands, band_edges_y gives {nb}")
     for k in range(nb):
         y_top, y_bot = edges[k], edges[k + 1]
         loss_in = loss.copy()
@@ -314,7 +323,11 @@ def world_loss(rng, o, d, p, world, band_edges_y, return_band_p=False, return_ta
             for m, v in world_mod.column(band_pieces, (o + d * s_top[:, None])[act], d[act], seg[act]).items()}
         solid = np.zeros(len(p))
         cols = []
-        for name, c in col.items():
+        order = list(col)
+        if mat_order is not None:
+            named = list(dict.fromkeys(m for m in mat_order[k] if m in col))
+            order = named + [m for m in col if m not in named]
+        for name, c in ((m, col[m]) for m in order):
             if not c.any():
                 continue
             mat = piece_material(name)
@@ -353,8 +366,20 @@ def _p_after(p, loss):
     return np.sqrt(np.clip((np.maximum(tk, 0) + eloss.MMU) ** 2 - eloss.MMU ** 2, 0, None))
 
 
+def first_appearance_order(pieces, band_edges_y):
+    """Per band of world_loss (band_edges_y decreasing), the band's material names in order of first appearance in the
+    piece list: the draw order of world_loss on the plain list, to set as BandedWorld.mat_order for the same draws."""
+    edges = np.asarray(band_edges_y, float)
+    return [list(dict.fromkeys(q[0] for q in pieces if q[3][1] >= edges[k + 1] and q[2][1] <= edges[k]))
+            for k in range(len(edges) - 1)]
+
+
 class BandedWorld:
-    """World pieces pre-split into the height bands of world_loss, each band packed as a world.PieceSet."""
+    """World pieces pre-split into the height bands of world_loss, each band packed as a world.PieceSet.
+
+    A band draws its materials in sorted-name order in world_loss; set mat_order = first_appearance_order(pieces,
+    band_edges_y) to draw as the plain piece list does (same output for a seed).
+    """
 
     def __init__(self, pieces, band_edges_y, cell=500.0):
         self._pieces, self._cell = pieces, cell
@@ -370,3 +395,210 @@ class BandedWorld:
         if not hasattr(self, "_all"):
             self._all = world_mod.PieceSet(self._pieces).build_grid(self._cell)
         return self._all
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Stepping transport through a world of materials (first written for the mu2e-fastsim CRV design figures of merit,
+# crvfastsim.design.below.transport_replicas): fixed path steps, straggled loss per material, range-out with a
+# straggled CSDA range, and Highland scattering of each step's material applied at its x/X0 centroid.
+
+RANGE_STRAGGLE = 0.033   # muon range straggling sigma_R / R (Bohr: ~1.1 % for protons x sqrt(m_p / m_mu))
+RANGE_NEAR = 0.3         # mean loss above this fraction of the kinetic energy: straggle the range, not the energy
+_RANGE_TABLES = {}
+
+
+def range_table(mat):
+    """(T [MeV], CSDA range [mm]) of a muon in `mat` from the full mean restricted dE/dx (cached per material name).
+
+    Bethe is not valid below ~1 MeV (it turns negative near 1 MeV/c): the table starts at 15 MeV/c with the residual
+    range there T0 / (2 dE/dx(T0)) (dE/dx keeps rising below), and R is linear to 0 at T = 0."""
+    key = getattr(mat, "name", id(mat))
+    if key not in _RANGE_TABLES:
+        pg = np.geomspace(15.0, 1e6, 4000)
+        tg = np.sqrt(pg ** 2 + eloss.MMU ** 2) - eloss.MMU
+        inv = 1.0 / eloss.dedx_restricted(mat, pg, 1e9)
+        rg = 0.5 * tg[0] * inv[0] + np.r_[0.0, np.cumsum(0.5 * (inv[1:] + inv[:-1]) * np.diff(tg))]
+        _RANGE_TABLES[key] = (np.r_[0.0, tg], np.r_[0.0, rg])
+    return _RANGE_TABLES[key]
+
+
+def csda_range(mat, p):
+    """CSDA range [mm] in `mat` of a muon of momentum p [MeV/c]."""
+    tg, rg = range_table(mat)
+    return np.interp(np.sqrt(np.asarray(p, float) ** 2 + eloss.MMU ** 2) - eloss.MMU, tg, rg)
+
+
+def range_loss(mat, p, length, g=None):
+    """Mean kinetic-energy loss [MeV] over `length` [mm] from the CSDA range: T(R(T) - length), the whole kinetic
+    energy when the muon ranges out inside. With g (standard normals) the range is straggled, R (1 + RANGE_STRAGGLE g)."""
+    tg, rg = range_table(mat)
+    tin = np.sqrt(np.asarray(p, float) ** 2 + eloss.MMU ** 2) - eloss.MMU
+    r0 = np.interp(tin, tg, rg)
+    if g is not None:
+        r0 = r0 * np.maximum(1 + RANGE_STRAGGLE * g, 0.0)
+    rout = r0 - np.asarray(length, float)
+    return tin - np.where(rout > 0, np.interp(rout, rg, tg), 0.0)
+
+
+def msc_sample(rng, var, e1, e2):
+    """Correlated (angle, displacement) [n, 2] in two transverse planes for scattering of variance var [rad^2] spread
+    along a segment with E[lever] = e1 and E[lever^2] = e2 (lever = distance from the scattering point to the segment
+    end): theta ~ N(0, var), y = theta e1 + N(0, var (e2 - e1^2)) (the PDG slab case is e1 = L/2, e2 = L^2/3)."""
+    z_t = rng.standard_normal((len(var), 2))
+    z_y = rng.standard_normal((len(var), 2))
+    a = np.sqrt(np.maximum(var, 0.0))
+    dth = z_t * a[:, None]
+    dy = dth * e1[:, None] + z_y * (a * np.sqrt(np.maximum(e2 - e1 ** 2, 0.0)))[:, None]
+    return dth, dy
+
+
+def kick(pos, d, dth, dy):
+    """Turn direction d by the plane angles dth and displace pos by dy, in two planes perpendicular to d."""
+    ref = np.where(np.abs(d[:, [0]]) < 0.9, np.array([[1.0, 0, 0]]), np.array([[0, 0, 1.0]]))
+    u = np.cross(d, ref)
+    u /= np.linalg.norm(u, axis=1)[:, None]
+    v = np.cross(d, u)
+    dn = d + u * np.tan(dth[:, [0]]) + v * np.tan(dth[:, [1]])
+    return pos + u * dy[:, [0]] + v * dy[:, [1]], dn / np.linalg.norm(dn, axis=1)[:, None]
+
+
+def box_exit(o, d, lo, hi):
+    """Path parameter where each line leaves the box [lo, hi] (0 when it starts outside going away)."""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ta, tb = (lo - o) / d, (hi - o) / d
+    t = np.nan_to_num(np.maximum(ta, tb), nan=np.inf, posinf=np.inf, neginf=-np.inf).min(1)
+    return np.clip(t, 0.0, None)
+
+
+def line_material(column, mats, o, d, p, t):
+    """Material met along o + s d, s in [0, t]: (sum of path / CSDA range at |p|, plane-projected Highland angle,
+    Highland lateral displacement [mm] at s = t). column(o, d, t) -> {name: (L, int s ds, int s^2 ds)} (a
+    world.PieceSet's column(..., moments=True)); mats: {name: Material}. The column is taken along the reversed line
+    from the end point, so its second moment is the lever term int (t - s)^2 ds directly (expanding it about the start,
+    t^2 L - 2 t m1 + m2, cancels catastrophically in float32 for material near the end of a long line)."""
+    o, d, t = np.asarray(o, float), np.asarray(d, float), np.asarray(t, float)
+    col = column(o + d * t[:, None], -d, t)
+    n = len(np.asarray(p))
+    f, X, lev2 = np.zeros(n), np.zeros(n), np.zeros(n)
+    for m, (L, _, m2) in col.items():
+        x0 = eloss.radiation_length_mm(mats[m])
+        f += L / csda_range(mats[m], p)
+        X += L / x0
+        lev2 += m2 / x0
+    var = highland_var_increment(p, 0.0, X)
+    return f, np.sqrt(var), np.sqrt(var * np.where(X > 0, np.maximum(lev2, 0.0) / np.maximum(X, 1e-30), 0.0))
+
+
+def step_transport(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400, radiative=True):
+    """Material-only transport of tracks from o along d with |p| p until they leave the box [lo, hi] or range out.
+
+    column(o, d, t) -> {name: (L, int s ds, int s^2 ds)} gives the material of each segment o + s d, s in [0, t]
+    (world.PieceSet.column(..., moments=True), or any world with that interface); mats: {name: Material}. Per step of
+    at most `step` mm: straggled loss per material (slab_loss, materials in name order); near the end of the range
+    (mean loss above RANGE_NEAR of the kinetic energy) the CSDA range straggled by RANGE_STRAGGLE instead; a muon
+    whose loss reaches its kinetic energy stops at the straggled range past the material's entry (exact for one
+    interval per step). Highland scattering of the step's material (cumulative x/X0 for the log term,
+    highland_var_increment, at sqrt(p_in p_out)) is applied at its x/X0 centroid: angle plus the displacement spread
+    about the centroid, then the rest of the step is crossed on the turned line. Air (path not in `column`) gives the
+    mean loss at the starting |p| and no scattering.
+
+    Returns segments (track [s], start [s, 3], direction [s, 3], length [s], |p| at start [s], path offset [s]) in
+    order per track, and per track: path length travelled, |p| at the end, stopped (ranged out inside the box)."""
+    n = len(o)
+    pos, dirn = np.array(o, float), np.array(d, float)
+    pc = np.array(p, float)
+    dist, xcum = np.zeros(n), np.zeros(n)
+    stopped = np.zeros(n, bool)
+    x0 = {m: eloss.radiation_length_mm(v) for m, v in mats.items()}
+    dedx_air = eloss.dedx_restricted(materials.AIR, np.maximum(pc, 1.0), 1e9)
+    seg_start, seg_dist, seg_p = pos.copy(), np.zeros(n), pc.copy()     # current open segment of each track
+    rows = []
+    active = np.flatnonzero(pc > 1.0)
+    for _ in range(max_iter):
+        if not len(active):
+            break
+        a = active
+        rem = box_exit(pos[a], dirn[a], lo, hi)
+        go = rem > 1e-6
+        a, rem = a[go], rem[go]
+        if not len(a):
+            break
+        L = np.minimum(rem, step)
+        col = column(pos[a], dirn[a], L)
+        xs, s1, s2, solid = np.zeros(len(a)), np.zeros(len(a)), np.zeros(len(a)), np.zeros(len(a))
+        p_in = pc[a].copy()
+        live = np.ones(len(a), bool)
+        stop_at = np.full(len(a), np.inf)
+        for m in sorted(col):
+            ln, m1, m2 = col[m]
+            hit = np.flatnonzero((ln > 0) & live)
+            if not len(hit):
+                continue
+            q = a[hit]
+            tk0 = np.sqrt(pc[q] ** 2 + eloss.MMU ** 2) - eloss.MMU
+            mat = mats[m]
+            loss = slab_loss(rng, mat, pc[q], ln[hit], radiative=radiative)
+            rl = range_loss(mat, pc[q], ln[hit])
+            near = np.flatnonzero(rl > RANGE_NEAR * tk0)
+            g = np.zeros(len(q))
+            if len(near):
+                g[near] = rng.standard_normal(len(near))
+                loss[near] = range_loss(mat, pc[q[near]], ln[hit][near], g[near])
+            out = loss >= tk0
+            if out.any():                                   # ranged out: stop at the (straggled) range past the
+                h = hit[out]                                # material's entry
+                r = csda_range(mat, pc[q[out]]) * np.maximum(1 + RANGE_STRAGGLE * g[out], 0.0)
+                entry = np.maximum(m1[h] / ln[h] - ln[h] / 2, 0.0)
+                stop_at[h] = np.minimum(stop_at[h], entry + np.clip(r, 0.0, ln[h]))
+                live[h] = False
+            pc[q] = _p_after(pc[q], loss)
+            if out.any():
+                pc[a[h]] = 0.0
+            xs += ln / x0[m]
+            s1 += m1 / x0[m]
+            s2 += m2 / x0[m]
+            solid += ln
+        air = np.clip(L - solid, 0.0, None)
+        pc[a[live]] = _p_after(pc[a[live]], dedx_air[a[live]] * air[live])
+        dead = np.flatnonzero(~live)                        # ranged out in this step: close the segment there
+        if len(dead):
+            q = a[dead]
+            sl = np.minimum(stop_at[dead], L[dead])
+            rows.append((q, seg_start[q].copy(), dirn[q].copy(), (dist[q] - seg_dist[q]) + sl, seg_p[q].copy(),
+                         seg_dist[q].copy()))
+            dist[q] += sl
+            stopped[q] = True
+        keep = np.flatnonzero(live)
+        a, L, xs, s1, s2, p_in = a[keep], L[keep], xs[keep], s1[keep], s2[keep], p_in[keep]
+        sc = xs > 0
+        q = a[~sc]                                          # no material in the step: the segment stays open
+        pos[q] += dirn[q] * L[~sc][:, None]
+        dist[q] += L[~sc]
+        q = a[sc]                                           # material: kink at its x/X0 centroid
+        if len(q):
+            c1, c2 = s1[sc] / xs[sc], s2[sc] / xs[sc]
+            var = highland_var_increment(np.sqrt(p_in[sc] * np.maximum(pc[q], 1.0)), xcum[q], xcum[q] + xs[sc])
+            dth, dy = msc_sample(rng, var, np.zeros(len(q)), np.maximum(c2 - c1 ** 2, 0.0))
+            xcum[q] += xs[sc]
+            kink = pos[q] + dirn[q] * c1[:, None]
+            rows.append((q, seg_start[q].copy(), dirn[q].copy(), (dist[q] - seg_dist[q]) + c1, seg_p[q].copy(),
+                         seg_dist[q].copy()))
+            dist[q] += c1
+            pos[q], dirn[q] = kick(kink, dirn[q], dth, dy)
+            seg_start[q], seg_dist[q], seg_p[q] = pos[q].copy(), dist[q].copy(), pc[q].copy()
+            rest = L[sc] - c1                               # the material after the centroid is already charged
+            pos[q] += dirn[q] * rest[:, None]
+            dist[q] += rest
+        active = a[pc[a] > 1.0]
+    else:                                                   # a track that left on the last allowed step is done
+        if len(active) and (box_exit(pos[active], dirn[active], lo, hi) > 1e-6).any():
+            raise RuntimeError(f"step_transport: tracks still inside the box after {max_iter} steps")
+    op = np.flatnonzero(~stopped)                           # open segments of the tracks that left: to the box exit
+    if len(op):
+        rows.append((op, seg_start[op].copy(), dirn[op].copy(), (dist[op] - seg_dist[op]) +
+                     box_exit(pos[op], dirn[op], lo, hi), seg_p[op].copy(), seg_dist[op].copy()))
+    rep = np.concatenate([r[0] for r in rows]) if rows else np.zeros(0, np.int64)
+    rank = np.concatenate([np.full(len(r[0]), i) for i, r in enumerate(rows)]) if rows else np.zeros(0, np.int64)
+    out = [np.concatenate([r[j] for r in rows]) if rows else np.zeros((0, 3) if j in (1, 2) else 0) for j in range(6)]
+    order = np.lexsort((rank, rep))
+    return tuple(v[order] for v in out), dist, pc, stopped
