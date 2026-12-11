@@ -5,6 +5,10 @@ inside these kernels: hepsimkernels.precision).
 
 Envelopes are packed once (pack_boxes, pack_cylinders); the material column per segment comes from world_jax.column
 (or column_grid) and is converted with equivalent_length; ke_after reads a reach.RangeTable's arrays.
+
+Margins m given to the entry kernels broadcast against [N, E]: a scalar, [N] (one per segment), [N, E], or [1, E] for
+one margin per envelope. Intermediate arrays are [N, E, 3] (box_required_margin: [N, E, 4, 4]); batch N to bound
+device memory.
 """
 from functools import partial
 
@@ -74,12 +78,12 @@ def box_required_margin(o, d, lo, hi, t_max=reach.T_MAX):
     U = jnp.concatenate([U, jnp.zeros(shp, dt)], -1)
     pair = (A[..., :, None] - B[..., None, :]) / (U[..., :, None] + U[..., None, :])
     pair = jnp.where(jnp.isnan(pair), -jnp.inf, pair)
-    return jnp.maximum(pair.reshape(shp[:2] + (-1,)).max(-1), G).astype(dt)
+    return jnp.maximum(pair.max((-2, -1)), G).astype(dt)
 
 
 @dprec.jit
 def box_entry(o, d, lo, hi, m, t_max=reach.T_MAX):
-    """[N, E] reach.box_entry; m: scalar, [N] or [N, E]."""
+    """[N, E] reach.box_entry; m: scalar, [N], [N, E] or [1, E]."""
     dt = _dt(o, d)
     A, B, U, G = box_bounds(o, d, lo, hi)
     m = jnp.asarray(m, dt)
@@ -132,7 +136,7 @@ def cylinder_required_margin_bounded(o, d, center, tr, axis, radius, half, lo, h
 
 @dprec.jit
 def cylinder_entry(o, d, center, tr, axis, radius, half, m, t_max=reach.T_MAX):
-    """[N, E] reach.cylinder_entry; m: scalar, [N] or [N, E]."""
+    """[N, E] reach.cylinder_entry; m: scalar, [N], [N, E] or [1, E]."""
     dt = _dt(o, d)
     wT, dT, wa, da = cylinder_frame(o, d, center, tr, axis)
     m = jnp.asarray(m, dt)
@@ -146,31 +150,40 @@ def cylinder_entry(o, d, center, tr, axis, radius, half, m, t_max=reach.T_MAX):
     half_w = jnp.sqrt(jnp.maximum(R * R - D2, 0) / jnp.where(flat, 1, aa))
     r_lo = jnp.where(flat, -jnp.inf, t0 - half_w)
     r_hi = jnp.where(flat, jnp.inf, t0 + half_w)
-    r_ok = D2 <= R * R
+    r_ok = (R >= 0) & (D2 <= R * R)
     zflat = jnp.abs(da) <= reach.EPS_DIR
     z1 = (-H - wa) / jnp.where(zflat, 1, da)
     z2 = (H - wa) / jnp.where(zflat, 1, da)
     z_lo = jnp.where(zflat, -jnp.inf, jnp.minimum(z1, z2))
     z_hi = jnp.where(zflat, jnp.inf, jnp.maximum(z1, z2))
-    z_ok = ~zflat | (jnp.abs(wa) <= H)
+    z_ok = (H >= 0) & (~zflat | (jnp.abs(wa) <= H))
     low = jnp.maximum(jnp.maximum(r_lo, z_lo), 0)
     high = jnp.minimum(jnp.minimum(r_hi, z_hi), t_max)
     return jnp.where(r_ok & z_ok & (low <= high), low, jnp.inf).astype(dt)
 
 
-@partial(dprec.jit, static_argnames=("ngroups",))
 def group_min(x, group, ngroups):
     """[N, ngroups] minimum over the envelopes (columns of x [N, E]) of each group (e.g. detector term); +inf for a
-    group without envelopes."""
+    group without envelopes. group [E]: indices in [0, ngroups), checked when given as a host array (inside a trace,
+    out-of-range indices would be dropped silently)."""
+    if isinstance(group, (np.ndarray, list, tuple)):
+        g = np.asarray(group)
+        if g.size and (g.min() < 0 or g.max() >= ngroups):
+            raise ValueError(f"group indices must lie in [0, {ngroups})")
+    return _group_min(x, group, ngroups)
+
+
+@partial(dprec.jit, static_argnames=("ngroups",))
+def _group_min(x, group, ngroups):
     out = jnp.full((x.shape[0], ngroups), jnp.inf, x.dtype)
     return out.at[:, group].min(x)
 
 
 @dprec.jit
 def equivalent_length(lengths, scales, t, air_scale):
-    """Reference-equivalent length [N] of paths of total length t [N] with per-material lengths [N, M] (scales [M],
-    reach.RangeTable.scales) and the rest of the path in air (air_scale). The per-material sum runs in material order,
-    as the NumPy reference adds one material at a time."""
+    """reach.equivalent_length: reference-equivalent length [N] of paths of total length t [N] with per-material
+    lengths [N, M] (scales [M], reach.RangeTable.scales) and the rest of the path at air_scale, summed in material
+    order."""
     dt = lengths.dtype
     solid = jnp.zeros(lengths.shape[0], dt)
     eq = jnp.zeros(lengths.shape[0], dt)

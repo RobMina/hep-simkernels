@@ -101,6 +101,19 @@ def test_jax_twins_float64():
     assert np.array_equal(np.asarray(CY.contains(x, c, a, h, 2.5, xp=jnp)), CY.contains(x, c, a, h, 2.5))
 
 
+def test_jax_float32_inputs_stay_float32():
+    """Float64 NumPy cylinder parameters (and Python floats) do not promote float32 JAX line points."""
+    jnp = pytest.importorskip("jax.numpy")
+    import jax
+    jax.config.update("jax_enable_x64", True)
+    c, a, h = tubes(50, 4)
+    o, d = rays(50, 5, near=c)
+    o32, d32 = jnp.asarray(o, jnp.float32), jnp.asarray(d, jnp.float32)
+    assert all(x.dtype == jnp.float32 for x in CY.line_cylinder(o32, d32, c, a, h, 2.5, xp=jnp)[:2])
+    assert CY.chord_layers(o32, o32 + 300.0 * d32, c, a, h, RADII, xp=jnp).dtype == jnp.float32
+    assert CY.axis_distance(o32, c, a, h, xp=jnp).dtype == jnp.float32
+
+
 def test_topk_against_host_crossings():
     pytest.importorskip("jax")
     from hepsimkernels import crossings_jax as CJ
@@ -140,6 +153,15 @@ got = np.asarray(f(o, o + 300.0 * d, c, a, h, RADII))
 assert got.dtype == np.float32
 ref = CY.chord_layers(o, o + 300.0 * d, c, a, h, RADII)
 assert np.abs(got.sum(-1) - ref.sum(-1)).max() < 0.05, np.abs(got.sum(-1) - ref.sum(-1)).max()
+# per layer, chords starting within ~10 mm of the straw (the float32 cancellation in C0 - r^2 grows with |w|^2)
+rng = np.random.default_rng(8)
+x0 = c + rng.normal(0, 6.0, (500, 3))
+x1 = c + rng.normal(0, 1.5, (500, 3)) + 3.0 * (c - x0)
+got = np.asarray(f(x0, x1, c, a, h, RADII))
+ref = CY.chord_layers(x0, x1, c, a, h, RADII)
+diff = np.abs(got - ref)
+assert (ref > 0).sum() > 300
+assert diff.max() < 2e-2 and np.median(diff[ref > 0]) < 1e-4, (diff.max(), np.median(diff[ref > 0]))
 rng = np.random.default_rng(6)
 lo = rng.uniform(-100, 90, (40, 3)); hi = lo + rng.uniform(1, 20, (40, 3))
 o, d = rays(600, 7)
@@ -147,6 +169,8 @@ res = CJ.topk(o, d, lo, hi, capacity=40)
 assert np.asarray(res.entry).dtype == np.float32
 host = CX.crossings(o, d, lo, hi, backend="numpy")
 assert abs(int(np.asarray(res.valid).sum()) - len(host)) <= 2
+e = np.where(np.asarray(res.valid), np.asarray(res.entry), np.inf)
+assert np.all(e[:, 1:] >= e[:, :-1])                       # nearest entry first, padding last
 print("ok")
 '''
 

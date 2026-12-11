@@ -11,10 +11,11 @@ and detector envelope:
 * the **entry** parameter t >= 0 into the envelope grown by a given m (inf when the segment misses);
 * the **kinetic energy left** at the entry: the material column up to it as a reference-material-equivalent length
   (each material's length scaled by its mean dE/dx relative to the reference at one momentum), and a CSDA range
-  table of the reference material (`range_table`).
+  table of the reference material (`RangeTable`, with `equivalent_length` for the column).
 
-Boxes are exact (pairwise slab bounds); cylinders minimise the convex max(rho(t) - R, |z(t)| - H) by a ternary search
-of CYL_ITERATIONS steps over [0, t_max]. Everything computes in the dtype of the inputs (float32 or float64).
+Box margins are exact (pairwise slab bounds); cylinder margins minimise the convex max(rho(t) - R, |z(t)| - H) by a
+ternary search of CYL_ITERATIONS steps over [0, t_max] (converged to about 5e-6 mm at the default t_max, not exact).
+Everything computes in the dtype of the inputs (float32 or float64).
 """
 import numpy as np
 
@@ -61,7 +62,7 @@ def box_required_margin(o, d, lo, hi, t_max=T_MAX):
     with np.errstate(divide="ignore", invalid="ignore"):
         pair = (A[:, :, None] - B[:, None, :]) / (U[:, :, None] + U[:, None, :])
     pair = np.where(np.isnan(pair), -np.inf, pair)
-    return np.maximum(pair.reshape(n, -1).max(1), G).astype(dt)
+    return np.maximum(pair.max((1, 2)), G).astype(dt)
 
 
 def box_entry(o, d, lo, hi, m, t_max=T_MAX):
@@ -111,8 +112,9 @@ def cylinder_required_margin(o, d, center, axis, radius, half, t_max=T_MAX):
 
 
 def cylinder_entry(o, d, center, axis, radius, half, m, t_max=T_MAX):
-    """Entry parameter t >= 0 into the cylinder grown by m (inf when it misses). The radial interval is taken around
-    the transverse point of closest approach (no cancellation for distant start points)."""
+    """Entry parameter t >= 0 into the cylinder grown by m (inf when it misses, also when m shrinks the radius or the
+    half length below zero). The radial interval is taken around the transverse point of closest approach (no
+    cancellation for distant start points)."""
     dt = np.result_type(o, d)
     wT, dT, wa, da = cylinder_frame(o, d, center, axis)
     m = np.asarray(m, dt)
@@ -126,14 +128,14 @@ def cylinder_entry(o, d, center, axis, radius, half, m, t_max=T_MAX):
         half_w = np.sqrt(np.maximum(R * R - D2, 0) / np.where(flat, 1, aa))
     r_lo = np.where(flat, -np.inf, t0 - half_w)
     r_hi = np.where(flat, np.inf, t0 + half_w)
-    r_ok = D2 <= R * R
+    r_ok = (R >= 0) & (D2 <= R * R)
     zflat = np.abs(da) <= EPS_DIR
     with np.errstate(divide="ignore", invalid="ignore"):
         z1 = (-H - wa) / np.where(zflat, 1, da)
         z2 = (H - wa) / np.where(zflat, 1, da)
     z_lo = np.where(zflat, -np.inf, np.minimum(z1, z2))
     z_hi = np.where(zflat, np.inf, np.maximum(z1, z2))
-    z_ok = ~zflat | (np.abs(wa) <= H)
+    z_ok = (H >= 0) & (~zflat | (np.abs(wa) <= H))
     low = np.maximum(np.maximum(r_lo, z_lo), 0)
     high = np.minimum(np.minimum(r_hi, z_hi), t_max)
     return np.where(r_ok & z_ok & (low <= high), low, np.inf).astype(dt)
@@ -161,14 +163,16 @@ def cylinder_required_margin_bounded(o, d, center, axis, radius, half, exact_up_
 
 # ----------------------------------------------------------------------------------------------- range
 class RangeTable:
-    """CSDA range of a muon in a reference material from the full mean dE/dx (eloss.dedx_restricted with no delta
-    cut) on a kinetic-energy grid [TK_TABLE_MIN, TK_TABLE_MAX] (linear to zero below), and the reference-equivalent
-    length of a material column: each material's length scaled by dE/dx(p_ref) / dE/dx_ref(p_ref).
+    """CSDA range of a muon in a reference material from the full mean ionisation dE/dx (eloss.dedx_restricted with
+    no delta cut) on a kinetic-energy grid [TK_TABLE_MIN, TK_TABLE_MAX] (linear to zero below), and the
+    reference-equivalent length of a material column: each material's length scaled by dE/dx(p_ref) / dE/dx_ref(p_ref).
+    Radiative losses (bremsstrahlung, pair production, photonuclear) are not included: they become comparable to
+    ionisation only at hundreds of GeV, where the table overestimates the range.
 
     scale(name): a material registered in hepsimkernels.materials is scaled by its own dE/dx; one without constants
     by its density relative to the reference (`densities`, g/cm3: dE/dx per g/cm2 varies by about 10 % between
     concrete and iron), or counts as the reference when its density is unknown too; either way it is recorded in
-    `unknown`."""
+    `unknown`, which the caller should check (an unknown material is a silent approximation otherwise)."""
 
     def __init__(self, ref, p_ref=500.0, n=TABLE_POINTS, densities=None, materials=None):
         from . import materials as materials_mod
@@ -193,7 +197,7 @@ class RangeTable:
             if mat is None:
                 self.unknown.add(name)
                 rho = self.densities.get(name)
-                self._scale[name] = rho / self.ref.rho if rho else 1.0
+                self._scale[name] = rho / self.ref.rho if rho is not None else 1.0
             else:
                 self._scale[name] = float(eloss.dedx_restricted(mat, np.array([self.p_ref]), 1e9)[0]) / self._ref_dedx
         return self._scale[name]
@@ -209,3 +213,16 @@ class RangeTable:
         """Kinetic energy after a reference-equivalent length; -1 when the muon ranges out before."""
         left = self.range_of(tk) - length_eq
         return np.where(left > 0, np.interp(np.maximum(left, 0), self.r, self.tk), -1.0)
+
+
+def equivalent_length(lengths, scales, t, air_scale):
+    """Reference-equivalent length [N] of paths of total length t [N] with per-material lengths [N, M] (scales [M],
+    RangeTable.scales) and the rest of the path (t minus the material lengths, at least 0) at air_scale; the
+    per-material sums run in material order (reach_jax.equivalent_length is the same arithmetic)."""
+    lengths = np.asarray(lengths)
+    solid = np.zeros(lengths.shape[0], lengths.dtype)
+    eq = np.zeros(lengths.shape[0], lengths.dtype)
+    for j in range(lengths.shape[1]):
+        solid = solid + lengths[:, j]
+        eq = eq + scales[j] * lengths[:, j]
+    return eq + air_scale * np.clip(t - solid, 0, None)

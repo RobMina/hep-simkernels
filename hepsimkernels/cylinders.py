@@ -9,6 +9,10 @@ v = w - (w.a) a give |v + s u|^2 = r^2; the interval is then clipped to |w.a + s
 axis is inside the radius for every s or for none.
 
 Units: whatever the caller uses (mm in the examples).
+
+Precision: with xp = jax.numpy the cylinder parameters are cast to the dtype of the line points, so a float32 kernel
+stays float32. In float32, chord_layers loses accuracy for chords that start far from the axis compared with the
+radii (C0 - r^2 cancels): about 1e-7 of |w|^2 / r per layer.
 """
 import numpy as np
 
@@ -18,6 +22,15 @@ AXIAL = 1e-12           # line_cylinder: |d.a| at or below this counts as perpen
 
 def _dot(x, y, xp):
     return xp.sum(x * y, -1)
+
+
+def _cast(xp, ref, *xs):
+    """On JAX, the arguments in the dtype of ref (Python floats and float64 parameters would promote a float32
+    kernel); NumPy keeps its own promotion."""
+    if xp is np:
+        return xs
+    dt = xp.asarray(ref).dtype
+    return tuple(xp.asarray(x, dt) for x in xs)
 
 
 def _edot(x, y, xp):
@@ -68,7 +81,9 @@ def chord_layers(x0, x1, c, a, h, radii, xp=np):
     c [..., 3], unit axis a [..., 3], half length h [...] and layer radii [Ly + 1] (radii[0] = 0, increasing; layer j
     fills radii[j] < rho < radii[j + 1]); everything broadcasts. Exact: each radius is intersected analytically, the
     interval clipped to the chord and the length, and layer j gets the difference of the chord inside radii[j + 1] and
-    inside radii[j]. A chord along the axis is inside a radius for all of its length or for none of it."""
+    inside radii[j]. A chord along the axis is inside a radius for all of its length or for none of it. radii[0] is
+    taken as 0 (layer 0 is everything inside radii[1])."""
+    c, a, h, radii = _cast(xp, x0, c, a, h, radii)
     d = x1 - x0
     L = xp.sqrt(_dot(d, d, xp))
     w = x0 - c
@@ -99,6 +114,7 @@ def chord_layers(x0, x1, c, a, h, radii, xp=np):
 
 def contains(x, c, a, h, r, xp=np):
     """Points x [..., 3] inside (or on) finite cylinders: distance to the axis at most r and |axial| at most h."""
+    c, a, h, r = _cast(xp, x, c, a, h, r)
     w = x - c
     wa = _edot(w, a, xp)
     return (_edot(w, w, xp) - wa * wa <= r ** 2) & (xp.abs(wa) <= h)
@@ -106,6 +122,7 @@ def contains(x, c, a, h, r, xp=np):
 
 def axis_distance(x, c, a, h, xp=np):
     """Distance of points x [..., 3] to the finite axis segments (the axial coordinate clipped to [-h, h])."""
+    c, a, h = _cast(xp, x, c, a, h)
     w = x - c
     wa = xp.clip(_dot(w, a, xp), -h, h)
     q = w - wa[..., None] * a

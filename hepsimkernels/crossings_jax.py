@@ -3,7 +3,8 @@ crossings.crossings, which builds sparse rows on the host).
 
 topk returns, per track, the `capacity` nearest boxes the line enters (s >= 0), padded, with an overflow flag. No
 dense [tracks, boxes] array leaves the device. The capacity is a resource limit, never a physics cut: the caller
-checks `overflow` before using the result (and raises or reruns with a larger capacity).
+checks `overflow` before using the result (and raises or reruns with a larger capacity). The slab test is dense on
+the device: [n, B] entry/exit arrays (and [n, B, 3] intermediates), so batch n for many boxes.
 """
 from functools import partial
 from typing import NamedTuple
@@ -12,6 +13,7 @@ import jax
 import jax.numpy as jnp
 
 from . import precision as dprec
+from .world_jax import slab   # noqa: F401  (entry, exit) [n, B] of lines through boxes, as crossings.slab_crossings
 
 dprec.register(__name__)   # JAX creators here follow the device float
 
@@ -19,20 +21,11 @@ jax.config.update("jax_enable_x64", True)
 
 
 class Crossings(NamedTuple):
-    box: object         # [n, k] box index (ascending entry; ties keep ascending box order)
+    box: object         # [n, k] box index (ascending entry; ties keep ascending box order); padding where not valid
     entry: object       # [n, k] entry parameter (0 where not valid)
     exit: object        # [n, k] exit parameter (0 where not valid)
     valid: object       # [n, k] a real crossing
     overflow: object    # scalar: some track crosses more than `capacity` boxes
-
-
-def slab(o, d, lo, hi):
-    """(entry, exit) path parameters [n, B] of lines o + s d through boxes [lo, hi] (parallel rays: d = TINY), as
-    crossings.slab_crossings."""
-    inv = 1.0 / jnp.where(d == 0., dprec.TINY, d)
-    a = (lo[None] - o[:, None]) * inv[:, None]
-    b = (hi[None] - o[:, None]) * inv[:, None]
-    return jnp.minimum(a, b).max(-1), jnp.maximum(a, b).min(-1)
 
 
 @partial(dprec.jit, static_argnames=("capacity",))
