@@ -423,7 +423,10 @@ def _lambda_table(mat, cut, mass):
     key = (mat.name, mat.rho, mat.I_eV, tuple(sorted(mat.fractions.items())), mat.sternheimer, mat.state,
            float(cut), float(mass))
     if key not in _LAMBDA_TABLES:
-        _LAMBDA_TABLES[key] = pair_lambda_table(mat, cut, mass)
+        tables = pair_lambda_table(mat, cut, mass)
+        for a in tables:
+            a.flags.writeable = False             # shared by every caller: read only
+        _LAMBDA_TABLES[key] = tables
     return _LAMBDA_TABLES[key]
 
 

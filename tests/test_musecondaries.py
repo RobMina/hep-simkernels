@@ -279,16 +279,26 @@ def test_geant4_spline_follows_a_cubic():
     np.testing.assert_allclose(S.g4_log_vector_value(x, y, S.g4_spline_second_derivatives(x, y), x), y, rtol=1e-12)
 
 
-def test_pair_lambda_table_built_once():
+def test_pair_lambda_table_built_once(monkeypatch):
     """musecondaries.pair_table_factor caches Geant4's lambda table per material (by content), cut and mass: the same
-    factor as a fresh table, and one build per key."""
+    factor as a fresh table, one build per key (counted), read-only arrays, and a new table for a material of the same
+    name but another density."""
+    from dataclasses import replace
     x, y, d = S.pair_lambda_table(M.LEAD)
     tk = np.geomspace(900.0, 1e6, 50)
     tab = np.maximum(S.g4_log_vector_value(x, y, d, tk), 0.0)
     mod = S.pair_model_rate_per_mm(M.LEAD, tk, S.PAIR_MIN_ENERGY)
     ref = np.where(mod > 0, tab / np.where(mod > 0, mod, 1.0), 0.0)
+    builds = []
+    build = S.pair_lambda_table
+    monkeypatch.setattr(S, "_LAMBDA_TABLES", {})
+    monkeypatch.setattr(S, "pair_lambda_table", lambda *a: builds.append(a) or build(*a))
     np.testing.assert_array_equal(S.pair_table_factor(M.LEAD, tk), ref)
-    n = len(S._LAMBDA_TABLES)
     S.pair_table_factor(M.LEAD, tk)
     S.pair_rate_per_mm(M.LEAD, tk, 80.0)
-    assert len(S._LAMBDA_TABLES) == n
+    assert len(builds) == 1
+    assert not any(a.flags.writeable for a in next(iter(S._LAMBDA_TABLES.values())))
+    dense = replace(M.LEAD, rho=2 * M.LEAD.rho)
+    f = S.pair_table_factor(dense, tk)
+    assert len(builds) == 2 and builds[1][0] is dense
+    np.testing.assert_allclose(f, ref, rtol=1e-12)       # the factor is a ratio of rates: density cancels
