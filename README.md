@@ -15,13 +15,16 @@ NumPy (the reference) and, where it runs on a device, in JAX with float32 and fl
 | `muradiative`, `muradiative_jax` | muon bremsstrahlung, pair production, photonuclear | G4MuBremsstrahlungModel, G4MuPairProductionModel, G4KokoulinMuonNuclearXS |
 | `musecondaries`, `musecondaries_jax` | a muon's hard secondaries above a cut: delta rays, bremsstrahlung photons, e+e- pairs (rates, energies, angles), decay in flight | G4MuBetheBlochModel, G4MuBremsstrahlungModel, G4MuPairProductionModel (its sampling tables), G4ModifiedMephi, G4MuonDecayChannel |
 | `munuclear`, `munuclear_jax` | a muon's photonuclear interaction: rate, energy transfer and angle, and the e+-/gamma of the hadronic vertex (direct and from vertex decays) above a cut, from a pooled Geant4 library per element and muon sign | G4KokoulinMuonNuclearXS, G4MuonVDNuclearModel (Bertini / FTFP final states, ShieldingM) |
+| `variance_reduction`, `variance_reduction_jax` | variance reduction for a muon's hard secondaries: process-copy splitting (with a max-energy rule), forced interactions through a weighted reservoir over a region crossing, forced decays in a proper-time window (streams `main` and `forced_decay`), family and stripped-event weights, momentum-window copies; a NumPy muon carrier that checks the schemes give the same expectation | G4 process names (muIoni, muBrems, muPairProd, Decay, muonNuclear); the copy and family-split rules are experiment-neutral arguments |
 | `gammasec`, `gammasec_jax` | high-energy photon conversion (with LPM above 100 GeV) and Compton scattering | G4PairProductionRelModel, G4ModifiedTsai, G4KleinNishinaCompton |
 | `gammasec`, `gammasec_jax` (`model="option4"`) | photon conversion with the full 5D final state (pair energies, lepton angles, nuclear or atomic-electron recoil), EM option 4 | G4BetheHeitler5DModel (on the G4PairProductionRelModel cross sections) |
 | `eslab`, `eslab_jax`, `slab_jax` | electron propagation through slabs (and a Pallas GPU kernel of the slab stepper) | the processes above, stepped |
 | `world`, `transport`, `crossings`, `geometry.annulus_jax` | GDML geometry as convex pieces, straight-line ray tracing, sliced slab loss and correlated multiple scattering, annular foils | - |
 | `transport` (`step_transport`), `transport_jax`, `world_jax` | material-only stepping transport through a world of convex pieces: straggled slab loss, CSDA range-out with range straggling, Highland kinks at each step's x/X0 centroid, polyline segments per track; device twin with fixed-shape batches and an x-z grid broadphase for worlds of thousands of pieces | - (loss and scattering from the models above) |
+| `cylinders`, `crossings_jax`, `reach`, `reach_jax` | straight lines through finite cylinders (entry/exit, exact chord per coaxial layer, containment, axis distance; one code for NumPy and JAX); device-resident nearest box crossings with a capacity and an overflow flag; exact required margins and entries of segments against boxes and axis-aligned cylinders, and a muon range table with reference-equivalent material columns (will a primary reach a detector), with device twins | - (range from `eloss`) |
 | `ehelix` | helix and RK4 stepping in constant or mapped fields; G4BL-format field maps | - |
 | `decays`, `decays_jax` | decay kinematics: mass and lifetime tables by PDG code, proper lifetimes, isotropic directions, boosts, two-body decays and three-body decays uniform in phase space (default; a `legacy_m12sq` option keeps an older, non-flat sampling) at rest, pi -> mu nu in flight, table-driven decays of parents in flight (channels and branching ratios are data) | G4PhaseSpaceDecayChannel (two- and three-body); no matrix elements, so not G4KL3DecayChannel (K_l3) or polarised muon decay |
+| `fitmaterial`, `fitmaterial_jax` | deterministic material effects for track fits: most-probable or Moyal-mean ionization loss with density and shell corrections, electron radiative loss, their variances, scattering-angle variance (Lynch-Dahl), radiation fraction; MatEnv-format element and material lists (read from the experiment's files, none bundled) | KinKal MatEnv / DetMaterial (electron radiative loss of KinKal v3.10.0, or the earlier form with `erad_model="legacy"`); not a Geant4 model |
 | `materials` | NIST materials with density-effect and fluctuation parameters; `register()` for an experiment's own | G4NistMaterialBuilder, G4DensityEffectData, G4IonisParamMat |
 
 Bundled data: compact copies of G4EMLOW 8.6.1 `brem_SB` and of the G4MottData coefficients, each checked against
@@ -80,7 +83,10 @@ Extracted from [mu2e-fastsim](https://github.com/RobMina/mu2e-fastsim), which ke
 field-map scale and its GPU launch settings and uses this package for the rest (see NOTICE). The kernels were
 validated there against Geant4 (slab and gun comparisons, and chains compared with full simulation stage by stage).
 The tests here (`python -m pytest`) check every kernel against its NumPy reference and against the Geant4 numbers
-in the tests, on CPU.
+in the tests, on CPU. `fitmaterial` is checked against independent formulas (the electron radiative loss and its
+variance against the integrals of the brems spectrum) and against `eloss` (radiation length, density effect far above
+x1, MPV below the Bethe mean) on synthetic MatEnv lists; a caller that needs C++-exact arithmetic passes it through
+the JAX twin's `ops` hook.
 
 Public-data validation in this repository: [stopping powers against NIST ESTAR and the PDG muon tables](validation/estar_pdg/README.md)
 (electrons pass; muon ionization above about 30 GeV and muon pair production in high-Z materials are open);
