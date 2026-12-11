@@ -20,6 +20,16 @@ def _dot(x, y, xp):
     return xp.sum(x * y, -1)
 
 
+def _edot(x, y, xp):
+    """Dot product over the last axis; NumPy through einsum. line_cylinder and contains keep the einsum summation of
+    the straw-tracker code they come from, so its host results stay bit-identical (einsum and sum(x * y) may round
+    differently); chord_layers keeps sum(x * y), as its source did."""
+    if xp is np:
+        x, y = np.broadcast_arrays(np.asarray(x), np.asarray(y))
+        return np.einsum("ij,ij->i", x, y) if x.ndim == 2 else np.einsum("...i,...i->...", x, y)
+    return xp.sum(x * y, -1)
+
+
 def line_cylinder(o, d, c, a, h, r, xp=np):
     """(s_in, s_out, hit) of lines o + s d [..., 3] through finite cylinders (centre c, unit axis a, half length h,
     radius r; all broadcast): the interval where the line is inside, s_in clipped at 0 (the line starts at o), and
@@ -28,13 +38,13 @@ def line_cylinder(o, d, c, a, h, r, xp=np):
     The radial roots are the textbook (-B -+ sqrt(B^2 - 4AC)) / 2A, kept as the tracker straw crossing wrote them
     (the radius and the distance to the axis are of the same scale there, so the cancellation is harmless)."""
     w = o - c
-    da = _dot(d, a, xp)
-    wa = _dot(w, a, xp)
+    da = _edot(d, a, xp)
+    wa = _edot(w, a, xp)
     u = d - da[..., None] * a
     v = w - wa[..., None] * a
-    A = _dot(u, u, xp)
-    B = 2 * _dot(u, v, xp)
-    C = _dot(v, v, xp) - r ** 2
+    A = _edot(u, u, xp)
+    B = 2 * _edot(u, v, xp)
+    C = _edot(v, v, xp) - r ** 2
     disc = B * B - 4 * A * C
     par = A <= PARALLEL
     ok = xp.where(par, C <= 0, disc > 0)
@@ -90,8 +100,8 @@ def chord_layers(x0, x1, c, a, h, radii, xp=np):
 def contains(x, c, a, h, r, xp=np):
     """Points x [..., 3] inside (or on) finite cylinders: distance to the axis at most r and |axial| at most h."""
     w = x - c
-    wa = _dot(w, a, xp)
-    return (_dot(w, w, xp) - wa * wa <= r ** 2) & (xp.abs(wa) <= h)
+    wa = _edot(w, a, xp)
+    return (_edot(w, w, xp) - wa * wa <= r ** 2) & (xp.abs(wa) <= h)
 
 
 def axis_distance(x, c, a, h, xp=np):
