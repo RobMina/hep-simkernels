@@ -63,13 +63,14 @@ def test_split_samples_match_the_reference_draws(tab, proc, tk):
                                np.asarray(d["ke"])[:, -1].sum(-1) + (2 * V.ME if proc == 2 else 0.0), rtol=1e-12)
 
 
-def _three_steps(n, lam):
+def _three_steps(n, lam, mats=(0, 0, 0)):
+    """A crossing of three steps (step i at z = i, tau = i, in material mats[i])."""
     res = VJ.reservoir(n, jnp.float64)
     for i in range(3):
         res = VJ.reservoir_update(res, jax.random.PRNGKey(10 + i), jnp.tile(jnp.asarray(lam[i]), (n, 1)),
                                   jnp.full(n, 1000.0 * (i + 1)), jnp.tile(jnp.array([0.0, 0.0, 1.0]), (n, 1)),
                                   jnp.tile(jnp.array([0.0, 0.0, float(i)]), (n, 1)), jnp.full(n, 1.0),
-                                  jnp.full(n, float(i)), jnp.ones(n, bool))
+                                  jnp.full(n, float(i)), jnp.ones(n, bool), jnp.full(n, mats[i]))
     return res
 
 
@@ -83,7 +84,7 @@ def test_reservoir_chooses_steps_by_their_rate(tab):
         counts = np.bincount(chosen, minlength=3)
         assert stats.chisquare(counts, lam[:, p] / lam[:, p].sum() * n).pvalue > 1e-3
     assert float(jnp.abs(res.lam[:, 1]).max()) == 0.0
-    e = VJ.reservoir_emit(jax.random.PRNGKey(3), tab, res, jnp.zeros(n, int), 0)
+    e = VJ.reservoir_emit(jax.random.PRNGKey(3), tab, res, 0)
     np.testing.assert_allclose(np.asarray(e["weight"]), lam[:, 0].sum())
     z = np.asarray(e["pos"])[:, 2] - np.asarray(res.x[:, 0, 2])
     assert z.min() >= 0 and z.max() <= 1.0 and abs(z.mean() - 0.5) < 0.01
@@ -93,7 +94,7 @@ def test_reservoir_flush_emits_every_accumulated_process(tab):
     n = 2000
     lam = np.array([[0.1, 0.0, 0.02], [0.3, 0.0, 0.02], [0.6, 0.0, 0.06]])
     res = _three_steps(n, lam)
-    f = VJ.reservoir_flush(jax.random.PRNGKey(4), tab, res, jnp.zeros(n, int))
+    f = VJ.reservoir_flush(jax.random.PRNGKey(4), tab, res)
     assert f["ke"].shape == (n, 3, 2) and f["dir"].shape == (n, 3, 2, 3) and f["pos"].shape == (n, 3, 3)
     np.testing.assert_allclose(np.asarray(f["weight"]), np.tile(lam.sum(0), (n, 1)))
     forced = np.asarray(f["forced"])
@@ -101,8 +102,45 @@ def test_reservoir_flush_emits_every_accumulated_process(tab):
     assert forced[:, 0, 0].all() and (np.asarray(f["pdg"])[:, 0, 0] == 11).all()
     ke2 = np.asarray(f["ke"])[:, 2]
     assert (forced[:, 2] == (ke2 > 0)).all()
-    e0 = VJ.reservoir_emit(jax.random.split(jax.random.PRNGKey(4), 3)[0], tab, res, jnp.zeros(n, int), 0)
+    e0 = VJ.reservoir_emit(jax.random.split(jax.random.PRNGKey(4), 3)[0], tab, res, 0)
     np.testing.assert_array_equal(np.asarray(f["ke"])[:, 0], np.asarray(e0["ke"]))
+
+
+def test_reservoir_draws_in_the_material_of_the_chosen_step(tab):
+    """A crossing of copper (steps 0, 1) then lead (step 2): the reservoir keeps the chosen step's material, and the
+    emitted brems photons follow the material of that step, as the reference's flush (each process drawn with the
+    material of its own chosen step)."""
+    n = 40_000
+    lam = np.array([[0.1, 0.1, 0.1], [0.1, 0.1, 0.1], [0.3, 0.3, 0.3]])
+    res = _three_steps(n, lam, mats=(0, 0, 1))
+    chosen = np.asarray(res.tau).astype(int)
+    np.testing.assert_array_equal(np.asarray(res.mat), np.where(chosen == 2, 1, 0))
+    f = VJ.reservoir_flush(jax.random.PRNGKey(5), tab, res)
+    g = np.asarray(f["ke"])[:, 1, 0]
+    in_pb = np.asarray(res.mat)[:, 1] == 1
+    for m, sel in ((0, ~in_pb), (1, in_pb)):
+        tk = 1000.0 * (np.asarray(res.tau)[sel, 1].astype(int) + 1)
+        ref = np.concatenate([V.draw(np.random.default_rng(int(t)), MATS[m], 1, t, [0, 0, 1.0], int((tk == t).sum()),
+                                     CUT)[1][:, 0] for t in np.unique(tk)])
+        assert stats.ks_2samp(g[sel], ref).pvalue > 1e-3, m
+    other = VJ.reservoir_flush(jax.random.PRNGKey(5), tab, res._replace(mat=jnp.zeros_like(res.mat)))
+    assert not np.array_equal(np.asarray(other["ke"])[in_pb, 1, 0], g[in_pb])
+
+
+def test_split_samples_clamp_factor_above_nmax(tab):
+    n, nmax = 50, 10
+    d = VJ.split_samples(jax.random.PRNGKey(6), tab, 0, jnp.full(n, 5e3), jnp.zeros(n, int),
+                         jnp.tile(jnp.array([0.0, 0.0, 1.0]), (n, 1)), jnp.full(n, 25), jnp.zeros(n), nmax)
+    assert np.asarray(d["keep"])[:, :, 0].all()
+    np.testing.assert_allclose(np.asarray(d["weight"])[:, :, 0], 1.0 / nmax)
+
+
+def test_pair_transfer_includes_the_rest_mass_on_every_lane(tab):
+    """As the reference draw: the pair transfer is ke- + ke+ + 2 m_e on every lane, a zero-energy lane included."""
+    n = 2000
+    _, ke, _, tr = VJ.draw(jax.random.PRNGKey(7), tab, 2, jnp.full(n, 2.0e3), jnp.zeros(n, int),
+                           jnp.tile(jnp.array([0.0, 0.0, 1.0]), (n, 1)))
+    np.testing.assert_allclose(np.asarray(tr), np.asarray(ke).sum(-1) + 2 * V.ME, rtol=1e-15)
 
 
 def test_stripped_weights_equal_the_families():
@@ -129,15 +167,20 @@ d = jax.jit(VJ.split_samples, static_argnums=(2, 8))(jax.random.PRNGKey(0), tab,
     jnp.zeros(n, int), f32(np.tile([0.0, 0.0, 1.0], (n, 1))), jnp.full(n, nmax), f32(np.zeros(n)), nmax)
 for k in ("ke", "dir", "weight", "transfer"):
     assert d[k].dtype == np.float32, (k, d[k].dtype)
+d2 = jax.jit(VJ.split_samples, static_argnums=(2, 8))(jax.random.PRNGKey(4), tab, 2, f32(np.full(n, 5e4)),
+    jnp.zeros(n, int), f32(np.tile([0.0, 0.0, 1.0], (n, 1))), jnp.full(n, 4), f32(np.zeros(n)), 4)
+for k in ("ke", "dir", "weight", "transfer"):
+    assert d2[k].dtype == np.float32, ("pair", k, d2[k].dtype)
 res = VJ.reservoir(n, jnp.float32)
 res = VJ.reservoir_update(res, jax.random.PRNGKey(1), f32(np.full((n, 3), 0.1)), f32(np.full(n, 5e3)),
                           f32(np.tile([0.0, 0.0, 1.0], (n, 1))), f32(np.zeros((n, 3))), f32(np.ones(n)), f32(np.zeros(n)),
-                          jnp.ones(n, bool))
+                          jnp.ones(n, bool), jnp.zeros(n, int))
 for k in res._fields:
-    assert getattr(res, k).dtype == np.float32, k
-e = VJ.reservoir_emit(jax.random.PRNGKey(2), tab, res, jnp.zeros(n, int), 2)
+    if k != "mat":
+        assert getattr(res, k).dtype == np.float32, k
+e = VJ.reservoir_emit(jax.random.PRNGKey(2), tab, res, 2)
 assert e["ke"].dtype == np.float32 and bool(jnp.all(jnp.isfinite(e["dir"])))
-fl = VJ.reservoir_flush(jax.random.PRNGKey(3), tab, res, jnp.zeros(n, int))
+fl = VJ.reservoir_flush(jax.random.PRNGKey(3), tab, res)
 assert fl["ke"].dtype == np.float32 and fl["weight"].dtype == np.float32 and bool(fl["forced"][:, 0, 0].all())
 sw = VJ.stripped_weights(jnp.array([0, 0, 1]), f32([0.1, 0.2, 1.0]), jnp.array([True, True, False]), 2)
 assert sw.dtype == np.float32

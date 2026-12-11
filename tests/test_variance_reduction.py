@@ -1,5 +1,7 @@
 """variance_reduction: the copy rule, families, momentum copies, and that analog, split and forced give the same
 expectation of the secondaries (counts and spectra) and of the decays (two streams)."""
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
@@ -153,20 +155,20 @@ def test_decay_streams_add_up_to_the_analog_decay_rate():
     expect = -np.expm1(-tau_path / V.TAU_MU_NS)
     n = 4000
     run = lambda stream: _run(rng, path, tk, stream=stream, step_max=4000.0, photonuclear="mean_loss")
-    mudif = [run("mudif") for _ in range(n)]
+    forced = [run("forced_decay") for _ in range(n)]
     main = [run("main") for _ in range(n)]
-    c_mudif = np.array([r.stream_weight * r.sec["weight"][r.sec["process"] == V.DECAY].sum() if r.keep else 0.0
-                        for r in mudif])
+    c_forced = np.array([r.stream_weight * r.sec["weight"][r.sec["process"] == V.DECAY].sum() if r.keep else 0.0
+                        for r in forced])
     c_main = np.array([r.sec["weight"][r.sec["process"] == V.DECAY].sum() if r.keep else 0.0 for r in main])
-    tot = c_mudif.mean() + c_main.mean()
-    se = np.hypot(c_mudif.std() / np.sqrt(n), c_main.std() / np.sqrt(n))
+    tot = c_forced.mean() + c_main.mean()
+    se = np.hypot(c_forced.std() / np.sqrt(n), c_main.std() / np.sqrt(n))
     assert abs(tot - expect) < 4 * se + 1e-3 * expect, (tot, se, expect)
     assert c_main.sum() == 0                                  # every decay in the path is before the window: dropped
-    assert all(r.sec["forced"][r.sec["process"] == V.DECAY].all() for r in mudif)
-    assert all(abs(r.stream_weight - V.forced_decay_weight(WINDOW)) < 1e-12 for r in mudif)
+    assert all(r.sec["forced"][r.sec["process"] == V.DECAY].all() for r in forced)
+    assert all(abs(r.stream_weight - V.forced_decay_weight(WINDOW)) < 1e-12 for r in forced)
 
 
-def test_mudif_stream_quick():
+def test_forced_decay_stream_quick():
     """Per PR: the forced-decay stream decays every muon within the window, copied, at the stream weight. The decay is
     drawn anywhere in the window (50 ns of proper time), so the path must hold the whole window: 60 m of air at 300 MeV
     is ~54 ns (a shorter path lets the muon leave undecayed, which is correct, not a failure)."""
@@ -175,7 +177,7 @@ def test_mudif_stream_quick():
     p = np.sqrt(300.0 * (300.0 + 2 * V.MMU))
     assert 60000.0 * V.MMU / (p * V.C_MM_NS) > WINDOW
     for _ in range(20):
-        r = _run(rng, path, 300.0, stream="mudif", step_max=4000.0, photonuclear="mean_loss")
+        r = _run(rng, path, 300.0, stream="forced_decay", step_max=4000.0, photonuclear="mean_loss")
         m = r.sec["process"] == V.DECAY
         assert r.decayed and r.keep and m.sum() > 0 and r.sec["tau"][m].max() < WINDOW
         assert abs(r.stream_weight - V.forced_decay_weight(WINDOW)) < 1e-12
@@ -229,3 +231,23 @@ def test_pair_xs_switch():
     with pytest.raises(ValueError):
         _run(np.random.default_rng(0), V.Path.line(LAYERS[:1]), T0, pair_xs="other")
 
+
+def test_rad_restricted_cached_by_material_content():
+    """The radiative-loss table is cached by material content: a material of the same name but another density gets
+    its own table (the loss per mm scales with the density), and a repeated call builds nothing."""
+    dense = replace(M.LEAD, rho=2 * M.LEAD.rho)
+    a = V.rad_restricted(M.LEAD, CUT, False)
+    n = len(V._RAD)
+    b = V.rad_restricted(dense, CUT, False)
+    assert len(V._RAD) == n + 1
+    np.testing.assert_allclose(b, 2 * a, rtol=1e-12)
+    V.rad_restricted(dense, CUT, False)
+    V.rad_restricted(M.LEAD, CUT, False)
+    assert len(V._RAD) == n + 1
+
+
+def test_t_stop_argument():
+    """A muon below t_stop is stopped: a high t_stop stops it at once."""
+    r = V.run_muon(np.random.default_rng(0), MATS, V.Path.line(LAYERS[:1]), 500.0, cut=CUT, decays=False,
+                   photonuclear="mean_loss", t_stop=1000.0)
+    assert r.n_steps == 0 and r.tkin_end == 500.0

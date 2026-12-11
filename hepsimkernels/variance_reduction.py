@@ -7,10 +7,10 @@ make the secondaries a simulation transports further. Three schemes give the sam
 carried by the secondaries; they differ in variance and in how many family events they write:
 
 * ``analog``: every interaction made once, at weight 1; decays analog.
-* ``split`` (a process copier, as Mu2eG4ProcessCopier): an interaction in a region with `Copies` N is sampled N times;
-  each secondary is kept at 1/N, except one above the entry's max_energy, kept only from the last sample at weight 1;
-  the muon continues with the last sample. Decays follow two streams: ``main`` drops the events whose muon decays in
-  flight before the decay window; ``mudif`` forces the decay within the window (stream weight 1 - exp(-window / tau),
+* ``split`` (a process copier): an interaction in a region with `Copies` N is sampled N times; each secondary is kept
+  at 1/N, except one above the entry's max_energy, kept only from the last sample at weight 1; the muon continues with
+  the last sample. Decays follow two streams: ``main`` drops the events whose muon decays in flight before the decay
+  window; ``forced_decay`` forces the decay within the window (stream weight 1 - exp(-window / tau),
   `forced_decay_weight`) and copies it `decay_copies` times (same max_energy rule).
 * ``forced``: in each crossing of a forced region, one interaction per process is forced at weight Lambda = integral
   of the rate along the crossing (the expected number of interactions), at a point drawn from the rate along it
@@ -18,9 +18,10 @@ carried by the secondaries; they differ in variance and in how many family event
   (their loss and direction) but their secondaries are dropped. Decays as in ``split``.
 
 Every copied (split) or forced secondary starts a family: itself and its descendants, written with the rest of the
-event at the secondary's weight; the stripped event is written at 1 - the sum of the event's family weights (as
-FamilySplitSource; two families never share an event). `families` builds that table; `momentum_copies` is the
-momentum-window copier of a stage's entering particles (as StepPointMCCopier).
+event at the secondary's weight; the stripped event (the event without the families' members) is written at 1 - the
+sum of the event's family weights (two families never share an event). `families` builds that table;
+`momentum_copies` copies the particles that enter a stage inside a momentum window (each N times at 1/N, unless an
+event has too many of them).
 
 The muon's continuous loss is the restricted ionisation below the cut (eloss) plus the mean radiative loss below the
 cut (brems and pairs); with ``fluct`` the ionisation part is fluctuated (Urban). Photonuclear interactions
@@ -35,7 +36,6 @@ Every experiment choice is an argument: the regions and their copies, the second
 the family-event stride. Units: MeV, mm, ns.
 """
 from dataclasses import dataclass, field
-import math
 
 import numpy as np
 
@@ -52,7 +52,7 @@ PROCESSES = ("muIoni", "muBrems", "muPairProd")   # Geant4 process names, proces
 DECAY = "Decay"
 NUCLEAR = "muonNuclear"
 SCHEMES = ("analog", "split", "forced")
-STREAMS = ("analog", "main", "mudif")
+STREAMS = ("analog", "main", "forced_decay")
 PHOTONUCLEAR = ("library", "mean_loss")
 PAIR_XS = S.PAIR_XS
 T_STOP = 1.0                      # MeV: below this the muon is stopped (decays at rest are not followed)
@@ -67,7 +67,7 @@ class Copies:
 
 def forced_decay_weight(window, tau=TAU_MU_NS):
     """Stream weight of a decay forced within `window` of proper time: 1 - exp(-window / tau)."""
-    return -math.expm1(-window / tau)
+    return float(-np.expm1(-window / tau))      # as musecondaries.proper_time_before, run_muon's stream weight
 
 
 @dataclass
@@ -112,10 +112,15 @@ TK = np.geomspace(1.0, 1e8, 321)   # kinetic-energy nodes of the radiative-loss 
 _RAD = {}
 
 
+def _material_key(mat):
+    """Cache key of a material by content (two materials of one name but different density or composition differ)."""
+    return (mat.name, mat.rho, mat.I_eV, tuple(sorted(mat.fractions.items())), mat.sternheimer, mat.state)
+
+
 def rad_restricted(mat, cut, nuclear=True):
     """[TK.size] mean radiative loss per mm below the cut (brems, pairs), plus the whole photonuclear loss if
     `nuclear`, at the nodes TK (cached per material, cut and switch)."""
-    key = (mat.name, float(cut), bool(nuclear))
+    key = (_material_key(mat), float(cut), bool(nuclear))
     if key in _RAD:
         return _RAD[key]
     out = np.zeros(TK.size)
@@ -228,15 +233,21 @@ class _Out:
 
 def run_muon(rng, mats, path, tkin0, *, cut, charge=-1, scheme="analog", stream="analog", copies=None,
              forced_regions=None, decay_window=0.0, decay_copies=None, tau_mu=TAU_MU_NS, step_max=10.0,
-             frac_max=0.02, fluct=False, decays=True, photonuclear="library", nuc_lib=None, pair_xs="table"):
+             frac_max=0.02, fluct=False, decays=True, photonuclear="library", nuc_lib=None, pair_xs="table",
+             t_stop=T_STOP):
     """Carry one muon along `path` (materials `mats`, kinetic energy tkin0) and return its `Result`.
 
     cut: secondary kinetic-energy cut [MeV]; copies: {region: Copies} for ``split`` (default: none copied);
     forced_regions: the regions where ``forced`` forces (default: the keys of copies); decay_window: proper time [ns]
-    within which the ``mudif`` stream forces the decay and before which the ``main`` stream drops the event;
-    decay_copies: Copies of a decay in the ``mudif`` stream (default Copies(): made once); tau_mu: the muon lifetime;
+    within which the ``forced_decay`` stream forces the decay and before which the ``main`` stream drops the event;
+    decay_copies: Copies of a decay in the ``forced_decay`` stream (default Copies(): made once); tau_mu: the muon
+    lifetime; t_stop [MeV]: below this kinetic energy the muon is stopped (decays at rest are not followed);
     step_max [mm], frac_max: step limits (length, fraction of the kinetic energy lost); photonuclear, pair_xs: the
-    switches of the module docstring (nuc_lib: a munuclear library, default munuclear.library())."""
+    switches of the module docstring (nuc_lib: a munuclear library, default munuclear.library()).
+
+    The two decay streams assume the muon does not leave the simulated path before its decay time: a muon that leaves
+    undecayed keeps its other (non-decay) secondaries in both the ``main`` event and, at the stream weight, the
+    ``forced_decay`` event, so adding the two streams counts those secondaries twice."""
     if scheme not in SCHEMES or stream not in STREAMS:
         raise ValueError(f"scheme {scheme!r} / stream {stream!r}")
     if photonuclear not in PHOTONUCLEAR or pair_xs not in PAIR_XS:
@@ -255,7 +266,7 @@ def run_muon(rng, mats, path, tkin0, *, cut, charge=-1, scheme="analog", stream=
     # decay proper time
     if not decays:
         tau_d = np.inf
-    elif stream == "mudif":
+    elif stream == "forced_decay":
         t, sw = S.proper_time_before(rng, 1, decay_window, tau_mu)
         tau_d = float(t[0])
     else:
@@ -292,7 +303,7 @@ def run_muon(rng, mats, path, tkin0, *, cut, charge=-1, scheme="analog", stream=
             res = dict(region=reg, lam=np.zeros(3), state=[None, None, None])
         rule = copies.get(reg, Copies()) if scheme == "split" else Copies()
         s0, L = 0.0, float(path.length[iseg])
-        while s0 < L and tkin > T_STOP and not decayed:
+        while s0 < L and tkin > t_stop and not decayed:
             dedx = float(continuous_dedx(mat, tkin, cut, not discrete_nuc))
             h = min(step_max, L - s0, frac_max * tkin / max(dedx, 1e-30))
             p_mag = np.sqrt(tkin * (tkin + 2 * MMU))
@@ -305,7 +316,7 @@ def run_muon(rng, mats, path, tkin0, *, cut, charge=-1, scheme="analog", stream=
                 if stream == "main" and tau_d < decay_window:
                     keep = False
                 pm = np.sqrt(tkin_d * (tkin_d + 2 * MMU)) * u
-                dc = decay_copies if stream == "mudif" else Copies()   # decays are copied in the decay stream only
+                dc = decay_copies if stream == "forced_decay" else Copies()   # copied in the decay stream only
                 nd = max(dc.factor, 1)
                 ke, pl = S.sample_decay(rng, np.tile(pm, (nd, 1)))
                 pdg_e = 11 if charge < 0 else -11
@@ -352,17 +363,17 @@ def run_muon(rng, mats, path, tkin0, *, cut, charge=-1, scheme="analog", stream=
             tau += dtau
             s0 += h
             nsteps += 1
-        if decayed or tkin <= T_STOP:
+        if decayed or tkin <= t_stop:
             break
     flush(res)
-    if stream == "mudif" and not decayed and tkin <= T_STOP:
+    if stream == "forced_decay" and not decayed and tkin <= t_stop:
         keep = False                                      # it would decay at rest: not a decay in flight
     return Result(out.table(), keep=keep, stream_weight=float(sw), tkin_end=tkin, decayed=decayed, n_steps=nsteps,
                   extra={"n_nuclear": n_nuc})
 
 
 def families(results, scheme, stream="main", *, stride, run=1, subrun=0, first_event=1):
-    """Family splitting (as FamilySplitSource) of per-muon results: (events, rows). events: dict of arrays ev, run,
+    """Family splitting of per-muon results: (events, rows). events: dict of arrays ev, run,
     subrun, n, j, weight, scheme, stream, with event number ev = n * stride + j (j = 0: the stripped event at
     stream_weight * (1 - sum of family weights)); rows: the secondaries with their n and j (j = 0: part of the stripped
     content, written into every event of n). Events the main stream drops are left out."""
@@ -394,8 +405,8 @@ def families(results, scheme, stream="main", *, stride, run=1, subrun=0, first_e
 
 
 def momentum_copies(pdg, p, *, pdgs, p_min, p_max, copies, max_copied):
-    """A momentum-window copier on one event's entering particles (pdg [k], momentum magnitude p [k] MeV/c), as
-    StepPointMCCopier: (copies [k], weight [k]): particles of `pdgs` with p_min < p <= p_max enter `copies` times at
+    """A momentum-window copier on one event's entering particles (pdg [k], momentum magnitude p [k] MeV/c):
+    (copies [k], weight [k]): particles of `pdgs` with p_min < p <= p_max enter `copies` times at
     1/copies unless the event has more than max_copied of them; the rest once at 1."""
     pdg, p = np.asarray(pdg), np.asarray(p, float)
     cand = np.isin(pdg, pdgs) & (p > p_min) & (p <= p_max)
