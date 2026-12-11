@@ -48,7 +48,9 @@ def draw(key, tab, proc, tkin, mat, u):
     dm = SJ.direction(p["cos_minus"], p["phi"], u)
     dp = SJ.direction(p["cos_plus"], p["phi"] + np.pi, u)
     ke = jnp.stack([p["ke_minus"], p["ke_plus"]], -1)
-    tr = ke.sum(-1) + 2.0 * ME                 # as the reference: the pair's rest mass on every lane
+    # a lane where no pair is allowed (below threshold) has zero energies and transfers nothing; the reference never
+    # draws there, so every drawn pair agrees with it (transfer ke- + ke+ + 2 m_e)
+    tr = jnp.where(ke.sum(-1) > 0, ke.sum(-1) + 2.0 * ME, 0.0)
     return jnp.tile(jnp.array([11, -11]), (n, 1)), ke, jnp.stack([dm, dp], 1), tr
 
 

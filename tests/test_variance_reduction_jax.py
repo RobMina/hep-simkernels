@@ -135,12 +135,18 @@ def test_split_samples_clamp_factor_above_nmax(tab):
     np.testing.assert_allclose(np.asarray(d["weight"])[:, :, 0], 1.0 / nmax)
 
 
-def test_pair_transfer_includes_the_rest_mass_on_every_lane(tab):
-    """As the reference draw: the pair transfer is ke- + ke+ + 2 m_e on every lane, a zero-energy lane included."""
+def test_pair_transfer_rest_mass_on_drawn_pairs_and_none_below_threshold(tab):
+    """A drawn pair transfers ke- + ke+ + 2 m_e, as the reference draw; a lane below the pair threshold (zero
+    energies: no pair allowed, where the reference never draws) transfers nothing."""
     n = 2000
-    _, ke, _, tr = VJ.draw(jax.random.PRNGKey(7), tab, 2, jnp.full(n, 2.0e3), jnp.zeros(n, int),
+    tk = jnp.where(jnp.arange(n) % 2 == 0, 2.0e3, 0.5)
+    _, ke, _, tr = VJ.draw(jax.random.PRNGKey(7), tab, 2, tk, jnp.zeros(n, int),
                            jnp.tile(jnp.array([0.0, 0.0, 1.0]), (n, 1)))
-    np.testing.assert_allclose(np.asarray(tr), np.asarray(ke).sum(-1) + 2 * V.ME, rtol=1e-15)
+    ke, tr = np.asarray(ke), np.asarray(tr)
+    live = ke.sum(-1) > 0
+    assert live[::2].all() and not live[1::2].any()
+    np.testing.assert_allclose(tr[live], ke[live].sum(-1) + 2 * V.ME, rtol=1e-15)
+    assert (tr[~live] == 0).all()
 
 
 def test_stripped_weights_equal_the_families():
