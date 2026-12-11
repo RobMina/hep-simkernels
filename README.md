@@ -34,8 +34,27 @@ a cache (`$HEPSIMK_LIBRARY_CACHE`, else hep-simlib's) and checks against the sha
 
 Environment variables are `<PREFIX>_<KEY>`, with the prefix from `HEPSIMKERNELS_ENV_PREFIX` (default `HEPSIMK`):
 `DEVICE_FLOAT` (float32, the default, or float64), `DEVICE_DETERMINISTIC` (1, the default, turns XLA autotuning
-off so GPU output repeats bit for bit), `SLAB_KERNEL` (auto, xla or pallas), and `F64_AUDIT`. Set the prefix
-before importing any kernel.
+off so GPU output repeats bit for bit), `DEVICE_LOOPS` and `GRAPH_CONCURRENCY` (auto, the default, 1 or 0: XLA
+command buffers with device-side loops and concurrent graph regions, chosen per workflow by `hepsimkernels.devloops`
+from a table the experiment registers), `SLAB_KERNEL` (auto, xla or pallas), and `F64_AUDIT`. Set the prefix before
+importing any kernel.
+
+## Device plumbing
+
+`hepsimkernels.device` holds the pieces every device chain needs and none of the physics, so a chain does not carry
+its own copy:
+
+| Module | What |
+|---|---|
+| `device.shapes` | `bucket` (power-of-two, or geometric tiers with `growth`), `buckets`, `tier`, `pad_rows`: padded shapes, so a stream of inputs compiles a handful of programs |
+| `device.capacity` | `Capacities`, `derive`: fixed shapes from a capacity file sized from recorded demand; an overflow falls back to the bucket and is counted, never truncated |
+| `device.compile_cache` | `enable`, `describe`: the JAX persistent compilation cache for every compile |
+| `device.budget` | `memory_budget`, `batch_bounds`: whole-event batches sized from the device's free memory |
+| `device.lanes` | `run_resident`: the resident lane pool (refill, compaction into power-of-two buckets, an optional pre-compiled bucket ladder, a tail chunk for small buckets); `rank_fit`, `gather` |
+| `device.hoist` | `hoist`: device tables passed as operands instead of compiled constants |
+| `device.csr` | `prepare`, `layout`, `block`: complete variable-length groups expanded in fixed blocks, never truncated |
+| `device.rng` | `key_from`; `DeviceRandom`, `ReplayRandom`, `RecordRandom` for device-versus-reference replay; `poisson_chunks`, `gamma_kept`: `jax.random.poisson` / `gamma` bit for bit in less work on CPU |
+| `device.sums` | `quantize`, `onehot_sum`, `seg_reduce`, `ordered_dot`: exact fixed-point and fixed-order sums |
 
 ## Experiment hooks
 
@@ -46,7 +65,11 @@ float):
   materials of an experiment's geometry with `materials.register(*materials)` (by GDML name) and per-region delta
   production thresholds with `materials.add_cuts(name, region=cut_MeV)`.
 - `settings.MAP_SCALE`: a callable `header_path -> factor` that `ehelix.read_g4bl` applies to a field map.
-- `settings.PROVENANCE_HOOKS`: callables whose dicts `precision.provenance()` adds.
+- `settings.PROVENANCE_HOOKS`: callables whose dicts `precision.provenance()` adds. An experiment that selects device loops records
+  `devloops.state()` and `devloops.concurrency_state()` through one.
+- `devloops.register(workflows, exclusive)`: the experiment's measured choice of device loops and graph concurrency
+  per workflow name, and the workflows whose programs must never run with both on.
+- `device.hoist.register_package(name)`: a package whose objects `hoist` walks into.
 - `settings.FALLBACK_MATERIAL`: the registered material name that `transport.world_loss` uses for a world piece whose
   material is not registered. Unset (`None`), an unregistered material is an error (`transport.piece_material`).
 

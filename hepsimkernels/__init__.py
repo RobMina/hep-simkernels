@@ -6,11 +6,17 @@ NumPy references with JAX twins (float32 or float64, hepsimkernels.precision): e
 slab_jax), straight-line transport through GDML geometry (world, transport, crossings, geometry.annulus_jax),
 helix stepping in field maps (ehelix), and the materials they use (materials).
 
-Importing the package applies the GPU determinism setting (determinism.apply(), before JAX creates a backend).
+Device plumbing without physics (padded shapes, capacities, compile cache, memory-sized batches, the resident lane
+pool, constant hoisting, CSR expansion, recordable random streams, exact sums) is in hepsimkernels.device.
+
+Importing the package applies the GPU determinism setting (determinism.apply()) and any forced command-buffer setting
+(devloops.apply()), before JAX creates a backend.
 Environment variable names follow hepsimkernels.settings (set HEPSIMKERNELS_ENV_PREFIX before importing).
 """
 from . import determinism as _determinism
+from . import devloops as _devloops
 
 _determinism.apply()
+_devloops.apply()
 
 __version__ = "0.1.0"
