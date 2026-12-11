@@ -394,7 +394,7 @@ def test_rotated_scaled_and_referenced_placements(placed):
     # the cone at z = -300 mm (-30 cm): radius 40 at its bottom (z = -320) to 20 at its top (z = -280)
     assert lab([[0, 0, -300], [35, 0, -315], [0, -22, -290]]) == ["Cap|G4_Al"] * 3
     assert lab([[35, 0, -285], [0, 0, -325], [0, 0, -275]]) == [N.VACUUM] * 3
-    c = g.columns([[0.0, 0.0, -400.0]], [[0.0, 0.0, -200.0]])
+    c = g.columns([[3.0, 2.0, -400.0]], [[3.0, 2.0, -200.0]])     # off the axis, where the wedges meet
     np.testing.assert_allclose(c[0, g.label_index("Cap|G4_Al")], 40.0, rtol=1e-12)
 
 
