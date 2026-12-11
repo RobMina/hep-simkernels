@@ -50,6 +50,7 @@ def line_cylinder(o, d, c, a, h, r, xp=np):
 
     The radial roots are the textbook (-B -+ sqrt(B^2 - 4AC)) / 2A, kept as the tracker straw crossing wrote them
     (the radius and the distance to the axis are of the same scale there, so the cancellation is harmless)."""
+    c, a, h, r = _cast(xp, o, c, a, h, r)
     w = o - c
     da = _edot(d, a, xp)
     wa = _edot(w, a, xp)
