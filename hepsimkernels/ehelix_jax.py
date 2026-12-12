@@ -6,6 +6,8 @@
     coverage and an increment ("relative") mode for float32 transport;
   * propagate: vacuum transport to a z plane in helix steps with the field at the step midpoint (ehelix.propagate);
   * propagate_to_planes: all lanes to the first forward crossing of any of N annular z planes.
+  * axis_circle, to_z_uniform_bz: the transverse circle about an axis point and the closed-form uniform-Bz helix to a
+    z plane (ehelix.axis_circle, ehelix.to_z_uniform_bz).
 
 A field is a constant 3-vector [T], a callable B(x) -> (n, 3), or an object with evaluate(x) -> (B (n, 3), covered
 (n,)) such as field_jax.FieldBank; positions in mm, momenta in MeV/c, q in units of e. The kernels compute in the
@@ -15,6 +17,8 @@ bit for bit, the eslab_jax kernels they replace.
 import jax
 import jax.numpy as jnp
 from jax import lax
+
+from . import ehelix
 
 jax.config.update("jax_enable_x64", True)   # 64-bit indices and the float64 mode; floats follow the inputs
 
@@ -37,7 +41,6 @@ def axis_circle(x, p, axis_xy, bz, q=-1.0):
 
 def to_z_uniform_bz(x, u, p, bz, z_plane, q=-1.0):
     """ehelix.to_z_uniform_bz on the device."""
-    from . import ehelix
     return ehelix.to_z_uniform_bz(x, u, p, bz, z_plane, q, xp=jnp)
 
 

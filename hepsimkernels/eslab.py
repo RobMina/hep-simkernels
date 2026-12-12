@@ -295,3 +295,24 @@ def electron_slab(rng, mat, T, d, length, tcut, kcut, positron=False, msc=False,
     reflected = exited & (d[:, 2] < 0)
     return SlabResult(T, d, cont, stopped, _cat(photons), _cat(deltas), pos, path, reflected, annihilated,
                       _cat(gammas))
+
+
+def slab_local(rng, mat, T, x, u, e1, e2, n, thickness, tcut, kcut, B=None, z0=None, msc=True, positron=False,
+               slab=None):
+    """Electron slab crossing in a local frame: (e1, e2, n) orthonormal per row with n the slab normal, the entry face
+    through x (a track born inside starts at depth z0 along n), the per-track constant field B [T] (global frame) or
+    none. The direction and field are taken to the frame, the slab crossed there, and the result taken back. slab:
+    the crossing, slab(rng, mat, T, d, thickness, tcut, kcut, B_local, z0, msc, positron) -> (T, position,
+    direction, stopped, path) in the frame; default electron_slab. Returns (T, position, unit direction, stopped or
+    T <= 0, path in the layer)."""
+    def loc(v):
+        return np.stack([(v * e1).sum(1), (v * e2).sum(1), (v * n).sum(1)], axis=1)
+    d, Bl = loc(u), None if B is None else loc(B)
+    if slab is None:
+        r = electron_slab(rng, mat, T, d, thickness, tcut, kcut, positron=positron, msc=msc, z0=z0, field=Bl)
+        lT, lp, dn, stop, path = r.T, r.position, r.direction, r.stopped, r.path
+    else:
+        lT, lp, dn, stop, path = slab(rng, mat, T, d, thickness, tcut, kcut, Bl, z0, msc, positron)
+    xn = x + lp[:, :1] * e1 + lp[:, 1:2] * e2 + lp[:, 2:3] * n      # slab coordinates: origin on the entry face
+    un = dn[:, :1] * e1 + dn[:, 1:2] * e2 + dn[:, 2:3] * n
+    return lT, xn, un / np.linalg.norm(un, axis=1, keepdims=True), stop | (lT <= 0), path

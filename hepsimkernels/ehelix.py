@@ -5,12 +5,18 @@ field-map lookup. In a step of path length s the track follows the exact helix o
 (`helix`), which is exact in a uniform field; `rk4` is the classical fourth-order step for a field that varies along
 the step. The direction obeys du/ds = K q / p (u x B), K = 0.299792458 (mm, MeV/c, T); q in units of e.
 `to_plane` gives the path length along the helix to a plane z = const. Lengths in mm, momenta in MeV/c.
+
+Also: `axis_circle` (the transverse circle of a helix about an axis point), `to_z_uniform_bz` (closed-form helix to a
+z plane in a uniform axial field), `bisect_path` (path where a function of the helix position changes sign),
+`rk4_to_z` (RK4 with z as the independent variable and the flight time), `field_stack` (several maps, the first that
+holds a point wins).
 """
 import numpy as np
 
 from . import settings
 
 K = 0.299792458        # MeV/c per (T mm)
+C_MM_NS = 299.792458   # speed of light [mm/ns]
 _SMALL = 1e-6          # |k s| below which the series forms are used
 
 
@@ -128,9 +134,10 @@ def to_plane(x, u, p, q, B, z_plane, s_max):
 
 
 def axis_circle(x, p, axis_xy, bz, q=-1.0):
-    """Transverse circle of the helix through x [n, 3] with momentum p [n, 3] in a uniform axial field bz [T] (charge q):
-    radius R = p_t / (K |bz|) and the distance rc of its centre from the axis point axis_xy. The helix's closest and
-    farthest radii about the axis are |rc - R| and rc + R. Returns (R, rc)."""
+    """Transverse circle of the helix through x [n, 3] with momentum p [n, 3] in a uniform axial field bz [T] (q gives
+    only the sense of rotation: |q| = 1 is assumed): radius R = p_t / (K |bz|) and the distance rc of its centre from
+    the axis point axis_xy. The helix's closest and farthest radii about the axis are |rc - R| and rc + R. Computes in
+    float64; bz = 0 has no circle (NaN). Returns (R, rc)."""
     x, p = np.asarray(x, float), np.asarray(p, float)
     pt = np.hypot(p[:, 0], p[:, 1])
     R = pt / (K * abs(bz))
@@ -161,7 +168,24 @@ def to_z_uniform_bz(x, u, p, bz, z_plane, q=-1.0, xp=np):
     return xn, xp.stack([ux, uy, u[:, 2]], 1)
 
 
-C_MM_NS = 299.792458   # speed of light [mm/ns]
+def bisect_path(x, u, p, q, B, s_hi, g, n_iter=40):
+    """Path s in [0, s_hi] where g(helix position) changes sign along the exact helix in the uniform field B [n, 3]
+    (a sign change between s = 0 and s_hi is assumed), by n_iter bisections; returns the upper bracket. g: positions
+    [n, 3] -> [n], e.g. the radius about an axis minus a target radius r(z)."""
+    lo = np.zeros(x.shape[0])
+    hi = np.array(s_hi, float)
+
+    def f(s):
+        return g(helix(x, u, p, q, B, s)[0])
+    flo = f(lo)
+    for _ in range(n_iter):
+        mid = 0.5 * (lo + hi)
+        fm = f(mid)
+        same = np.sign(fm) == np.sign(flo)
+        lo, flo = np.where(same, mid, lo), np.where(same, fm, flo)
+        hi = np.where(same, hi, mid)
+    return hi
+
 
 
 def _rhs_z(field, x, p, q):
@@ -176,7 +200,8 @@ def _rhs_z(field, x, p, q):
 def rk4_to_z(field, x, p, t, q, m, z_target, step_mm=1.0, pz_floor=1.0):
     """Carry states (x [n, 3] mm, p [n, 3] MeV/c, t [n] ns, charge q [n], mass m [n] MeV) from their z downstream to
     z_target through `field` (constant vector or callable B [T] of x), vacuum, classical RK4 in z with equal steps of at
-    most step_mm. The flight time follows ds/dz = |p|/p_z (trapezoidal in 1/p_z; |p| is conserved by the field).
+    most step_mm (a callable field returns B [n, 3]). The flight time follows ds/dz = |p|/p_z (trapezoidal in 1/p_z,
+    |p| at the step start: the field conserves it, RK4 up to its error).
     Returns x, p, t at the plane and `returned`, the lanes whose p_z fell below pz_floor on the way (they keep the z
     where that happened)."""
     x, p = np.array(x, dtype=float), np.array(p, dtype=float)
@@ -245,6 +270,27 @@ def grid_field(lo, d, n, Bgrid):
                     wz = f[:, 2] if dz else 1 - f[:, 2]
                     out += (wx * wy * wz)[:, None] * Bgrid[i[:, 0] + dx, i[:, 1] + dy, i[:, 2] + dz]
         return np.where(inside[:, None], out, 0.0)
+    return field
+
+
+def field_stack(headers):
+    """Callable B(x) [T] from several G4beamline-format maps (read_g4bl, grid_field): the first map whose grid holds the
+    point wins (inner maps listed first); zero outside every map."""
+    maps = []
+    for hdr in headers:
+        lo, d, nn, Bg = read_g4bl(hdr)
+        maps.append((lo, lo + d * (nn - 1), grid_field(lo, d, nn, Bg)))
+
+    def field(x):
+        x = np.asarray(x, float)
+        out = np.zeros(x.shape)
+        todo = np.ones(x.shape[0], bool)
+        for lo, hi, f in maps:
+            inside = todo & np.all((x >= lo) & (x < hi), axis=1)
+            if inside.any():
+                out[inside] = f(x[inside])
+            todo &= ~inside
+        return out
     return field
 
 
