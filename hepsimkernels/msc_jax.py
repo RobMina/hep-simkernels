@@ -140,7 +140,8 @@ def _orthonormal(u):
 def band_moments(theta0, w, bh, blen=None):
     """Angle-displacement covariance per plane of a crossing binned in K bands [B, K]: weights w (the share of the
     variance in each band, summing to 1), lever arms bh (band to the crossing's end) and, optionally, band lengths blen
-    (the spread of the scattering points inside a band, uniform: + L^2/12). With stt = theta0^2: syt = stt sum w bh,
+    (the spread of the scattering points inside a band, uniform: + L^2/12; w is 0 on rows without material). With
+    stt = theta0^2: syt = stt sum w bh,
     syy = stt sum w (bh^2 [+ blen^2 / 12]). Returns (syt, syy)."""
     stt = theta0 ** 2
     syt = stt * (w * bh).sum(1)
@@ -152,9 +153,10 @@ def band_moments(theta0, w, bh, blen=None):
 
 def band_kink(zt, zy, theta0, syt, syy):
     """Correlated (dth [B, 2], dy [B, 2]) from normals zt, zy [B, 2]: var(dth) = theta0^2, cov(dth, dy) = syt,
-    var(dy) = syy per plane (band_moments)."""
+    var(dy) = syy per plane (band_moments). theta0 may be negative (the Highland log term at tiny x/X0): the kink then
+    has the opposite sign, with the same covariance; pass |theta0| for the positive-width convention."""
     dth = zt * theta0[:, None]
-    dy = zt * (syt / jnp.maximum(theta0, 1e-30))[:, None]
+    dy = zt * (syt / jnp.where(theta0 < 0, theta0, jnp.maximum(theta0, 1e-30)))[:, None]
     dy = dy + zy * jnp.sqrt(jnp.maximum(syy - syt ** 2 / jnp.maximum(theta0 ** 2, 1e-30), 0.))[:, None]
     return dth, dy
 
