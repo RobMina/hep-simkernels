@@ -187,7 +187,6 @@ def bisect_path(x, u, p, q, B, s_hi, g, n_iter=40):
     return hi
 
 
-
 def _rhs_z(field, x, p, q):
     """d(x, p)/dz in a static field, z as the independent variable (pz > 0)."""
     b = field_at(field, x)

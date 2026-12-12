@@ -1,5 +1,5 @@
-"""ehelix.axis_circle, to_z_uniform_bz and rk4_to_z against the exact helix (ehelix.helix), and the JAX twins against
-NumPy in float64 and float32."""
+"""ehelix.axis_circle, to_z_uniform_bz, rk4_to_z and bisect_path against the exact helix (ehelix.helix), the JAX
+twins against NumPy in float64 and float32, ehelix.field_stack's map order and eslab.slab_local's frames."""
 import numpy as np
 import pytest
 
@@ -99,7 +99,7 @@ def test_bisect_path_finds_the_plane_crossing():
     zp = 400.0
     s_true = (zp - x[:, 2]) / u[:, 2]
     s = H.bisect_path(x, u, p, -1.0, B, 1.5 * s_true, lambda xs: xs[:, 2] - zp)
-    np.testing.assert_allclose(s, s_true, atol=1e-8)
+    np.testing.assert_allclose(s, s_true, rtol=0, atol=1e-8)
 
 
 def _write_map(path, lo, d, n, value):
