@@ -7,6 +7,12 @@ chord at every surface root and classifies each interval by its midpoint, with t
 over the roots (no sort). ``columns_d`` takes the chord as the increment from x0, which stays exact in float32 where
 x1 - x0 of a short step near |x| ~ m is mostly rounding.
 
+Cost and use: a non-tube solid with k surface roots works on (N, k, k) per lane, so solids with many pieces (a
+detailed xtru) want the gathered bucket (``solid_fraction``). solid_fraction and floor set shapes: pass them as
+Python numbers (static under jit). The plain tubes map chords to their frame as x0 @ R - t @ R (as the code it was
+extracted from), which in float32 loses ~ulp(|x0|) for rotated tubes far from the origin; the other solids use
+(x0 - t) @ R.
+
 Precision: the kernels compute in the floating dtype of their position inputs (float64 or float32) and give every
 array creator that dtype. Host constants (placements, planes, radii) are rounded to it once, as NumPy rounds them, so
 a float32 run with JAX x64 on (the hepsimkernels precision contract) gives the same bits as one with x64 off.
@@ -27,8 +33,10 @@ _INF = jnp.inf
 
 
 def _float(*xs):
-    """The floating dtype the kernels compute in: the promoted dtype of the inputs."""
-    return jnp.result_type(*xs)
+    """The floating dtype the kernels compute in: the promoted dtype of the inputs (the device float for integer
+    inputs)."""
+    dt = jnp.result_type(*xs)
+    return dt if jnp.issubdtype(dt, jnp.floating) else jnp.dtype(dprec.FLOAT)
 
 
 def _c(a, dt):
@@ -58,7 +66,8 @@ def contains(s, p):
     """csg.Solid.contains on (K,3) jnp points of the solid's local frame."""
     dt = p.dtype
     if s.tag in BOOLEANS:
-        a, b = contains(s.a, p), contains(s.b, _mm(p - _c(s.t, dt), _c(s.R, dt)))
+        pa = p if s.first is None else _mm(p - _c(s.first[1], dt), _c(s.first[0], dt))
+        a, b = contains(s.a, pa), contains(s.b, _mm(p - _c(s.t, dt), _c(s.R, dt)))
         return a & ~b if s.tag == "subtraction" else (a & b if s.tag == "intersection" else a | b)
     if s.tag in ("box", "xtru"):
         hit = jnp.zeros(p.shape[0], bool)
@@ -81,7 +90,12 @@ def cuts(s, o, d):
     dt = o.dtype
     if s.tag in BOOLEANS:
         R = _c(s.R, dt)
-        return jnp.concatenate([cuts(s.a, o, d), cuts(s.b, _mm(o - _c(s.t, dt), R), _mm(d, R))], axis=1)
+        if s.first is None:
+            ca = cuts(s.a, o, d)
+        else:
+            Ra = _c(s.first[0], dt)
+            ca = cuts(s.a, _mm(o - _c(s.first[1], dt), Ra), _mm(d, Ra))
+        return jnp.concatenate([ca, cuts(s.b, _mm(o - _c(s.t, dt), R), _mm(d, R))], axis=1)
     if s.tag in ("box", "xtru"):
         q = np.concatenate(s.planes)
         n = _c(q[:, :3].T, dt)
@@ -176,8 +190,9 @@ class DeviceNavigator:
             disc = b * b - a * (c0 - r * r)
             moving = a > 1e-30
             root = jnp.sqrt(jnp.maximum(disc, 0.0))
-            s0 = jnp.where(moving, (-b - root) / jnp.where(moving, a, 1.0), jnp.where(c0 <= r * r, -big, big))
-            s1 = jnp.where(moving, (-b + root) / jnp.where(moving, a, 1.0), jnp.where(c0 <= r * r, big, -big))
+            # an axial chord is inside the disk for c0 < r^2 (half-open shells [rmin, rmax), as csg.Solid.contains)
+            s0 = jnp.where(moving, (-b - root) / jnp.where(moving, a, 1.0), jnp.where(c0 < r * r, -big, big))
+            s1 = jnp.where(moving, (-b + root) / jnp.where(moving, a, 1.0), jnp.where(c0 < r * r, big, -big))
             empty = moving & (disc < 0)
             return jnp.where(empty, big, s0), jnp.where(empty, -big, s1)
 

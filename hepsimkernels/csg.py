@@ -8,8 +8,13 @@ root of the solid (planes, cylinders, phi planes) and each open interval is clas
 absorbers count in full. Lengths are on straight chords, not curved paths, and are not ordered interactions.
 
 Supported solids: tubes (with phi sectors), constant-radius cones, boxes, unscaled xtru, and their booleans
-(subtraction, intersection, union, with placed second constituents); tori as envelopes only. Lengths are mm, angles
-deg or rad, as GDML gives them. Material siblings are assumed disjoint and nested material daughters are rejected.
+(subtraction, intersection, union, with placed first and second constituents); tori as envelopes only. Lengths are
+mm; angles deg/degree or rad/radian, and an angle needs its unit written out (Geant4 reads a missing unit as rad,
+other hepsimkernels readers as deg, so a missing one is refused). Placements by reference, scaled placements,
+assemblies and file placements under an envelope are refused; outside the envelopes they are not read. Material
+siblings are assumed disjoint and nested material daughters are rejected; a face shared by two siblings belongs to
+both (a chord lying exactly in it is counted in each). Void materials are matched by case-insensitive substring
+(``void``; pass exact names for a geometry where a substring would catch a real material).
 
 ``read_gdml(path, envelopes)`` selects the named envelope volumes of a GDML file and every non-void material volume
 placed under them, and reads the materials they use (GDMLMaterial: composition, density and mean excitation from the
@@ -66,7 +71,8 @@ class GDMLMaterial(Material):
 def gdml_material(ref, nodes):
     """GDMLMaterial of the GDML material ``ref``; ``nodes`` maps every name of the <materials> block to its element.
     Compositions are flattened to elements by mass fraction (nested materials allowed); Z and A come from the
-    isotopes (abundance-weighted A) or the element's <atom>."""
+    isotopes (abundance-weighted A) or the element's <atom>. A material given by Z and <atom> is one element, keyed
+    by the material's name."""
     def atom(e):
         a = e.find('atom')
         if a is not None:
@@ -84,7 +90,8 @@ def gdml_material(ref, nodes):
 
     def composition(name, weight):
         e = nodes[name]
-        if e.tag in ('element', 'isotope'):
+        if e.tag in ('element', 'isotope') or (e.tag == 'material' and e.get('Z') is not None):
+            # a single-element material is written with its own Z and <atom> (Geant4's GDML writer does this)
             key = _strip(name)
             elements[key] = atom(e)
             fractions[key] = fractions.get(key, 0) + weight
@@ -108,17 +115,33 @@ def gdml_material(ref, nodes):
                         state=e.get('state', 'solid'), elements=elements)
 
 
-def placement(e):
-    """(R, t) of a GDML physvol or boolean element: a daughter-frame point p sits at R @ p + t in its mother."""
-    if any(e.find(tag) is not None for tag in ('positionref', 'rotationref', 'scale', 'scaleref')):
+_ANGLE_UNITS = {'deg': 'deg', 'degree': 'deg', 'rad': 'rad', 'radian': 'rad'}
+
+
+def placement(e, prefix=''):
+    """(R, t) of a GDML physvol or boolean element: a daughter-frame point p sits at R @ p + t in its mother.
+    prefix 'first': a boolean's first-constituent placement (firstposition, firstrotation)."""
+    if any(e.find(prefix + tag) is not None for tag in ('positionref', 'rotationref', 'scale', 'scaleref')):
         raise ValueError('unsupported GDML referenced/scaled placement')
-    p, r = e.find('position'), e.find('rotation')
+    p, r = e.find(prefix + 'position'), e.find(prefix + 'rotation')
     if p is not None and p.get('unit', 'mm') != 'mm':
         raise ValueError('CSG geometry requires mm placements')
-    if r is not None and r.get('unit', 'deg') not in ('deg', 'rad'):
-        raise ValueError('unsupported GDML angle unit')
+    if r is not None:
+        unit = r.get('unit')
+        if unit is None and any(float(r.get(a, 0)) != 0 for a in 'xyz'):
+            raise ValueError('GDML rotation without a unit (Geant4 reads rad, other readers deg)')
+        if unit is not None and unit not in _ANGLE_UNITS:
+            raise ValueError('unsupported GDML angle unit')
+        if unit is not None and unit != _ANGLE_UNITS[unit]:
+            r = ET.Element(r.tag, dict(r.attrib, unit=_ANGLE_UNITS[unit]))
     t = np.zeros(3) if p is None else np.array([float(p.get(a, 0)) for a in 'xyz'])
     return _rot(r), t
+
+
+def _box_corners(lo, hi, R, t):
+    """(lo, hi) of the placed box lo..hi (corners mapped by R @ p + t)."""
+    c = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])]) @ R.T + t
+    return c.min(0), c.max(0)
 
 
 def _ratio(num, den):
@@ -138,35 +161,42 @@ class Solid:
     def __init__(self, e, solids, vacuum=False):
         self.tag, self.vacuum = e.tag, vacuum
         fail = f'unsupported selected solid {e.get("name")}: {e.tag}'
-        if e.get('lunit', 'mm') != 'mm' or e.get('aunit', 'deg') not in ('deg', 'rad'):
+        aunit = e.get('aunit')
+        if e.get('lunit', 'mm') != 'mm' or (aunit is not None and aunit not in _ANGLE_UNITS):
             raise ValueError(fail + ' units')
         if self.tag in BOOLEANS:
             self.a = Solid(solids[e.find('first').get('ref')], solids, vacuum)
             self.b = Solid(solids[e.find('second').get('ref')], solids, vacuum)
             self.R, self.t = placement(e)
+            moved = any(e.find(k) is not None for k in ('firstposition', 'firstrotation', 'firstpositionref',
+                                                         'firstrotationref', 'firstscale', 'firstscaleref'))
+            self.first = placement(e, 'first') if moved else None      # placement of a (None: at the origin)
         elif self.tag in ('box', 'xtru'):
             if self.tag == 'xtru' and any(float(s.get(k, default)) != float(default)
                     for s in e.findall('section') for k, default in
                     (('scalingFactor', '1'), ('xOffset', '0'), ('yOffset', '0'))):
                 raise ValueError(fail + ' scaled/offset sections')
             pieces = signed_local(e, solids)
-            if not pieces:
+            if not pieces or any(sg != 1 for sg, *_ in pieces):
                 raise ValueError(fail)
             self.planes = [p for _, p, _, _ in pieces]
             self.box = (np.min([lo for _, _, lo, _ in pieces], axis=0),
                         np.max([hi for _, _, _, hi in pieces], axis=0))
         elif self.tag in ('tube', 'cone', 'torus'):
             if self.tag == 'cone':
-                if any(e.get(k+'1') != e.get(k+'2') for k in ('rmin', 'rmax')):
+                r1, r2 = ([float(e.get(k+n, 0 if k == 'rmin' else 'nan')) for k in ('rmin', 'rmax')] for n in '12')
+                if r1 != r2:
                     raise ValueError(fail + ' tapered cone')
                 self.tag = 'tube'
-                self.rmin, self.rmax = (float(e.get(k+'1')) for k in ('rmin', 'rmax'))
+                self.rmin, self.rmax = r1
             else:
                 self.rmin, self.rmax = float(e.get('rmin', 0)), float(e.get('rmax'))
             if self.tag == 'torus' and not vacuum:
                 raise ValueError(fail + ' material torus')
             self.extent = float(e.get('rtor')) if self.tag == 'torus' else float(e.get('z')) / 2
-            unit = np.pi / 180 if e.get('aunit', 'deg') == 'deg' else 1
+            if aunit is None and (e.get('startphi') is not None or e.get('deltaphi') is not None):
+                raise ValueError(fail + ' angle without aunit (Geant4 reads rad, other readers deg)')
+            unit = np.pi / 180 if _ANGLE_UNITS.get(aunit, 'deg') == 'deg' else 1
             self.phi = float(e.get('startphi', 0)) * unit
             self.width = float(e.get('deltaphi', 360 if unit != 1 else 2*np.pi)) * unit
             if not (0 <= self.rmin < self.rmax and self.extent > 0 and 0 < self.width <= 2*np.pi+1e-12):
@@ -178,12 +208,12 @@ class Solid:
         """Conservative local box used only to skip impossible chord intersections."""
         if self.tag in BOOLEANS:
             lo, hi = self.a.bounds()
+            if self.first is not None:
+                lo, hi = _box_corners(lo, hi, *self.first)
             if self.tag != 'union':
                 return lo, hi
-            bl, bh = self.b.bounds()
-            corners = np.array([[x, y, z] for x in (bl[0], bh[0]) for y in (bl[1], bh[1])
-                                for z in (bl[2], bh[2])]) @ self.R.T + self.t
-            return np.minimum(lo, corners.min(0)), np.maximum(hi, corners.max(0))
+            bl, bh = _box_corners(*self.b.bounds(), self.R, self.t)
+            return np.minimum(lo, bl), np.maximum(hi, bh)
         if self.tag in ('box', 'xtru'):
             return self.box
         if self.tag == 'tube':
@@ -194,7 +224,8 @@ class Solid:
     def contains(self, p):
         """Boolean (N,) membership of local points p (N, 3)."""
         if self.tag in BOOLEANS:
-            a, b = self.a.contains(p), self.b.contains((p-self.t) @ self.R)
+            a = self.a.contains(p if self.first is None else (p-self.first[1]) @ self.first[0])
+            b = self.b.contains((p-self.t) @ self.R)
             return a & ~b if self.tag == 'subtraction' else (a & b if self.tag == 'intersection' else a | b)
         if self.tag in ('box', 'xtru'):
             return np.logical_or.reduce([np.all(p @ q[:, :3].T <= q[:, 3]+1e-10, axis=1) for q in self.planes])
@@ -233,7 +264,9 @@ class Solid:
     def cuts(self, o, d):
         """Chord parameters s of every surface root of the chord o + s d (N, k); inf where there is none."""
         if self.tag in BOOLEANS:
-            return np.concatenate([self.a.cuts(o, d), self.b.cuts((o-self.t) @ self.R, d @ self.R)], axis=1)
+            ca = self.a.cuts(o, d) if self.first is None else \
+                self.a.cuts((o-self.first[1]) @ self.first[0], d @ self.first[0])
+            return np.concatenate([ca, self.b.cuts((o-self.t) @ self.R, d @ self.R)], axis=1)
         if self.tag in ('box', 'xtru'):
             q = np.concatenate(self.planes)
             return _ratio(q[:, 3]-o @ q[:, :3].T, d @ q[:, :3].T)
@@ -266,14 +299,23 @@ def read_gdml(gdml_path, envelopes, void=VOID_MATERIALS):
     whose material is not void (``void``: case-insensitive substrings of void material names) is a material solid.
     Returns (names, envelope_parts, matter_parts, materials): the envelope names in placement order, [(Solid, R, t)]
     of the envelopes, [(Solid, R, t, material key)] of the material solids (global frame: a local point p sits at
-    R @ p + t), and {key: GDMLMaterial}. Volumes outside the envelopes are not read, so unsupported solids there
-    are allowed."""
+    R @ p + t), and {key: GDMLMaterial}. Volumes outside the envelopes are not read (nor placements that lead to no
+    envelope), so unsupported solids and placements there are allowed. An envelope must be of a void material (its
+    own material would be no column)."""
     root = ET.parse(gdml_path).getroot()
     vols = {v.get('name'): v for v in root.findall('structure/volume')}
     solids = {s.get('name'): s for s in root.find('solids')}
     nodes = {m.get('name'): m for m in root.find('materials')}
     wanted = set(envelopes)
     found, vacuum, matter, materials = [], [], [], {}
+    holds = {}
+
+    def holds_envelope(name):
+        """Whether the volume `name` is an envelope or has one below it."""
+        if name not in holds:
+            holds[name] = name in vols and (_strip(name) in wanted or any(
+                holds_envelope(pv.find('volumeref').get('ref')) for pv in vols[name].findall('physvol')))
+        return holds[name]
 
     def walk(name, R, t, selected=False, material_parent=False):
         v = vols[name]
@@ -281,6 +323,8 @@ def read_gdml(gdml_path, envelopes, void=VOID_MATERIALS):
         selected |= is_envelope
         m = v.find('materialref').get('ref')
         nonvac = not any(s in _strip(m).lower() for s in void)
+        if is_envelope and nonvac:
+            raise ValueError(f'envelope {_strip(name)} is of the non-void material {_strip(m)}')
         if selected and (is_envelope or nonvac):
             if material_parent:
                 raise ValueError('nested selected material volumes are unsupported')
@@ -296,8 +340,14 @@ def read_gdml(gdml_path, envelopes, void=VOID_MATERIALS):
         if selected and nonvac and v.findall('physvol'):
             raise ValueError('nested selected material volumes are unsupported')
         for pv in v.findall('physvol'):
+            ref = pv.find('volumeref')
+            child = None if ref is None else ref.get('ref')
+            if not selected and not holds_envelope(child):
+                continue
+            if child not in vols:
+                raise ValueError(f'unsupported GDML placement under an envelope (assembly or file): {child}')
             r, p = placement(pv)
-            walk(pv.find('volumeref').get('ref'), R @ r, t+R @ p, selected, selected and nonvac)
+            walk(child, R @ r, t+R @ p, selected, selected and nonvac)
 
     walk(root.find('setup/world').get('ref'), np.eye(3), np.zeros(3))
     return found, vacuum, matter, materials

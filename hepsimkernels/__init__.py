@@ -5,8 +5,9 @@ NumPy references with JAX twins (float32 or float64, hepsimkernels.precision): e
 (eannihil), muon radiative losses (muradiative, muradiative_jax), electron slab propagation (eslab, eslab_jax,
 slab_jax), straight-line transport through GDML geometry (world, transport, crossings, geometry.annulus_jax),
 navigation in GDML geometry of signed convex pieces (gdml, navigator, navigator_jax) and exact analytic CSG navigation
-(csg, csg_jax), helix stepping in field maps (ehelix), decay kinematics (decays, decays_jax), deterministic material effects for track fits (fitmaterial,
-fitmaterial_jax: BTrk MatEnv / DetMaterial), and the materials they use (materials).
+(csg, csg_jax), helix stepping in field maps (ehelix), decay kinematics (decays, decays_jax), deterministic material
+effects for track fits (fitmaterial, fitmaterial_jax: BTrk MatEnv / DetMaterial), and the materials they use
+(materials).
 
 Device plumbing without physics (padded shapes, capacities, compile cache, memory-sized batches, the resident lane
 pool, constant hoisting, CSR expansion, recordable random streams, exact sums) is in hepsimkernels.device.
