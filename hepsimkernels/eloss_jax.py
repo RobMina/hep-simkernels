@@ -11,6 +11,8 @@ Same physics branches as eloss.py; the numpy module stays the default. How the e
     ionisation count after the continuous part is 8 a3 / (8 + a3) < 8, computed in closed form), so K = 32
     truncates with P < 1e-10.
 Materials: a Material (closed over, constants folded) or MatConsts (pytree of scalars or per-step arrays).
+delta_rate / delta_sum: delta electrons above a cut (eloss.delta_rate_per_mm, eloss.sample_deltas summed per track).
+sample_loss_rounds: the same sampler with its random rounds batched (no K-trip loop), paired to rounding.
 CLI: python3 -m hepsimkernels.eloss_jax --bench [--n N ...]  (default 1e5 and 1e6 steps)
 """
 from functools import partial
@@ -265,6 +267,185 @@ def sample_loss(key, mat, p, length, tcut, mass=MMU, K=K_POISSON, mean=None):
     mean: optional mean loss [MeV] replacing dE/dx(p) * length (the fluctuation width still uses p, length, tcut).
     """
     return _sample(key, consts(mat), p, length, tcut, jnp.asarray(mass, dprec.float_of(p)), K=K, mean=mean)
+
+
+# --- round-batched sampler -------------------------------------------------------------------------------------------
+# The same Urban/Gauss/Gamma physics, material constants, split(key, 9) layout, fold_in round streams, K-round capped
+# Poisson and Gamma rounds as _sample; only the scheduling changes, for GPUs: the random rounds are drawn in one batched
+# operation, the small Poisson PMF/CDF recurrence is fully unrolled, and compare/count/reduce run over the round axis
+# (no K-trip loop per call). Gamma proposals are evaluated in parallel and the first accepted round wins (the draws of
+# _gamma_fixed); a scalar condition skips the Gamma work when no lane needs it. The ionisation terms are summed by a
+# parallel reduction in the compute dtype (_sample sums them in a float64 loop), so the result is paired with
+# sample_loss to rounding, not bit for bit (float64: rtol 2e-12, atol 2e-13 MeV). Temporary storage O(K x batch).
+
+def _round_keys(key, rounds):
+    """fold_in(key, i) for i < rounds, vectorized (the round substreams of _sample, never split(key, rounds))."""
+    return jax.vmap(lambda i: jax.random.fold_in(key, i))(jnp.arange(rounds, dtype=jnp.int32))
+
+
+def _gamma_parallel(key, alpha, rounds=GAMMA_ROUNDS):
+    """_gamma_fixed's draws with the rounds evaluated at once: the first accepted round wins."""
+    dt = alpha.dtype
+    kb, kr = jax.random.split(key)
+    a1 = jnp.where(alpha < 1, alpha + 1, alpha)
+    d = a1 - 1.0 / 3.0
+    cc = 1.0 / jnp.sqrt(9 * d)
+    if rounds:
+        keys = jax.vmap(jax.random.split)(_round_keys(kr, rounds))
+        x = jax.vmap(lambda k: jax.random.normal(k, alpha.shape, dt))(keys[:, 0])
+        lu = jnp.log(jax.vmap(lambda k: jax.random.uniform(k, alpha.shape, dt, minval=dprec.tiny_of(dt)))(keys[:, 1]))
+        v = (1 + cc * x) ** 3
+        ok = (v > 0) & (lu < 0.5 * x * x + d - d * v + d * jnp.log(jnp.where(v > 0, v, 1.0)))
+        first = jnp.argmax(ok, axis=0)
+        val = jnp.take_along_axis(d * v, first[None], axis=0)[0]
+        val = jnp.where(jnp.any(ok, axis=0), val, d)
+    else:
+        val = d
+    ub = jax.random.uniform(kb, alpha.shape, dt, minval=dprec.tiny_of(dt))
+    return jnp.where(alpha < 1, val * ub ** (1 / jnp.where(alpha > 0, alpha, 1.0)), val)
+
+
+def _poisson_cdfs(lams, K=K_POISSON):
+    """CDF[j] = P(N <= j), j < K, in _sample's arithmetic order (an unrolled recurrence: no log-PMF, cumprod or
+    reassociated prefix sums, so near-boundary Poisson decisions are kept)."""
+    if K == 0:
+        return jnp.zeros((0,) + lams.shape, lams.dtype)
+    pmf0 = jnp.exp(-lams)
+
+    def cdf_step(carry, j):
+        pmf, cdf = carry
+        nxt = pmf * lams / (j + 1)
+        return (nxt, cdf + nxt), cdf
+
+    _, cdfs = lax.scan(cdf_step, (pmf0, pmf0), jnp.arange(K), unroll=K)
+    return cdfs
+
+
+def _poisson_ion(key, lams, uu, w3, w, K=K_POISSON):
+    """_sample's capped inverse-CDF Poisson counts and ionisation sum, rounds compared, drawn and reduced at once."""
+    if K == 0:
+        return jnp.zeros(lams.shape, jnp.int32), jnp.zeros(w3.shape, w3.dtype)
+    above = uu[None] > _poisson_cdfs(lams, K)
+    r = jax.vmap(lambda k: jax.random.uniform(k, w3.shape, w3.dtype))(_round_keys(key, K))
+    ion = jnp.sum(jnp.where(above[:, 2], w3 / (1 - w * r), 0.0), axis=0)
+    return jnp.sum(above, axis=0, dtype=jnp.int32), ion
+
+
+@partial(jax.jit, static_argnames=("K", "gamma_rounds"))   # shared kernel: dtype of its inputs
+def _sample_rounds(key, c, p, length, tcut, mass, K=K_POISSON, gamma_rounds=GAMMA_ROUNDS, mean=None):
+    dt = dprec.float_of(p)
+    p = jnp.asarray(p, dt)
+    p, length, tcut = jnp.broadcast_arrays(p, jnp.asarray(length, dt), jnp.asarray(tcut, dt))
+    c = MatConsts(*(jnp.broadcast_to(jnp.asarray(v, dt), p.shape) for v in c))
+    sh = p.shape
+    ks = jax.random.split(key, 9)
+    tkin, beta2, bg2, gam, tmax = kinematics(p, mass)
+    cut = jnp.minimum(tcut, tmax)
+    mean = _dedx(c, p, tcut, mass) * length if mean is None else jnp.broadcast_to(jnp.asarray(mean, dt), sh)
+    bohr = (mean >= _BOHR_MIN * cut) & (tmax <= 2 * cut)
+    siga = jnp.sqrt(jnp.clip((tmax / beta2 - 0.5 * cut) * TWOPI_MC2_RCL2 * length * c.ne, 0, None))
+    sn = mean / jnp.where(siga > 0, siga, 1)
+    gs = bohr & (sn >= 2)
+    gm = bohr & (sn < 2)
+    x_gs = _gauss_clipped(jax.random.uniform(ks[0], sh, dt), mean, siga ** 2)
+    neff = jnp.where(gm, sn * sn, 1.0)
+    x_gm = lax.cond(jnp.any(gm), lambda: mean * _gamma_parallel(ks[1], neff, gamma_rounds) / neff,
+                    lambda: jnp.zeros(sh, dt))
+    u = ~bohr & (mean >= _MINLOSS) & (cut > c.e0)
+    tc = jnp.where(u, cut, 1.0)
+    scaling = jnp.minimum(1 + 0.5e-3 / tc, 1.5)
+    ml = jnp.where(u, mean, 0.0) / scaling
+    w2 = jnp.where(tc > c.I, jnp.log(2 * ME * beta2 * gam ** 2) - beta2, 0.0)
+    lnI, lne1, lne2 = jnp.log(c.I), jnp.log(c.e1), jnp.log(c.e2)
+    ok = (tc > c.I) & (w2 > lnI)
+    full = ok & (w2 > lne2)
+    C = ml * (1 - _RATE) / jnp.where(w2 > lnI, w2 - lnI, 1)
+    a1 = jnp.where(full, C * c.f1 * (w2 - lne1) / c.e1, jnp.where(ok, ml * (1 - _RATE) / c.e1, 0.0))
+    a2 = jnp.where(full, C * c.f2 * (w2 - lne2) / c.e2, 0.0)
+    small = ok & (a1 < _A0)
+    fwnow = jnp.where(small, 0.5 + (_FW - 0.5) * jnp.sqrt(jnp.clip(a1, 0, None) / _A0), _FW)
+    e1 = jnp.where(ok, c.e1 * fwnow, c.e1)
+    a1 = jnp.where(ok, a1 / fwnow, a1)
+    e2 = c.e2
+    w1 = tc / c.e0
+    lw1 = jnp.log(jnp.where(w1 > 1, w1, 2.0))
+    a3 = _RATE * ml * (tc - c.e0) / (c.e0 * tc * lw1)
+    a3 = jnp.where(a1 + a2 <= 0, a3 / _RATE, a3)
+    cont1, cont2 = a1 > _NMAXCONT, a2 > _NMAXCONT
+    eav = jnp.where(cont1, a1 * e1, 0.0) + jnp.where(cont2, a2 * e2, 0.0)
+    s2 = jnp.where(cont1, a1 * e1 * e1, 0.0) + jnp.where(cont2, a2 * e2 * e2, 0.0)
+    lam1 = jnp.where(cont1 | (a1 <= 0), 0.0, a1)
+    lam2 = jnp.where(cont2 | (a2 <= 0), 0.0, a2)
+    alfa, alfa1, namean, p3 = _ion_split(a3, w1)
+    eav3 = namean * c.e0 * alfa1
+    s23 = c.e0 * c.e0 * namean * (alfa - alfa1 * alfa1)
+    w3 = alfa * c.e0
+    has = tc > w3
+    w = jnp.where(has, (tc - w3) / tc, 0.0)
+    lam3 = jnp.where(has, jnp.clip(p3, 0, None), 0.0)
+    uu = jax.random.uniform(ks[2], (3,) + sh, dt)
+    kk, ion = _poisson_ion(ks[3], jnp.stack([lam1, lam2, lam3]), uu, w3, w, K)
+    rx = jax.random.uniform(ks[4], (2,) + sh, dt)
+    loss = jnp.where(kk[0] > 0, ((kk[0] + 1) - 2 * rx[0]) * e1, 0.0)
+    loss = loss + jnp.where(kk[1] > 0, ((kk[1] + 1) - 2 * rx[1]) * e2, 0.0)
+    loss = loss + jnp.where(s2 > 0, _gauss_clipped(jax.random.uniform(ks[5], sh, dt), eav, s2), 0.0)
+    loss = loss + ion
+    loss = loss + jnp.where(s23 > 0, _gauss_clipped(jax.random.uniform(ks[6], sh, dt), eav3,
+                                                    jnp.where(s23 > 0, s23, 0.0)), 0.0)
+    out = jnp.where(gs, x_gs, jnp.where(gm, x_gm, mean))
+    return jnp.where(u, loss * scaling, out).astype(dt)
+
+
+def sample_loss_rounds(key, mat, p, length, tcut, mass=MMU, K=K_POISSON, mean=None):
+    """sample_loss with the random rounds batched (see the section comment): the same draws, paired to rounding. Same
+    arguments; usable as transport_jax.slab_loss(sampler=) and StepTransport(sampler=)."""
+    return _sample_rounds(key, consts(mat), p, length, tcut, jnp.asarray(mass, dprec.float_of(p)), K=K, mean=mean)
+
+
+# --- delta electrons above a cut --------------------------------------------------------------------------------------
+
+def delta_rate(mat, p, tcut, mass=MMU):
+    """Mean number of delta electrons with T in [tcut, tmax] per mm: eloss.delta_rate_per_mm on the device (the total
+    energy from p directly, sqrt(p^2 + m^2)). mat: Material or MatConsts."""
+    c = consts(mat)
+    dt = dprec.float_of(p)
+    p, tcut, mass = jnp.asarray(p, dt), jnp.asarray(tcut, dt), jnp.asarray(mass, dt)
+    _, beta2, _, _, tmax = kinematics(p, mass)
+    tot = jnp.sqrt(p * p + mass ** 2)
+    t2 = jnp.where(tmax > tcut, tmax, 2 * tcut)
+    integral = (1 / tcut - 1 / t2) - beta2 / tmax * jnp.log(t2 / tcut) + (t2 - tcut) / (2 * tot * tot)
+    return jnp.where(tmax > tcut, TWOPI_MC2_RCL2 * c.ne / beta2 * integral, 0.)
+
+
+def delta_sum(key, mat, p, length, tcut, mass=MMU, batch=32):
+    """Summed kinetic energy [MeV] of the delta electrons above tcut along `length` [mm] per track: the device twin of
+    eloss.sample_deltas followed by a per-track sum. A Poisson count (no cap), then 1/T^2 proposals with the
+    spin-1/2 rejection weight (1 - beta^2 T/Tmax + T^2/(2E^2)) drawn `batch` at a time per track until every track
+    has its count (no tail cap). Same law as sample_deltas, other random numbers."""
+    dt = dprec.float_of(p)
+    p, tcut, mass = jnp.asarray(p, dt), jnp.asarray(tcut, dt), jnp.asarray(mass, dt)
+    p, length = jnp.broadcast_arrays(p, jnp.asarray(length, dt))
+    _, beta2, _, _, tmax = kinematics(p, mass)
+    tot = jnp.sqrt(p * p + mass ** 2)
+    kn, ke = jax.random.split(key)
+    count = jax.random.poisson(kn, jnp.maximum(delta_rate(mat, p, tcut, mass) * length, 0.), dtype=jnp.int32)
+
+    def cond(state):
+        return jnp.any(state[0] < count)
+
+    def body(state):
+        done, energy, stream = state
+        stream, kr, ka = jax.random.split(stream, 3)
+        shape = (batch,) + p.shape
+        r = jax.random.uniform(kr, shape, dt)
+        value = tcut * tmax / (tmax * (1 - r) + tcut * r)
+        weight = 1 - beta2 * value / tmax + value * value / (2 * tot * tot)
+        accept = jax.random.uniform(ka, shape, dt) * (1 + tmax * tmax / (2 * tot * tot)) <= weight
+        take = accept & (jnp.cumsum(accept, axis=0) <= (count - done)[None])
+        energy = energy + jnp.sum(jnp.where(take, value, 0.), axis=0)
+        return done + jnp.sum(take, axis=0, dtype=done.dtype), energy, stream
+
+    return lax.while_loop(cond, body, (jnp.zeros_like(count), jnp.zeros_like(p), ke))[1]
 
 
 def _bench(n, reps=3):
