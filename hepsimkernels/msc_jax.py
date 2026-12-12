@@ -14,6 +14,14 @@ transport_jax already has the cumulative Highland increment (highland_var_increm
   * thin_layer: a thin layer crossed in one go: sliced Urban loss and one Highland kick at the geometric-mean
     momentum.
 
+The band form of a whole crossing scattered at once (a column binned in bands along the track, each band with its x/X0
+and lever arm to the end):
+
+  * band_moments: angle-displacement covariance (syt, syy) of a crossing from the band weights and lever arms;
+  * band_kink: the correlated (angle, displacement) from given normals, the width and that covariance;
+  * to_plane: the straight line to a plane, kinked there, and the kinked line back onto the plane;
+  * band_scatter: the three with the one-shot Highland width at |p| on the summed x/X0 and x/X0 band weights.
+
 The kernels compute in the dtype of their inputs (no precision registration: no untyped array creators here), so they
 serve float32 and float64 chains alike. Angles in rad, momenta in MeV/c, lengths in mm.
 """
@@ -127,6 +135,57 @@ def _orthonormal(u):
     e1 = jnp.cross(u, a)
     e1 = e1 / jnp.linalg.norm(e1, axis=1, keepdims=True)
     return e1, jnp.cross(u, e1)
+
+
+def band_moments(theta0, w, bh, blen=None):
+    """Angle-displacement covariance per plane of a crossing binned in K bands [B, K]: weights w (the share of the
+    variance in each band, summing to 1), lever arms bh (band to the crossing's end) and, optionally, band lengths blen
+    (the spread of the scattering points inside a band, uniform: + L^2/12). With stt = theta0^2: syt = stt sum w bh,
+    syy = stt sum w (bh^2 [+ blen^2 / 12]). Returns (syt, syy)."""
+    stt = theta0 ** 2
+    syt = stt * (w * bh).sum(1)
+    syy = stt * (w * bh ** 2).sum(1)
+    if blen is not None:
+        syy = syy + stt * (w * blen ** 2).sum(1) / 12
+    return syt, syy
+
+
+def band_kink(zt, zy, theta0, syt, syy):
+    """Correlated (dth [B, 2], dy [B, 2]) from normals zt, zy [B, 2]: var(dth) = theta0^2, cov(dth, dy) = syt,
+    var(dy) = syy per plane (band_moments)."""
+    dth = zt * theta0[:, None]
+    dy = zt * (syt / jnp.maximum(theta0, 1e-30))[:, None]
+    dy = dy + zy * jnp.sqrt(jnp.maximum(syy - syt ** 2 / jnp.maximum(theta0 ** 2, 1e-30), 0.))[:, None]
+    return dth, dy
+
+
+def to_plane(o, d, dth, dy, plane, axis=1):
+    """Lines o + s d to the plane x[axis] = plane, kinked there (displacement dy and angles dth in the two planes
+    transverse to d, the frame of transport_jax.kick), and the kinked line taken back onto the plane. Returns (point on
+    the plane, new unit direction, path to it: the straight length less the step back)."""
+    length = (o[:, axis] - plane) / -d[:, axis]
+    ref = jnp.where(jnp.abs(d[:, :1]) < .9, jnp.array([1., 0., 0.], d.dtype), jnp.array([0., 0., 1.], d.dtype))
+    u = jnp.cross(d, ref)
+    u = u / jnp.linalg.norm(u, axis=1)[:, None]
+    v = jnp.cross(d, u)
+    end = o + d * length[:, None] + u * dy[:, :1] + v * dy[:, 1:]
+    dn = d + u * jnp.tan(dth[:, :1]) + v * jnp.tan(dth[:, 1:])
+    dn = dn / jnp.linalg.norm(dn, axis=1)[:, None]
+    back = (end[:, axis] - plane) / dn[:, axis]
+    return end - dn * back[:, None], dn, length - back
+
+
+def band_scatter(zt, zy, o, d, p, plane, xx0, bh, mass=eloss.MMU, axis=1):
+    """A crossing of K bands [B, K] (x/X0 xx0, lever arms bh to the plane) scattered at once onto the plane
+    x[axis] = plane: Highland (highland_theta0) at |p| on the summed x/X0, the bands weighted by their x/X0, the kink
+    from normals zt, zy [B, 2] (band_kink), to_plane. Computes in the inputs' dtype. Returns to_plane's (point,
+    direction, path)."""
+    total = xx0.sum(1)
+    theta0 = highland_theta0(p, total, mass)
+    w = xx0 / jnp.maximum(total[:, None], 1e-30)
+    syt, syy = band_moments(theta0, w, bh)
+    dth, dy = band_kink(zt, zy, theta0, syt, syy)
+    return to_plane(o, d, dth, dy, plane, axis)
 
 
 def thin_layer(key, c, x0_mm, p, u, length, active, n_slices=4, tcut=1.0, msc=True, mass=eloss.MMU, t_stop=0.1):
