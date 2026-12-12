@@ -9,8 +9,8 @@
 
 A field is a constant 3-vector [T], a callable B(x) -> (n, 3), or an object with evaluate(x) -> (B (n, 3), covered
 (n,)) such as field_jax.FieldBank; positions in mm, momenta in MeV/c, q in units of e. The kernels compute in the
-dtype of their inputs (as eslab_jax, which uses helix and to_plane for its field steps). Bit-for-bit, helix and
-to_plane are the eslab_jax kernels they replace, and rk4 the field steps of the beam and cosmic chains it replaces.
+dtype of their inputs (as eslab_jax, which uses helix and to_plane for its field steps); helix and to_plane are,
+bit for bit, the eslab_jax kernels they replace.
 """
 import jax
 import jax.numpy as jnp
@@ -170,6 +170,7 @@ def propagate(field, x, u, p, q, h, z_stop, s_max, max_steps=None):
     Returns (positions, directions, path lengths, reached)."""
     n, dt = x.shape[0], x.dtype
     p = jnp.broadcast_to(jnp.asarray(p, dt), (n,))
+    q = jnp.asarray(q, dt)                 # inputs in x's dtype: a float64 p or q must not widen a float32 loop
     smax = jnp.broadcast_to(jnp.asarray(s_max, dt), (n,))
     zs = jnp.broadcast_to(jnp.asarray(z_stop, dt), (n,))
     if max_steps is None:
@@ -214,7 +215,11 @@ def propagate_to_planes(field, x, u, p, q, z, origin, inner, outer, active, *, s
     z = jnp.asarray(z, dt)
     origin = jnp.asarray(origin, dt)
     inner, outer = jnp.asarray(inner, dt), jnp.asarray(outer, dt)
+    p = jnp.broadcast_to(jnp.asarray(p, dt), (n,))
+    q = jnp.asarray(q, dt)                 # inputs in x's dtype: a float64 p, q or speed must not widen a float32 loop
     timed = speed is not None
+    if timed:
+        speed = jnp.asarray(speed, dt)
 
     def fld(pos):
         return evaluate(field, pos)[0]

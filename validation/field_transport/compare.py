@@ -85,6 +85,7 @@ def run(out: Path) -> int:
     # 1. bank twin
     rng = np.random.default_rng(2)
     x = rng.uniform([-2200, -2200, -3200], [2200, 2200, 7200], (1_000_000, 3))
+    x = np.asarray(x, dt).astype(float)      # the points the device sees (float32 rounding cannot switch maps)
     b, cov = bank.evaluate(x)
     bj, covj = jax.jit(dev.evaluate)(jnp.asarray(x, dt))
     d = float(np.abs(np.asarray(bj, float) - b).max())

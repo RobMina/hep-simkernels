@@ -362,6 +362,29 @@ from hepsimkernels import materials as M
 pn, un, st = MJ.thin_layer(jax.random.PRNGKey(1), M.ALUMINIUM, 89.0, jnp.full(100, 300.0, jnp.float32), jnp.tile(jnp.array([0, 0, 1.0], jnp.float32), (100, 1)),
                            jnp.full(100, 2.0, jnp.float32), jnp.ones(100, bool))
 assert pn.dtype == jnp.float32 and un.dtype == jnp.float32
+pn, un, st = MJ.thin_layer(jax.random.PRNGKey(1), M.ALUMINIUM, np.float64(89.0), jnp.full(100, 300.0, jnp.float32),
+                           jnp.tile(jnp.array([0, 0, 1.0], jnp.float32), (100, 1)), np.full(100, 2.0), jnp.ones(100, bool))
+assert pn.dtype == jnp.float32 and un.dtype == jnp.float32          # float64 length and x0 do not widen the layer
+# the while-loop kernels in float32, fed float64 host p, q and speed (which must not widen the loop carry)
+qv = np.where(np.arange(2000) % 2 == 0, -1.0, 1.0)
+x32p, u32p, s32p, r32p = HJ.propagate(f32, jnp.asarray(x, jnp.float32), jnp.asarray(u, jnp.float32), p, qv, 10.0,
+                                      400.0, 3000.0)
+assert x32p.dtype == jnp.float32 and s32p.dtype == jnp.float32
+x64p, _, s64p, r64p = HJ.propagate(f64, jnp.asarray(x), jnp.asarray(u), jnp.asarray(p), jnp.asarray(qv), 10.0, 400.0,
+                                   3000.0)
+both = np.asarray(r32p) & np.asarray(r64p)
+assert (np.asarray(r32p) != np.asarray(r64p)).mean() < 1e-2 and both.sum() > 100
+assert np.quantile(np.abs(np.asarray(x32p, float)[both] - np.asarray(x64p)[both]), 0.99) < 0.5
+z, origin = np.array([200.0, 400.0]), np.zeros((2, 3))
+kw = dict(step_mm=10.0, path_limit_mm=3000.0, radius_limit_mm=2000.0, max_steps=400)
+o32 = HJ.propagate_to_planes(f32, jnp.asarray(x, jnp.float32), jnp.asarray(u, jnp.float32), p, qv, z, origin,
+                             np.zeros(2), np.full(2, 1500.0), jnp.ones(2000, bool), speed=np.full(2000, 299.792458),
+                             t0=np.zeros(2000), **kw)
+assert o32["position"].dtype == jnp.float32 and o32["time"].dtype == jnp.float32 and o32["path"].dtype == jnp.float32
+o64 = HJ.propagate_to_planes(f64, jnp.asarray(x), jnp.asarray(u), jnp.asarray(p), jnp.asarray(qv), z, origin,
+                             np.zeros(2), np.full(2, 1500.0), jnp.ones(2000, bool), speed=np.full(2000, 299.792458),
+                             t0=np.zeros(2000), **kw)
+assert (np.asarray(o32["plane"]) == np.asarray(o64["plane"])).mean() > 0.99 and np.asarray(o64["found"]).sum() > 100
 print("ok")
 '''
 
