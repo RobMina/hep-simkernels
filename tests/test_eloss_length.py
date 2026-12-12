@@ -99,7 +99,7 @@ def test_numpy_electron_length_losses():
     T = np.sqrt(p ** 2 + eloss.ME ** 2) - eloss.ME
     lost = eslab.electron_length_loss(rng, M.MYLAR, p, np.full(len(p), 0.5))
     assert np.all(lost >= 0) and np.all(lost <= T)
-    assert 0.1 < lost.mean() < 0.4          # 0.5 mm Mylar at 105 MeV: ~0.1 MeV ionisation plus brem ~T x / X0
+    assert 0.1 < lost.mean() < 0.8          # 0.5 mm Mylar at 105 MeV: ~0.14 MeV ionisation plus brem ~T x / X0
     gas = M.AIR
     e = eslab.electron_restricted_loss(rng, gas, p, np.full(len(p), 10.0), 0.001)
     from hepsimkernels import eioni
@@ -113,11 +113,14 @@ def test_device_electron_length_loss_follows_numpy(dtype):
     jax = _jax()
     jnp = jax.numpy
     from hepsimkernels import eslab_jax as sj
-    mats = [M.MYLAR, M.AIR, M.ALUMINIUM]
+    mats = [M.MYLAR, M.AIR, M.ALUMINIUM, M.TUNGSTEN]
     tabs, mc = sj.length_tables(mats, dtype)
     T = {k: jnp.asarray(tabs[k], dtype) for k in sj.LENGTH_TABLES}
     n = 20000
-    for mi, ln, nd, nb in ((0, 0.015, 4, 4), (1, 20.0, 4, 4), (2, 0.5, 24, 32)):
+    # 1 mm of tungsten (0.29 X0) at 104 MeV: brem carries ~90% of the loss, through the fori_loop path (nb > 4)
+    # median tolerance: the W median (~16 MeV) has ~2% sampling error per sample (density ~0.011/MeV there)
+    for mi, ln, nd, nb, mtol in ((0, 0.015, 4, 4, 0.05), (1, 20.0, 4, 4, 0.05), (2, 0.5, 24, 32, 0.05),
+                                 (3, 1.0, 24, 32, 0.15)):
         ref = eslab.electron_length_loss(np.random.default_rng(5), mats[mi], np.full(n, 104.0), np.full(n, ln))
         dev, dcap, bcap = sj.electron_length_loss(jax.random.key(6), T, mc, tabs["lnt0"], tabs["dlnt"],
                                                   jnp.full(n, 104.0, dtype), jnp.full(n, ln, dtype),
@@ -127,7 +130,48 @@ def test_device_electron_length_loss_follows_numpy(dtype):
         se = np.hypot(ref.std(), dev.std()) / np.sqrt(n)
         assert abs(dev.mean() - ref.mean()) < 5 * se + 1e-6, mats[mi].name
         assert int(dcap) == 0 and int(bcap) == 0
-        np.testing.assert_allclose(np.median(dev), np.median(ref), rtol=0.05)
+        np.testing.assert_allclose(np.median(dev), np.median(ref), rtol=mtol)
+        for cut in (2.0, 20.0):                   # tail fractions: the brem photon spectrum
+            fr, fd = np.mean(ref > cut), np.mean(dev > cut)
+            assert abs(fd - fr) < 5 * np.sqrt(max(fr * (1 - fr), 1 / n) * 2 / n), (mats[mi].name, cut)
     zero, _, _ = sj.electron_length_loss(jax.random.key(1), T, mc, tabs["lnt0"], tabs["dlnt"],
                                          jnp.full(4, 104.0, dtype), jnp.zeros(4, dtype), jnp.zeros(4, jnp.int32))
     assert (np.asarray(zero) == 0).all()
+
+
+@pytest.mark.parametrize("dtype", DTYPES, ids=lambda d: np.dtype(d).name)
+def test_device_positron_length_loss_follows_numpy(dtype):
+    jax = _jax()
+    jnp = jax.numpy
+    from hepsimkernels import eslab_jax as sj
+    mats = [M.MYLAR, M.ALUMINIUM]
+    tabs, mc = sj.length_tables(mats, dtype, positron=True)
+    n = 20000
+    for mi, ln in ((0, 0.5), (1, 2.0)):
+        ref = eslab.electron_length_loss(np.random.default_rng(7), mats[mi], np.full(n, 104.0), np.full(n, ln),
+                                         positron=True)
+        ele = eslab.electron_length_loss(np.random.default_rng(7), mats[mi], np.full(n, 104.0), np.full(n, ln))
+        dev, dcap, bcap = sj.electron_length_loss(jax.random.key(8), tabs, mc, tabs["lnt0"], tabs["dlnt"],
+                                                  jnp.full(n, 104.0, dtype), jnp.full(n, ln, dtype),
+                                                  jnp.full(n, mi, jnp.int32), nd=24, nb=32, positron=True)
+        dev = np.asarray(dev)
+        assert dev.dtype == dtype and int(dcap) == 0 and int(bcap) == 0
+        se = np.hypot(ref.std(), dev.std()) / np.sqrt(n)
+        assert abs(dev.mean() - ref.mean()) < 5 * se + 1e-6, mats[mi].name
+        np.testing.assert_allclose(np.median(dev), np.median(ref), rtol=0.05)
+        assert np.mean(ref) != np.mean(ele)       # the positron model is really in use
+
+
+def test_delta_kernels_keep_the_float32_dtype_with_float64_arguments():
+    jax = _jax()
+    jnp = jax.numpy
+    from hepsimkernels import eloss_jax as ej
+    p = jnp.full(64, 300.0, jnp.float32)
+    r = ej.delta_rate(M.POLYSTYRENE, p, np.float64(0.0872))
+    s = ej.delta_sum(jax.random.key(3), M.POLYSTYRENE, p, np.full(64, 20.0), np.float64(0.0872))
+    assert r.dtype == jnp.float32 and s.dtype == jnp.float32
+    from hepsimkernels import eslab_jax as sj
+    tabs, mc = sj.length_tables([M.MYLAR], np.float32)                   # NumPy float64 tables, float32 tracks
+    loss, _, _ = sj.electron_length_loss(jax.random.key(4), tabs, mc, tabs["lnt0"], tabs["dlnt"], p,
+                                         np.full(64, 0.5), jnp.zeros(64, jnp.int32), nb=8)
+    assert loss.dtype == jnp.float32

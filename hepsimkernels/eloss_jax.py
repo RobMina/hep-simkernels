@@ -12,7 +12,7 @@ Same physics branches as eloss.py; the numpy module stays the default. How the e
     truncates with P < 1e-10.
 Materials: a Material (closed over, constants folded) or MatConsts (pytree of scalars or per-step arrays).
 delta_rate / delta_sum: delta electrons above a cut (eloss.delta_rate_per_mm, eloss.sample_deltas summed per track).
-sample_loss_rounds: the same sampler with its random rounds batched (no K-trip loop; GPU scheduling), paired to rounding.
+sample_loss_rounds: the same sampler with its random rounds batched (no K-trip loop), paired to rounding.
 CLI: python3 -m hepsimkernels.eloss_jax --bench [--n N ...]  (default 1e5 and 1e6 steps)
 """
 from functools import partial
@@ -409,7 +409,7 @@ def delta_rate(mat, p, tcut, mass=MMU):
     energy from p directly, sqrt(p^2 + m^2)). mat: Material or MatConsts."""
     c = consts(mat)
     dt = dprec.float_of(p)
-    p = jnp.asarray(p, dt)
+    p, tcut, mass = jnp.asarray(p, dt), jnp.asarray(tcut, dt), jnp.asarray(mass, dt)
     _, beta2, _, _, tmax = kinematics(p, mass)
     tot = jnp.sqrt(p * p + mass ** 2)
     t2 = jnp.where(tmax > tcut, tmax, 2 * tcut)
@@ -423,11 +423,12 @@ def delta_sum(key, mat, p, length, tcut, mass=MMU, batch=32):
     spin-1/2 rejection weight (1 - beta^2 T/Tmax + T^2/(2E^2)) drawn `batch` at a time per track until every track
     has its count (no tail cap). Same law as sample_deltas, other random numbers."""
     dt = dprec.float_of(p)
-    p = jnp.asarray(p, dt)
+    p, tcut, mass = jnp.asarray(p, dt), jnp.asarray(tcut, dt), jnp.asarray(mass, dt)
+    p, length = jnp.broadcast_arrays(p, jnp.asarray(length, dt))
     _, beta2, _, _, tmax = kinematics(p, mass)
     tot = jnp.sqrt(p * p + mass ** 2)
     kn, ke = jax.random.split(key)
-    count = jax.random.poisson(kn, jnp.maximum(delta_rate(mat, p, tcut, mass) * length, 0.), dtype=jnp.int64)
+    count = jax.random.poisson(kn, jnp.maximum(delta_rate(mat, p, tcut, mass) * length, 0.), dtype=jnp.int32)
 
     def cond(state):
         return jnp.any(state[0] < count)
@@ -441,7 +442,8 @@ def delta_sum(key, mat, p, length, tcut, mass=MMU, batch=32):
         weight = 1 - beta2 * value / tmax + value * value / (2 * tot * tot)
         accept = jax.random.uniform(ka, shape, dt) * (1 + tmax * tmax / (2 * tot * tot)) <= weight
         take = accept & (jnp.cumsum(accept, axis=0) <= (count - done)[None])
-        return done + jnp.sum(take, axis=0), energy + jnp.sum(jnp.where(take, value, 0.), axis=0), stream
+        energy = energy + jnp.sum(jnp.where(take, value, 0.), axis=0)
+        return done + jnp.sum(take, axis=0, dtype=done.dtype), energy, stream
 
     return lax.while_loop(cond, body, (jnp.zeros_like(count), jnp.zeros_like(p), ke))[1]
 

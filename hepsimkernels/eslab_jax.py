@@ -961,23 +961,25 @@ def electron_length_loss(key, tables, mc, lnt0, dlnt, p, ln, col, cut=eslab.LENG
                          positron=False, unroll=False):
     """eslab.electron_length_loss for (track, material) pairs on the device: p, ln [m] (ln 0: no loss), col [m]
     material index into tables (length_tables, built for the same cut and positron flag) and mc. Continuous (Urban
-    with the e+- largest transfer), up to nd deltas (Poisson count at the start energy) and nb brem photons (free paths
-    at the running energy, inverse-CDF photon energy) above cut. positron: Bhabha delta spectrum and the positron
-    tables (annihilation in flight is not sampled); the Urban fluctuation of the continuous part keeps the electron's
-    largest transfer T/2 for both charges, as the reference port. unroll: the samplers' fixed-trip loops unrolled (same draws). Returns (loss [m] capped at
-    T, number of pairs whose delta count passed nd, number still emitting after nb photons). Computes in p's dtype."""
-    Tb = tables
-    dt = p.dtype
+    with the e+- largest transfer: T/2, or T for positrons), up to nd deltas (Poisson count at the start energy) and
+    nb brem photons (free paths at the running energy, inverse-CDF photon energy) above cut. positron: Bhabha deltas
+    and the positron tables (annihilation in flight is not sampled). unroll: the samplers' fixed-trip loops unrolled
+    (same draws). Returns (loss [m] capped at T, number of pairs whose delta count passed nd, number still emitting
+    after nb photons). Computes in p's dtype (dprec.float_of); the tables are cast to it."""
+    dt = dprec.float_of(p)
+    Tb = {k: jnp.asarray(v, dt) for k, v in tables.items() if k in LENGTH_TABLES}
+    p = jnp.asarray(p, dt)
+    pos = bool(positron)
     T = jnp.sqrt(p * p + ME * ME) - ME
     on = ln > 0
-    lnz = jnp.where(on, ln, 0.0)
-    k = jax.random.split(key, 6)
+    lnz = jnp.where(on, jnp.asarray(ln, dt), 0.0)
+    k = jax.random.split(key, 6)                    # 6 keys, 4 used: the key layout of the tracker stepper it replaces
     mean = interp_lnt(Tb["dedx"], lnt0, dlnt, T, col) * lnz
     mcp = eloss_jax.MatConsts(*(f[col] for f in mc))
-    lost = eloss_jax.sample_loss_electron(k[0], mcp, T, lnz, cut, mean, unroll=unroll)   # largest transfer T/2 (both)
+    lost = eloss_jax.sample_loss_electron(k[0], mcp, T, lnz, cut, mean, pos, unroll=unroll)
     lost = jnp.where(on, lost, 0.0)
     # deltas: Poisson count of transfers above cut at the start energy
-    dok = on & (T > 2 * cut)
+    dok = on & (T > (1 if pos else 2) * cut)
     lam = jnp.where(dok, interp_lnt(Tb["sig_d"], lnt0, dlnt, T, col) * lnz, 0.0)
     u = jax.random.uniform(k[1], ln.shape, dt)
     pmf = jnp.exp(-lam)
@@ -990,7 +992,7 @@ def electron_length_loss(key, tables, mc, lnt0, dlnt, p, ln, col, cut=eslab.LENG
         cdf = cdf + pmf
     dcap = jnp.sum(dok & (u > cdf))
     Td = jnp.where(dok, T, 4 * cut + 1.0)
-    de = _sample_delta(k[2], jnp.broadcast_to(Td, (nd,) + Td.shape), cut, bool(positron), dt,
+    de = _sample_delta(k[2], jnp.broadcast_to(Td, (nd,) + Td.shape), cut, pos, dt,
                        REJECT_ROUNDS if unroll else False)                        # all nd at once
     lost = lost + jnp.sum(jnp.where(cnt[None] > jnp.arange(nd)[:, None], de, 0.0), 0)
     # brem photons along the length, the energy reduced after each one (ebrem.sample_along)
