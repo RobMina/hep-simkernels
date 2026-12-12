@@ -6,6 +6,8 @@
     coverage and an increment ("relative") mode for float32 transport;
   * propagate: vacuum transport to a z plane in helix steps with the field at the step midpoint (ehelix.propagate);
   * propagate_to_planes: all lanes to the first forward crossing of any of N annular z planes.
+  * axis_circle, to_z_uniform_bz: the transverse circle about an axis point and the closed-form uniform-Bz helix to a
+    z plane (ehelix.axis_circle, ehelix.to_z_uniform_bz).
 
 A field is a constant 3-vector [T], a callable B(x) -> (n, 3), or an object with evaluate(x) -> (B (n, 3), covered
 (n,)) such as field_jax.FieldBank; positions in mm, momenta in MeV/c, q in units of e. The kernels compute in the
@@ -16,12 +18,30 @@ import jax
 import jax.numpy as jnp
 from jax import lax
 
+from . import ehelix
+
 jax.config.update("jax_enable_x64", True)   # 64-bit indices and the float64 mode; floats follow the inputs
 
 K = 0.299792458               # MeV/c per (T mm), as ehelix.K
 K_FIELD = K                   # eslab_jax's name
 SCAN_UNROLL = 4               # with unroll: sub-arcs of to_plane taken before its scan loop
 UNROLL = 8                    # with unroll=True: loop iterations per trip of the fixed-trip loops
+
+
+def axis_circle(x, p, axis_xy, bz, q=-1.0):
+    """ehelix.axis_circle on the device: (R, rc) of the transverse circle about the axis point axis_xy."""
+    pt = jnp.hypot(p[:, 0], p[:, 1])
+    R = pt / (K * jnp.abs(bz))
+    s = jnp.sign(q * bz)
+    ptn = jnp.maximum(pt, 1e-12)
+    cx = x[:, 0] - axis_xy[0] + s * R * p[:, 1] / ptn
+    cy = x[:, 1] - axis_xy[1] - s * R * p[:, 0] / ptn
+    return R, jnp.hypot(cx, cy)
+
+
+def to_z_uniform_bz(x, u, p, bz, z_plane, q=-1.0):
+    """ehelix.to_z_uniform_bz on the device."""
+    return ehelix.to_z_uniform_bz(x, u, p, bz, z_plane, q, xp=jnp)
 
 
 def _unroll(on):
