@@ -4,11 +4,13 @@ A charged track crosses material along straight segments; the scattering accumul
 kink at its end: a correlated (angle, displacement) pair in the two planes transverse to the track (kink_core), the
 displacement from the material's own x/X0-weighted lever-arm moments along the segment, plus optionally the
 single-scattering tail (group_tail). Energy is lost per material (transport.slab_loss). A segment holding more than
-kink_xx0 of material is split (split_length) so each kink holds at most about kink_xx0. The geometry is any column
-callable: column(o, d, seg, moments) -> {material name: path [n]} or, with moments, {name: (path, int s ds,
-int s^2 ds)} per row (s from o along d), e.g. world.CoaxialShells.column or world.SignedPieceSet.column.
+kink_xx0 of material is split (split_length) at the first of split_probes equal fractions holding kink_xx0, so a kink
+holds kink_xx0 plus at most one fraction's material. The geometry is any column callable called as
+column(o, d, seg, moments=...) -> {material name: path [n]} or, with moments=True, {name: (path, int s ds,
+int s^2 ds)} per row (s from o along d), e.g. world.CoaxialShells.column or world.SignedPieceSet.column. The loss and
+tail models are the muon's (slab_loss, chi_c2); mass enters the kinematics and Highland.
 
-    kink_core       correlated Gaussian kink from a variance and lever-arm moments (twin of msc_jax.kink_core)
+    kink_core       correlated Gaussian kink from a variance and lever-arm moments
     group_tail      single-scattering tail of kink groups (nuclear per material with its form factor, and electrons)
     slab_group      one slab of one material crossed as a single kink group (validation against slab references)
     p_of_t          |p| from kinetic energy with a floor
@@ -33,8 +35,8 @@ def p_of_t(tk, mass=eloss.MMU, floor=T_FLOOR):
 def kink_core(rng, V, w1, w2):
     """Correlated kink (dth [n, 2], dy [n, 2], sigma [n]): per plane var(dth) = V, cov(dth, dy) = V w1, var(dy) = V w2,
     with w1, w2 the lever-arm moments of the scattering along the kink (mean distance to the kink end and its second
-    moment). Draws z_t then z_y (standard normals [n, 2] each); the arithmetic of msc_jax.kink_core, so NumPy and
-    device kinks agree for the same normals. transport.msc_sample is the same law in the (e1, e2) form."""
+    moment). Draws z_t then z_y (standard normals [n, 2] each); a device twin with this arithmetic agrees for the same
+    normals. transport.msc_sample is the same law in the (e1, e2) form."""
     a = np.sqrt(V)
     b = np.sqrt(np.clip(V * w2 - (V * w1) ** 2 / np.maximum(V, 1e-30), 0, None))
     z_t = rng.standard_normal((len(V), 2))
@@ -77,8 +79,10 @@ def _cap(dth, dy, kink_max):
 
 def slab_group(rng, mat, length_mm, p, tail=True, tail_k=None, mass=eloss.MMU):
     """One slab of `mat` (length_mm at normal incidence, entry |p| p [n]) crossed as one kink group at its exit face:
-    sampled loss (transport.slab_loss), Highland on its x/X0 at the exit |p|, lever arm at the slab midpoint, the tail.
-    Returns (alive, p_exit, dth [n, 2], dy [n, 2]). One unsplit group, not a multi-kink slab traversal."""
+    sampled loss (transport.slab_loss), Highland on its x/X0 at the exit |p|, the tail, and a point lever arm at the
+    slab midpoint (w2 = (L/2)^2, as stepping code treats a lone segment; not the PDG uniform-slab L^2/3). mat: a
+    Material. Returns (alive, p_exit, dth [n, 2], dy [n, 2]); stopped tracks keep their sampled kink (alive says which
+    stopped). One unsplit group, not a multi-kink slab traversal."""
     n = len(p)
     L = np.full(n, float(length_mm))
     tk = np.sqrt(p ** 2 + mass ** 2) - mass
@@ -86,7 +90,7 @@ def slab_group(rng, mat, length_mm, p, tail=True, tail_k=None, mass=eloss.MMU):
     alive = tk - lost > T_FLOOR
     p_k = p_of_t(tk - lost, mass)
     X = L / eloss.radiation_length_mm(mat)
-    V = tr.highland_var_increment(p_k, np.zeros(n), X)
+    V = tr.highland_var_increment(p_k, np.zeros(n), X, mass)
     w1, w2 = 0.5 * L, 0.25 * L ** 2
     dth, dy, a = kink_core(rng, V, w1, w2)
     if tail:
@@ -97,8 +101,8 @@ def slab_group(rng, mat, length_mm, p, tail=True, tail_k=None, mass=eloss.MMU):
 
 
 def replace_rows(col, mom, ci, cc, cm, nr):
-    """Column dicts (col, and moments mom when given) with rows ci replaced by the columns cc (moments cm) of their
-    shortened segments. Material order: col's, then new ones in cc's order (loss sampling draws in this order; a set's
+    """For callers' stepping loops: column dicts (col, and moments mom when given) with rows ci replaced by the columns
+    cc (moments cm) of their shortened segments. Material order: col's, then new ones in cc's order (loss sampling draws in this order; a set's
     iteration order would change between processes)."""
     out, outm = {}, {}
     for m in list(col) + [k for k in cc if k not in col]:
@@ -116,7 +120,7 @@ def replace_rows(col, mom, ci, cc, cm, nr):
 class KinkedTransport:
     """Kinked straight-line transport through the material of a column callable (see the module docstring).
 
-    column(o, d, seg, moments): the material column of segments; material(name) -> Material (default
+    column(o, d, seg, moments=...): the material column of segments; material(name) -> Material (default
     materials.get: an unknown name is an error); mass of the track; kink_max: largest space angle of one kink;
     split_probes: equal fractions of a segment that split_length bisects over. A subclass may override _column instead
     of passing column."""
@@ -126,7 +130,7 @@ class KinkedTransport:
         self.kink_max, self.split_probes = kink_max, split_probes
 
     def _column(self, o, d, seg, moments):
-        return self.column_fn(o, d, seg, moments)
+        return self.column_fn(o, d, seg, moments=moments)
 
     def support(self, o, d, seg, moments):
         """Non-empty material columns of segments (o, d, seg): ({name: path}, {name: (path, m1, m2)} or {})."""
@@ -167,7 +171,7 @@ class KinkedTransport:
 
     def kink_step(self, rng, o, d, left, p_in, tk, xcum, kink_xx0, tail=True, tail_k=None):
         """One kink of the material ahead of each row along `left` [mm]: rows with no material ahead (x/X0 <= 1e-6)
-        are dropped; the others cross a segment of at most about kink_xx0 x/X0 (split_length), lose energy per
+        are dropped; the others cross a segment of kink_xx0 x/X0 plus at most one probe (split_length), lose energy per
         material (slab_loss at max(p_in, 1)), and kink at its end: Highland on the cumulative x/X0 (xcum to xcum + X)
         at the mean |p| of the kink, lever arms from the material's own moments, the tail, the space angle capped at
         kink_max; a row that stops (tk - loss <= T_FLOOR) does not kink. tk: entry kinetic energy. Draw order: losses
@@ -176,6 +180,10 @@ class KinkedTransport:
         col, _ = self.support(o, d, left, False)
         x_sup = self.sums(col, {}, len(o))[1]
         rows = np.flatnonzero(x_sup > 1e-6)
+        if not len(rows):                                   # nothing ahead: no column calls, no draws
+            z, z2, z3 = np.zeros(0), np.zeros((0, 2)), np.zeros((0, 3))
+            return dict(rows=rows, seg=z, solid=z, X=z, loss=z, alive=np.zeros(0, bool), p=z, dth=z2, dy=z2, end=z3,
+                        pos=z3, dir=z3)
         o, d, left, p_in, tk, xcum, x_sup = o[rows], d[rows], left[rows], p_in[rows], tk[rows], xcum[rows], x_sup[rows]
         seg = self.split_length(o, d, left, np.minimum(x_sup, kink_xx0))
         col, mom = self.support(o, d, seg, True)
@@ -207,7 +215,7 @@ class KinkedTransport:
 
     def exit_scatter(self, rng, o, d, p, xcum, length, kink_xx0, tail=True, tail_k=None, max_kinks=64):
         """Material ahead of each track (o, d, |p| p, cumulative x/X0 xcum) over `length` [mm] (per track) crossed as
-        kinks of at most about kink_xx0 (kink_step), up to max_kinks per track; tracks with p <= 1 MeV/c or
+        kinks of kink_xx0 plus at most one probe (kink_step), up to max_kinks per track; tracks with p <= 1 MeV/c or
         length <= 1 mm do not move. Returns the kinks as a dict of arrays: it (track), end, pos, dir, path (from o),
         p (exit |p|), for the tracks that go on after each kink."""
         n = len(o)
