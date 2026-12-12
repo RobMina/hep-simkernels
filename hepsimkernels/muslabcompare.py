@@ -10,7 +10,7 @@ compared by default). Observables (summarise): survival, exit |p| quantiles, exi
 lateral displacement on the exit face (q50, q90) and its correlation with the angle in one transverse plane.
 
 Interior arm (interior_row): any one-segment kink model, slab_group(rng, mat, length_mm, p, tail=..., tail_k=...) ->
-(ok, p_exit, projected angles [n, 2], ...), against the Geant4 projected exit angles: width (half the 16-84 % range of
+(ok, p_exit, projected angles [n, 2], ...; only the first three are used), against the Geant4 projected exit angles: width (half the 16-84 % range of
 both projections pooled), q90 and q99 of |angle|, and their ratios.
 """
 import numpy as np
@@ -21,10 +21,15 @@ from . import transport as tr
 # a Geant4 slab study with NIST materials only: G4_CONCRETE (G4NistMaterialBuilder mass fractions)
 G4_CONCRETE = materials.Material("G4_CONCRETE", 2.3, 135.2, {"H": 0.01, "C": 0.001, "O": 0.529107, "Na": 0.016, "Mg": 0.002,
                                                        "Al": 0.033872, "Si": 0.337021, "K": 0.013, "Ca": 0.044, "Fe": 0.014})
-# (name, per-band |p|, single-scattering tail, tail threshold in theta0 (None = where tail and Gaussian cross), core width factor)
+# (name, per-band |p|, single-scattering tail, tail threshold in theta0 (None = where tail and Gaussian cross), core width factor):
+# the arms of one concrete-slab study, kept as a default set of comparisons; the k / c values are that study's scan
+# points, not tuned constants of the library
 VARIANTS = (("fast", True, True, None, 1.0), ("fast_noslice", False, True, None, 1.0), ("fast_notail", True, False, None, 1.0),
             ("k2", True, True, 2.0, 1.0), ("k2_c96", True, True, 2.0, 0.96), ("k2_c94", True, True, 2.0, 0.94),
             ("k1.7_c94", True, True, 1.7, 0.94), ("k1.7_c92", True, True, 1.7, 0.92))
+
+
+WIDTH_REL_ERR = 0.9638   # sqrt(0.929): relative error of half the 16-84 % range of N Gaussian samples, x sqrt(N)
 
 
 def slab_world(thick_mm, material="G4_CONCRETE", half_xz=2.0e5):
@@ -36,8 +41,8 @@ def slab_world(thick_mm, material="G4_CONCRETE", half_xz=2.0e5):
 
 def fast(rng, p_mev, thick_mm, n, nbands=4, sliced=True, tail=True, tail_k=None, core_scale=1.0, material=G4_CONCRETE):
     """Exit state of n muons: alive, |p|, direction [n,3], position on the exit face y = -thick [n,3]. `material`
-    is registered by name (setdefault) if it is not already."""
-    materials.BY_NAME.setdefault(material.name, material)
+    is registered by name (materials.register: ValueError if another material of that name is registered)."""
+    materials.register(material)
     o = np.tile([0.0, 1e-3, 0.0], (n, 1))
     d = np.tile([0.0, -1.0, 0.0], (n, 1))
     p = np.full(n, float(p_mev))
@@ -98,14 +103,17 @@ def interior_row(slab_group, name, mat, g_cm2, p_mev, g4_angles, n_g4, rng, nmu,
     row = {"material": name, "g_cm2": g_cm2, "xx0": float(xx0), "p_MeV": p_mev, "n_g4": n_g4,
            "surv_g4": n_exit / max(n_g4, 1)}
     row["g4"] = projected_width(g4_angles)
-    ok, pk, dth, _ = slab_group(rng, mat, L, np.full(int(nmu), float(p_mev)), tail=True, tail_k=tail_k)
+    ok, pk, dth = slab_group(rng, mat, L, np.full(int(nmu), float(p_mev)), tail=True, tail_k=tail_k)[:3]
     if ok.sum() < min_exit:
         return None, "fast_stops"
     row["fast"] = projected_width(dth[ok])
     row["fast_surv"] = float(ok.mean())
     row["p_exit_frac"] = float(np.median(pk[ok]) / p_mev)
-    row["fast_over_g4"] = [f / g for f, g in zip(row["fast"], row["g4"])]
-    row["ratio"] = [g / f for g, f in zip(row["g4"], row["fast"])]
-    # width error: sigma/sqrt(2n) per sample (both projections pooled, n = 2 per muon), both arms
-    row["ratio_err"] = float(row["ratio"][0] * np.sqrt(1.0 / (4 * max(n_exit, 1)) + 1.0 / (4 * int(nmu))) * 1.25)
+    div = lambda a, b: a / b if b != 0 else float("nan")
+    row["fast_over_g4"] = [div(f, g) for f, g in zip(row["fast"], row["g4"])]
+    row["ratio"] = [div(g, f) for g, f in zip(row["g4"], row["fast"])]
+    # width error: half the 16-84 % range of N Gaussian samples has a relative variance 0.929 / N (asymptotic variance
+    # of two sample quantiles and their covariance); N = 2 per exiting muon (both projections pooled), both arms
+    n_fast = int(ok.sum())
+    row["ratio_err"] = float(row["ratio"][0] * WIDTH_REL_ERR * np.sqrt(1.0 / (2 * n_exit) + 1.0 / (2 * n_fast)))
     return row, None

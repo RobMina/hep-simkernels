@@ -65,3 +65,28 @@ def test_loss_pair_same_case_twice():
     assert out["cases"] == [CASE["case"], "b"]
     assert out["g4_a_vs_b"]["chi2"][0] == 0.0                   # identical reference samples
     assert len(out["edges"]) == 42 and set(out["summaries"]) == {"g4_a", "g4_b", "fast_a", "fast_b"}
+
+
+def test_nothing_transmitted_and_cut_above_the_delta_limit():
+    """A slab that stops every primary (1 MeV in 20 mm Al) gives a report with nan comparisons, not an error; the
+    delta cut (0.6 MeV) lies above the delta energy limit T0/2, so there is no delta energy comparison."""
+    case = dict(CASE, case="al_20_e-_1", thickness_mm=20.0, T_MeV=1.0)
+    k, t = S.cuts_from_log(LOG, "G4_Al")
+    g = S.run_fast(case, 400, t, k, True, True, 31)
+    assert not g["trans"].any()
+    rep = S.compare_case(case, g, t, k, events=400, seed=32)
+    json.dumps(rep)
+    assert rep["theta_chi2_ndf"][1] == 0 and np.isnan(rep["theta_chi2_ndf"][0]) and rep["r_chi2_ndf"][1] == 0
+    assert rep["theta_g4"] == {"n": 0} and rep["theta_ratio_fast_g4"] == []
+    assert rep["deltas"]["energy_chi2_ndf"][1] == 0
+    assert S.table([rep]).count("\n") == 2
+
+
+def test_positron_case_and_pdg_check():
+    case = dict(CASE, case="al_1_e+_20", pdg=-11)
+    k, t = S.cuts_from_log(LOG, "G4_Al")
+    g = S.run_fast(case, 2000, t, k, True, True, 41)
+    rep = S.compare_case(case, g, t, k, events=2000, seed=42)
+    assert rep["positron"] and rep["frac_trans"][0] > 0.9 and set(rep["annihilation"]) >= {"per_event", "theta_chi2_ndf"}
+    with pytest.raises(ValueError, match="pdg"):
+        S.run_fast(dict(CASE, pdg=13), 10, t, k, True, True)

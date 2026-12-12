@@ -66,3 +66,39 @@ def test_main_prints_the_totals(gdml, capsys):
     W.main([gdml, "--top", "2"])
     out = capsys.readouterr().out
     assert "volumes reaching above y = None mm" in out and out.count("\n") == 1 + 4 + 1 + 2
+
+
+XTRU = """<?xml version="1.0"?>
+<gdml>
+ <materials><material name="G4_Al0xabc"><D value="2.699"/></material><material name="G4_AIR0x1"><D value="0.0012"/></material></materials>
+ <solids>
+  <box name="World" x="40000" y="40000" z="40000"/>
+  <xtru name="Bar" lunit="mm"><twoDimVertex x="-10" y="-10"/><twoDimVertex x="10" y="-10"/><twoDimVertex x="10" y="10"/>
+   <twoDimVertex x="-10" y="10"/><section zOrder="0" zPosition="-1000" xOffset="0" yOffset="0" scalingFactor="1"/>
+   <section zOrder="1" zPosition="1000" xOffset="0" yOffset="0" scalingFactor="1"/></xtru>
+  <xtru name="Taper" lunit="mm"><twoDimVertex x="-10" y="-10"/><twoDimVertex x="10" y="-10"/><twoDimVertex x="10" y="10"/>
+   <section zOrder="0" zPosition="-5" xOffset="0" yOffset="0" scalingFactor="1"/>
+   <section zOrder="1" zPosition="0" xOffset="0" yOffset="0" scalingFactor="1"/>
+   <section zOrder="2" zPosition="5" xOffset="0" yOffset="0" scalingFactor="1"/></xtru>
+ </solids>
+ <structure>
+  <volume name="BarLV"><materialref ref="G4_Al0xabc"/><solidref ref="Bar"/></volume>
+  <volume name="TaperLV"><materialref ref="G4_Al0xabc"/><solidref ref="Taper"/></volume>
+  <volume name="WorldLV"><materialref ref="G4_AIR0x1"/><solidref ref="World"/>
+   <physvol><volumeref ref="BarLV"/><position name="p1" x="0" y="-900" z="0"/><rotation name="r1" x="90" unit="deg"/></physvol>
+   <physvol><volumeref ref="TaperLV"/><position name="p2" x="0" y="3000" z="0"/></physvol>
+  </volume>
+ </structure>
+ <setup name="Default" version="1.0"><world ref="WorldLV"/></setup>
+</gdml>
+"""
+
+
+def test_census_xtru_sections_and_rotated_extent(tmp_path):
+    """An xtru of three sections is skipped (world.load skips it); a bar extruded along global y (rotated) whose
+    centre is 900 mm below y_min = 0 still reaches above it (1000 mm half-length along the extrusion axis)."""
+    p = tmp_path / "x.gdml"
+    p.write_text(XTRU)
+    c = W.census(str(p), y_min=0.0)
+    assert set(c) == {("load", "xtru", "G4_Al"), ("skipped", "xtru", "G4_Al")}
+    assert c[("load", "xtru", "G4_Al")]["kg"] == pytest.approx(400 * 2000 * 1e-6 * 2.699)

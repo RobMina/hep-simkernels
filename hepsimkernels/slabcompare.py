@@ -1,8 +1,9 @@
 """Electron and positron slabs: the fast slab (eslab) against a reference sample such as a Geant4 slab run. NumPy only.
 
 Two-sample helpers: per-bin and total chi2 of two samples of any sizes, sum (sqrt(m/n) a - sqrt(n/m) b)^2 / (a + b)
-over bins with entries (chi2-distributed with one degree of freedom per bin when both samples come from the same
-distribution), equal-probability bin edges and a summary of a sample.
+over bins with entries (about chi2-distributed with nbins - 1 degrees of freedom when both samples come from the same
+distribution: the reports give chi2 and the number of bins with entries), equal-probability bin edges and a summary of
+a sample. A comparison with no entries on one side gives nan.
 
 Case comparison (reader-agnostic; an experiment reads its own Geant4 output into a Sample): a case is a dict with
 material, thickness_mm, T_MeV, pdg (11 or -11) and seed (optional: case, msc). A Sample holds, per primary, n, T (exit
@@ -83,7 +84,9 @@ def run_fast(case, n, tcut, kcut, msc, annihilation, seed=None, **kw):
     """The fast slab (eslab.electron_slab) with the case's material, thickness, energy and particle for n primaries at
     normal incidence; seed None takes the case's. Extra keywords go to electron_slab (e.g. max_step, hard_per_step)."""
     from . import eslab, materials
-    mat = materials.BY_NAME[case["material"]]
+    if case["pdg"] not in (11, -11):
+        raise ValueError(f"case pdg {case['pdg']}: the fast slab takes electrons (11) and positrons (-11)")
+    mat = materials.get(case["material"])
     T0, L, pos = case["T_MeV"], case["thickness_mm"], case["pdg"] == -11
     rng = np.random.default_rng(case["seed"] if seed is None else seed)
     r = eslab.electron_slab(rng, mat, np.full(n, T0), np.tile([0.0, 0.0, 1.0], (n, 1)), L, tcut, kcut, pos,
@@ -113,7 +116,7 @@ def compare_samples(case, g, f, tcut, kcut):
     out["loss_g4"], out["loss_fast"] = summary(gl), summary(fl)
     le = np.concatenate([[0.0], np.geomspace(1e-3, T0, 41)])
     out["loss_chi2_ndf"] = chi2(gl, fl, le)
-    out["loss_chi2_ndf_quantile"] = chi2(gl, fl, quantile_edges(gl, 50, 0.0, T0))
+    out["loss_chi2_ndf_quantile"] = chi2(gl, fl, quantile_edges(gl, 50, 0.0, T0)) if gl.size else [float("nan"), 0]
     # reflected primaries: exit energy and polar angle to the entry normal
     gr, fr = g["T"][g["refl"]], f["T"][f["refl"]]
     out["refl_T_g4"], out["refl_T_fast"] = summary(gr), summary(fr)
@@ -122,16 +125,23 @@ def compare_samples(case, g, f, tcut, kcut):
     out["refl_theta_g4"] = summary(np.pi - g["theta"][g["refl"]])
     out["refl_theta_fast"] = summary(np.pi - f["theta"][f["refl"]])
     for lab, thr in (("gt1", 1.0), ("gt5", 5.0), ("gt20", 20.0)):
-        out[f"frac_loss_{lab}"] = [float((gl > thr).mean()), float((fl > thr).mean())]
+        out[f"frac_loss_{lab}"] = [float((s > thr).mean()) if s.size else float("nan") for s in (gl, fl)]
     # transmitted primaries leaving with little energy, per generated primary
     low = lambda s, t: float((s["trans"] & (s["T"] < t)).mean())
     out["frac_trans_T_below"] = {str(t): [low(g, t), low(f, t)] for t in (0.1, 0.3, 1.0, 3.0, 10.0)}
     for k in ("theta", "r"):
         a, b = g[k][g["trans"]], f[k][f["trans"]]
         out[f"{k}_g4"], out[f"{k}_fast"] = summary(a), summary(b)
+        if not (a.size and b.size):                             # nothing transmitted on one side (thick or low T)
+            out[f"{k}_chi2_ndf"] = [float("nan"), 0]
+            if k == "theta":
+                out["theta_chi2_core_tail"] = [[float("nan"), 0], [float("nan"), 0]]
+                out["theta_ratio_fast_g4"], out["theta_tail_fracs"] = [], {}
+            continue
         out[f"{k}_chi2_ndf"] = chi2(a, b, quantile_edges(a, 50, 0.0, max(a.max(), b.max()) * 1.0001))
         if k == "theta":
-            # 50 equal-probability G4 bins: core = the first 45 (below the G4 90 % quantile), tail = the last 5
+            # 50 equal-probability G4 bins: core = the first 45 (below the G4 90 % quantile), tail = the rest (fewer
+            # bins when quantile_edges merges tied quantiles, e.g. a sample with repeated values)
             terms, m, ratio = chi2_bins(a, b, quantile_edges(a, 50, 0.0, max(a.max(), b.max()) * 1.0001))
             out["theta_chi2_core_tail"] = [[float(terms[:45].sum()), int(m[:45].sum())],
                                            [float(terms[45:].sum()), int(m[45:].sum())]]
@@ -142,11 +152,12 @@ def compare_samples(case, g, f, tcut, kcut):
     for name, lo, hi in (("photons", kcut, T0), ("deltas", tcut, T0 if case["pdg"] == -11 else T0 / 2),
                          ("annihilation", 1e-3, T0 + 2 * ME)):
         ga, fa = g["sec"][name], f["sec"][name]
-        e = np.geomspace(lo, hi, 31)
         th = np.concatenate([[0.0], np.geomspace(1e-4, np.pi, 30)])
         out[name] = dict(per_event=[ga[0].size / g["n"], fa[0].size / f["n"]],
                          per_event_err=[np.sqrt(ga[0].size) / g["n"], np.sqrt(fa[0].size) / f["n"]],
-                         energy_chi2_ndf=chi2(ga[1], fa[1], e),
+                         # no energy range above the cut (cut >= the kinematic limit): no energy comparison
+                         energy_chi2_ndf=chi2(ga[1], fa[1], np.geomspace(lo, hi, 31)) if 0 < lo < hi
+                         else [float("nan"), 0],
                          theta_chi2_ndf=chi2(ga[2], fa[2], th))
     return out
 
@@ -164,7 +175,9 @@ def loss_pair(side_a, side_b, msc=True, events=None, seed=None):
     """Loss of transmitted primaries in two cases of the same slab (e.g. two energies); side = (case, reference
     Sample, tcut, kcut). Reference a vs b, fast a vs b and reference vs fast per case, two-sample chi2 on the same log
     bins (losses scaled to the case energy are not used: the thin-layer loss barely depends on the energy), with
-    per-bin pulls (b - a, scaled to equal sizes)."""
+    per-bin pulls (b - a, scaled to equal sizes). Both fast arms start from the same seed (`seed`, else each case's
+    own): common random numbers, which make "fast a vs b" sensitive to the model's energy dependence but leave its
+    chi2 smaller than a chi2 of independent samples."""
     sides = []
     for case, g, tcut, kcut in (side_a, side_b):
         f = run_fast(case, events or g["n"], tcut, kcut, msc, True, seed)
@@ -191,12 +204,13 @@ def table(reports):
             "|" + "---|" * 17]
     for r in reports:
         fr = lambda k: f"{r[k][0]:.4g} / {r[k][1]:.4g}"
+        sm = lambda k, q, s=1.0: f"{s * r[k][q]:.4g}" if q in r[k] else "-"   # summary of an empty sample: n only
         ph, de = r["photons"], r["deltas"]
         rows.append(
             f"| {r['case']} | {fr('frac_trans')} | {fr('frac_refl')} | {fr('frac_stop')} | {fr('frac_annih')} | "
-            f"{r['loss_g4']['mean']:.4f} / {r['loss_fast']['mean']:.4f} (+-{r['loss_g4']['err']:.4f}) | "
-            f"{f(r['loss_chi2_ndf'])} | {1e3 * r['theta_g4']['rms']:.3f} / {1e3 * r['theta_fast']['rms']:.3f} | "
-            f"{f(r['theta_chi2_ndf'])} | {1e3 * r['r_g4']['mean']:.2f} / {1e3 * r['r_fast']['mean']:.2f} | "
+            f"{sm('loss_g4', 'mean')} / {sm('loss_fast', 'mean')} (+-{sm('loss_g4', 'err')}) | "
+            f"{f(r['loss_chi2_ndf'])} | {sm('theta_g4', 'rms', 1e3)} / {sm('theta_fast', 'rms', 1e3)} | "
+            f"{f(r['theta_chi2_ndf'])} | {sm('r_g4', 'mean', 1e3)} / {sm('r_fast', 'mean', 1e3)} | "
             f"{f(r['r_chi2_ndf'])} | {ph['per_event'][0]:.4f} / {ph['per_event'][1]:.4f} | "
             f"{f(ph['energy_chi2_ndf'])} | "
             f"{f(ph['theta_chi2_ndf'])} | {de['per_event'][0]:.4f} / {de['per_event'][1]:.4f} | "

@@ -55,3 +55,31 @@ def test_interior_row_with_a_kink_model():
     dead = lambda rng, mat, L, p, tail=True, tail_k=None: (np.zeros(len(p), bool), p, np.zeros((len(p), 2)), None)
     assert MS.interior_row(dead, "G4_Al", materials.ALUMINIUM, 10.0, 1000, g4, 5000,
                            np.random.default_rng(5), 20000) == (None, "fast_stops")
+
+
+def test_tail_and_slicing_change_the_arm():
+    """The flags reach msc_to_plane: same seed, different exit angles (q99 for the tail, |p| per band for slicing)."""
+    run = lambda **kw: MS.summarise(*MS.fast(np.random.default_rng(7), 3000.0, 1000.0, 4000, **kw))
+    base, notail, noslice = run(), run(tail=False), run(sliced=False)
+    assert base["angle_mrad_q50_q90_q99"][2] != notail["angle_mrad_q50_q90_q99"][2]
+    assert base["angle_mrad_q50_q90_q99"] != noslice["angle_mrad_q50_q90_q99"]
+
+
+def test_fast_refuses_a_second_material_of_the_same_name():
+    m = materials.Material("TEST_SLAB_CONC", 2.3, 135.2, {"O": 0.5, "Si": 0.5})
+    MS.fast(np.random.default_rng(1), 3000.0, 10.0, 10, material=m)
+    other = materials.Material("TEST_SLAB_CONC", 2.4, 135.2, {"O": 0.5, "Si": 0.5})
+    with pytest.raises(ValueError, match="registered already"):
+        MS.fast(np.random.default_rng(1), 3000.0, 10.0, 10, material=other)
+
+
+def test_interior_row_ratio_error_uses_the_exiting_fast_muons():
+    """ratio_err: relative error 0.964 / sqrt(N) per width, N = 2 projections per exiting muon, both arms."""
+    def half_dead(rng, mat, length, p, tail=True, tail_k=None):
+        ok = np.arange(len(p)) % 2 == 0
+        return ok, p, rng.normal(0.0, 2e-3, (len(p), 2))
+    g4 = np.random.default_rng(4).normal(0.0, 2e-3, (5000, 2))
+    row, _ = MS.interior_row(half_dead, "G4_Al", materials.ALUMINIUM, 10.0, 1000, g4, 5000,
+                             np.random.default_rng(5), 20000)
+    want = row["ratio"][0] * MS.WIDTH_REL_ERR * np.sqrt(1 / 10000 + 1 / 20000)
+    assert row["ratio_err"] == pytest.approx(want, rel=1e-12)

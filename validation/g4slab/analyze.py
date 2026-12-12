@@ -22,7 +22,7 @@ from pathlib import Path
 import numpy as np
 from scipy import stats
 
-from hepsimkernels.slabcompare import ME, cuts_from_log  # noqa: F401  (the couple-table reader lives there)
+from hepsimkernels.slabcompare import cuts_from_log  # noqa: F401  (the couple-table reader lives there)
 from hepsimkernels.slabcompare import theta as theta_of
 
 

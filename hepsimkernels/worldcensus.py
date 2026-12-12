@@ -1,10 +1,11 @@
 """Which GDML volumes the fast world keeps: python3 -m hepsimkernels.worldcensus GDML [--y-min MM] [--top N].
 
 world.load turns box and xtru solids into convex pieces and ignores every other solid type; world.load_tubes adds
-tubes and polycones (used inside the tracker). Both take a boolean solid as its first constituent: such volumes are
+tubes and polycones. Both take a boolean solid as its first constituent: such volumes are
 reported as their own class (<loader>_<boolean>_first_only); world.signed_local handles them exactly. This walks the same placements and reports, per solid type and per
 material, the number of placed volumes and their mass (solid volume x density, booleans by their first constituent as
-world.load does), split into kept by world.load, kept by load_tubes only, and skipped by both. Only volumes whose
+world.load does), split into kept by world.load, kept by load_tubes only, and skipped by both (an xtru with more than
+two sections or a scaled section is skipped, as the loaders skip it). Only volumes whose
 global bounding box reaches above y_min are counted (e.g. the world column above a detector plane).
 
 Reads world's GDML helpers _rot (placement rotation) and _strip (name without the pointer suffix), so the
@@ -83,7 +84,8 @@ def census(gdml_path, y_min=None):
                 s0 = solids[vols[child].find("solidref").get("ref")]
                 s = _first(s0, solids)
                 if y_min is None or t2[1] + _extent(s) >= y_min:
-                    kept = "load" if s.tag in BOX_LIKE else ("load_tubes" if s.tag in TUBE_LIKE else "skipped")
+                    kept = "load" if s.tag in BOX_LIKE and _loadable(s) else (
+                        "load_tubes" if s.tag in TUBE_LIKE else "skipped")
                     if kept != "skipped" and s0.tag in ("subtraction", "union", "intersection"):
                         kept += f"_{s0.tag}_first_only"   # loaders keep only the first constituent (signed_local does all)
                     v = _volume_mm3(s)
@@ -99,6 +101,14 @@ def census(gdml_path, y_min=None):
     return dict(out)
 
 
+def _loadable(s):
+    """False for an xtru that world.load skips (not two sections, or a section scaled), as world._pieces_of tests."""
+    if s.tag != "xtru":
+        return True
+    sec = s.findall("section")
+    return len(sec) == 2 and all(float(x.get("scalingFactor", 1)) == 1 for x in sec)
+
+
 def _extent(s):
     """Generous half-size [mm] of a solid (for the y_min test on the placement centre)."""
     vals = [float(s.get(k)) for k in ("x", "y", "z", "rmax", "rmax1", "rmax2", "x1", "x2", "y1", "y2") if s.get(k)]
@@ -106,6 +116,8 @@ def _extent(s):
         vals += [abs(float(z.get("z"))), float(z.get("rmax"))]
     for p in s.findall("twoDimVertex"):
         vals += [abs(float(p.get("x"))), abs(float(p.get("y")))]
+    for x in s.findall("section"):                              # the extrusion axis (global y when rotated)
+        vals.append(abs(float(x.get("zPosition"))))
     return max(vals) if vals else 1e9
 
 
