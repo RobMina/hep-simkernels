@@ -80,6 +80,7 @@ def test_keyed_float32_draws_are_native():
 
 
 def test_keyed_default_dtype_follows_the_device_float():
+    pytest.importorskip("jax")                    # the float32 mode installs JAX's float defaults on import
     import subprocess
     import sys
     code = ("import numpy as np; from hepsimkernels.device import rng; "
