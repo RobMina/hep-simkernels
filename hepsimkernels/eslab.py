@@ -22,6 +22,7 @@ from typing import NamedTuple
 import numpy as np
 
 from . import eannihil, ebrem, ehelix, eioni, emsc
+from .eloss import ME as _ME
 
 STEP_FRACTION = 0.2      # G4EmStandardPhysics_option4 SetStepFunction(0.2, 10 um) for e+-
 FINAL_RANGE = 0.01       # mm
@@ -295,3 +296,47 @@ def electron_slab(rng, mat, T, d, length, tcut, kcut, positron=False, msc=False,
     reflected = exited & (d[:, 2] < 0)
     return SlabResult(T, d, cont, stopped, _cat(photons), _cat(deltas), pos, path, reflected, annihilated,
                       _cat(gammas))
+
+
+# --- e+- loss over a length (no transport inside the slab) -----------------------------------------------------------
+
+LENGTH_CUT_MEV = 0.1    # electron_length_loss: delta and photon cut [MeV]; transfers above it are sampled one by one
+
+
+def electron_length_loss(rng, mat, p, length, cut=LENGTH_CUT_MEV):
+    """Kinetic-energy loss [MeV] of electrons of momentum p [MeV/c] over `length` [mm] of `mat`, with no transport
+    inside (a thin layer crossed along a known chord): continuous restricted ionisation and brem below `cut` with
+    Urban fluctuations (eioni.continuous_loss), plus the deltas above it (Poisson count at the start energy,
+    eioni.sample_delta) and the brem photons along the length (ebrem.sample_along), whose energy leaves the track.
+    Capped at the kinetic energy. Electrons only."""
+    p = np.asarray(p, float)
+    T = np.sqrt(p ** 2 + _ME ** 2) - _ME
+    length = np.asarray(length, float) * np.ones_like(T)
+    lost = eioni.continuous_loss(rng, mat, T, length, cut, cut)
+    ok = T > 2 * cut
+    if ok.any():
+        lam = np.zeros_like(T)
+        lam[ok] = eioni.xsec_per_mm(mat, T[ok], cut) * length[ok]
+        k = rng.poisson(lam)
+        rep = np.repeat(np.arange(len(T)), k)
+        if len(rep):
+            np.add.at(lost, rep, eioni.sample_delta(rng, T[rep], cut))
+    idx, _, kph, _, _ = ebrem.sample_along(rng, mat, np.maximum(T, 0.0), length, cut)
+    if len(idx):
+        np.add.at(lost, idx, kph)
+    return np.minimum(lost, T)
+
+
+def electron_restricted_loss(rng, mat, p, length, tcut):
+    """Restricted ionisation [MeV] of electrons over `length` [mm] of `mat`: Moller mean below tcut
+    (eioni.dedx_restricted) with Urban fluctuations and the electron's largest transfer T/2, no Gaussian regime
+    (eioni.continuous_loss without brem), e.g. for a gas whose deltas above tcut are made elsewhere."""
+    from . import eloss
+    p = np.asarray(p, float)
+    T = np.sqrt(p ** 2 + _ME ** 2) - _ME
+    length = np.asarray(length, float) * np.ones_like(T)
+    tmax = 0.5 * T
+    gam = 1.0 + T / _ME
+    beta2 = 1.0 - 1.0 / gam ** 2
+    mean = eioni.dedx_restricted(mat, T, tcut) * length
+    return eloss.fluctuate(rng, mat, mean, length, np.minimum(tcut, tmax), tmax, beta2, gam, gaussian=False)

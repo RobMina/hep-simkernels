@@ -11,6 +11,7 @@ Same physics branches as eloss.py; the numpy module stays the default. How the e
     ionisation count after the continuous part is 8 a3 / (8 + a3) < 8, computed in closed form), so K = 32
     truncates with P < 1e-10.
 Materials: a Material (closed over, constants folded) or MatConsts (pytree of scalars or per-step arrays).
+delta_rate / delta_sum: delta electrons above a cut (eloss.delta_rate_per_mm, eloss.sample_deltas summed per track).
 sample_loss_rounds: the same sampler with its random rounds batched (no K-trip loop; GPU scheduling), paired to rounding.
 CLI: python3 -m hepsimkernels.eloss_jax --bench [--n N ...]  (default 1e5 and 1e6 steps)
 """
@@ -399,6 +400,50 @@ def sample_loss_rounds(key, mat, p, length, tcut, mass=MMU, K=K_POISSON, mean=No
     """sample_loss with the random rounds batched (see the section comment): the same draws, paired to rounding. Same
     arguments; usable as transport_jax.slab_loss(sampler=) and StepTransport(sampler=)."""
     return _sample_rounds(key, consts(mat), p, length, tcut, jnp.asarray(mass, dprec.float_of(p)), K=K, mean=mean)
+
+
+# --- delta electrons above a cut --------------------------------------------------------------------------------------
+
+def delta_rate(mat, p, tcut, mass=MMU):
+    """Mean number of delta electrons with T in [tcut, tmax] per mm: eloss.delta_rate_per_mm on the device (the total
+    energy from p directly, sqrt(p^2 + m^2)). mat: Material or MatConsts."""
+    c = consts(mat)
+    dt = dprec.float_of(p)
+    p = jnp.asarray(p, dt)
+    _, beta2, _, _, tmax = kinematics(p, mass)
+    tot = jnp.sqrt(p * p + mass ** 2)
+    t2 = jnp.where(tmax > tcut, tmax, 2 * tcut)
+    integral = (1 / tcut - 1 / t2) - beta2 / tmax * jnp.log(t2 / tcut) + (t2 - tcut) / (2 * tot * tot)
+    return jnp.where(tmax > tcut, TWOPI_MC2_RCL2 * c.ne / beta2 * integral, 0.)
+
+
+def delta_sum(key, mat, p, length, tcut, mass=MMU, batch=32):
+    """Summed kinetic energy [MeV] of the delta electrons above tcut along `length` [mm] per track: the device twin of
+    eloss.sample_deltas followed by a per-track sum. A Poisson count (no cap), then 1/T^2 proposals with the
+    spin-1/2 rejection weight (1 - beta^2 T/Tmax + T^2/(2E^2)) drawn `batch` at a time per track until every track
+    has its count (no tail cap). Same law as sample_deltas, other random numbers."""
+    dt = dprec.float_of(p)
+    p = jnp.asarray(p, dt)
+    _, beta2, _, _, tmax = kinematics(p, mass)
+    tot = jnp.sqrt(p * p + mass ** 2)
+    kn, ke = jax.random.split(key)
+    count = jax.random.poisson(kn, jnp.maximum(delta_rate(mat, p, tcut, mass) * length, 0.), dtype=jnp.int64)
+
+    def cond(state):
+        return jnp.any(state[0] < count)
+
+    def body(state):
+        done, energy, stream = state
+        stream, kr, ka = jax.random.split(stream, 3)
+        shape = (batch,) + p.shape
+        r = jax.random.uniform(kr, shape, dt)
+        value = tcut * tmax / (tmax * (1 - r) + tcut * r)
+        weight = 1 - beta2 * value / tmax + value * value / (2 * tot * tot)
+        accept = jax.random.uniform(ka, shape, dt) * (1 + tmax * tmax / (2 * tot * tot)) <= weight
+        take = accept & (jnp.cumsum(accept, axis=0) <= (count - done)[None])
+        return done + jnp.sum(take, axis=0), energy + jnp.sum(jnp.where(take, value, 0.), axis=0), stream
+
+    return lax.while_loop(cond, body, (jnp.zeros_like(count), jnp.zeros_like(p), ke))[1]
 
 
 def _bench(n, reps=3):

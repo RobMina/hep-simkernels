@@ -922,3 +922,105 @@ if __name__ == "__main__":
     print(json.dumps(compare_numpy(materials.BY_NAME[a.material], a.T, a.length, a.tcut, a.kcut, a.positron,
                                    not a.no_msc, a.n, z0=a.z0, field=a.field, chunk=a.chunk,
                                    isotropic=a.isotropic), indent=1))
+
+
+# --- e+- loss over a length (device twin of eslab.electron_length_loss) ----------------------------------------------
+
+LENGTH_TABLES = ("dedx", "sig_d", "sig_b", "brem_x")   # per-material tables of length_tables
+
+
+def length_tables(mats, dt, cut=eslab.LENGTH_CUT_MEV, positron=False):
+    """Per material on the ln T grid of this module: continuous restricted loss below cut (Moller, or Bhabha for
+    positrons, + Seltzer-Berger), delta and brem cross sections above cut, brem photon inverse CDF, 1/X0; and the
+    materials' eloss_jax.MatConsts in dt. Returns (tables dict with lnt0, dlnt, the LENGTH_TABLES arrays and invx0,
+    MatConsts). The tables stay NumPy float64 (the caller moves them to the device)."""
+    from . import eloss
+    lnt, T = _grid()
+    pos = bool(positron)
+    dedx = np.stack([eioni.dedx_restricted(m, T, cut, pos) + ebrem.dedx_restricted(m, T, cut, pos) for m in mats])
+    sig_d = np.stack([eioni.xsec_per_mm(m, T, cut, pos) for m in mats])
+    sig_b = np.stack([ebrem.xsec_per_mm(m, T, cut, pos) for m in mats])
+    brem_x = np.stack([_brem_inverse_cdf(m, T, cut, pos) for m in mats])
+    cs = [eloss_jax.consts(m) for m in mats]
+    mc = eloss_jax.MatConsts(*(jnp.asarray(np.array([getattr(c, f) for c in cs]), dt)
+                               for f in eloss_jax.MatConsts._fields))
+    invx0 = np.array([1.0 / eloss.radiation_length_mm(m) for m in mats])
+    return dict(lnt0=float(lnt[0]), dlnt=float(lnt[1] - lnt[0]), dedx=dedx, sig_d=sig_d, sig_b=sig_b,
+                brem_x=brem_x, invx0=invx0), mc
+
+
+def interp_lnt(tab, lnt0, dlnt, T, col):
+    """Linear interpolation in ln T of per-material tables tab [M, NT] at T [m] for materials col [m]."""
+    f = jnp.clip((jnp.log(jnp.maximum(T, 1e-30)) - lnt0) / dlnt, 0.0, NT - 1.000001)
+    i = f.astype(jnp.int32)
+    w = f - i
+    return tab[col, i] * (1 - w) + tab[col, i + 1] * w
+
+
+def electron_length_loss(key, tables, mc, lnt0, dlnt, p, ln, col, cut=eslab.LENGTH_CUT_MEV, nd=4, nb=4,
+                         positron=False, unroll=False):
+    """eslab.electron_length_loss for (track, material) pairs on the device: p, ln [m] (ln 0: no loss), col [m]
+    material index into tables (length_tables, built for the same cut and positron flag) and mc. Continuous (Urban
+    with the e+- largest transfer), up to nd deltas (Poisson count at the start energy) and nb brem photons (free paths
+    at the running energy, inverse-CDF photon energy) above cut. positron: Bhabha delta spectrum and the positron
+    tables (annihilation in flight is not sampled); the Urban fluctuation of the continuous part keeps the electron's
+    largest transfer T/2 for both charges, as the reference port. unroll: the samplers' fixed-trip loops unrolled (same draws). Returns (loss [m] capped at
+    T, number of pairs whose delta count passed nd, number still emitting after nb photons). Computes in p's dtype."""
+    Tb = tables
+    dt = p.dtype
+    T = jnp.sqrt(p * p + ME * ME) - ME
+    on = ln > 0
+    lnz = jnp.where(on, ln, 0.0)
+    k = jax.random.split(key, 6)
+    mean = interp_lnt(Tb["dedx"], lnt0, dlnt, T, col) * lnz
+    mcp = eloss_jax.MatConsts(*(f[col] for f in mc))
+    lost = eloss_jax.sample_loss_electron(k[0], mcp, T, lnz, cut, mean, unroll=unroll)   # largest transfer T/2 (both)
+    lost = jnp.where(on, lost, 0.0)
+    # deltas: Poisson count of transfers above cut at the start energy
+    dok = on & (T > 2 * cut)
+    lam = jnp.where(dok, interp_lnt(Tb["sig_d"], lnt0, dlnt, T, col) * lnz, 0.0)
+    u = jax.random.uniform(k[1], ln.shape, dt)
+    pmf = jnp.exp(-lam)
+    cdf = pmf
+    cnt = jnp.zeros(ln.shape, jnp.int32)
+    for j in range(nd):
+        above = u > cdf
+        cnt = cnt + above
+        pmf = pmf * lam / (j + 1)
+        cdf = cdf + pmf
+    dcap = jnp.sum(dok & (u > cdf))
+    Td = jnp.where(dok, T, 4 * cut + 1.0)
+    de = _sample_delta(k[2], jnp.broadcast_to(Td, (nd,) + Td.shape), cut, bool(positron), dt,
+                       REJECT_ROUNDS if unroll else False)                        # all nd at once
+    lost = lost + jnp.sum(jnp.where(cnt[None] > jnp.arange(nd)[:, None], de, 0.0), 0)
+    # brem photons along the length, the energy reduced after each one (ebrem.sample_along)
+    bx = Tb["brem_x"]
+
+    def brem(j, c):
+        Tc, s, live, lost = c
+        kj = jax.random.split(jax.random.fold_in(k[3], j), 4)
+        sig = interp_lnt(Tb["sig_b"], lnt0, dlnt, Tc, col)
+        e = jax.random.exponential(kj[0], ln.shape, dt)
+        s = s + jnp.where(sig > 0, e / jnp.where(sig > 0, sig, 1.0), jnp.inf)
+        hit = live & (s < lnz)
+        Tp = jnp.where(hit, Tc, 1.0)
+        f = jnp.clip((jnp.log(Tp) - lnt0) / dlnt, 0.0, NT - 1.000001)
+        j0 = f.astype(jnp.int32)
+        jj = j0 + (jax.random.uniform(kj[1], ln.shape, dt) < f - j0)
+        uc = jax.random.uniform(kj[2], ln.shape, dt)
+        cc = (1.0 - (1.0 - uc) ** (1.0 / C_POWER)) * (NX - 1)
+        ci = jnp.minimum(cc.astype(jnp.int32), NX - 2)
+        xb = bx[col, jj, ci] * (1 - (cc - ci)) + bx[col, jj, ci + 1] * (cc - ci)
+        kph = jnp.where(hit, cut * jnp.exp(xb * jnp.log(jnp.maximum(Tp, cut) / cut)), 0.0)
+        kph = jnp.minimum(kph, Tp)
+        return Tc - kph, s, hit & (Tc - kph > cut), lost + kph
+
+    c0 = (T, jnp.zeros_like(T), on & (T > cut), lost)
+    if nb <= 4:
+        c = c0
+        for j in range(nb):
+            c = brem(j, c)
+    else:
+        c = lax.fori_loop(0, nb, brem, c0, unroll=8 if unroll else 1)
+    Tc, s, live, lost = c
+    return jnp.minimum(lost, T), dcap, jnp.sum(live)
