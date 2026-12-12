@@ -24,6 +24,23 @@ SCAN_UNROLL = 4               # with unroll: sub-arcs of to_plane taken before i
 UNROLL = 8                    # with unroll=True: loop iterations per trip of the fixed-trip loops
 
 
+def axis_circle(x, p, axis_xy, bz, q=-1.0):
+    """ehelix.axis_circle on the device: (R, rc) of the transverse circle about the axis point axis_xy."""
+    pt = jnp.hypot(p[:, 0], p[:, 1])
+    R = pt / (K * jnp.abs(bz))
+    s = jnp.sign(q * bz)
+    ptn = jnp.maximum(pt, 1e-12)
+    cx = x[:, 0] - axis_xy[0] + s * R * p[:, 1] / ptn
+    cy = x[:, 1] - axis_xy[1] - s * R * p[:, 0] / ptn
+    return R, jnp.hypot(cx, cy)
+
+
+def to_z_uniform_bz(x, u, p, bz, z_plane, q=-1.0):
+    """ehelix.to_z_uniform_bz on the device."""
+    from . import ehelix
+    return ehelix.to_z_uniform_bz(x, u, p, bz, z_plane, q, xp=jnp)
+
+
 def _unroll(on):
     """fori_loop keyword for unroll: off (False / 0), True (UNROLL per trip) or an integer factor."""
     return {"unroll": UNROLL if on is True else int(on)} if on else {}
