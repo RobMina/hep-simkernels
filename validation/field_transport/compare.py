@@ -130,7 +130,10 @@ def run(out: Path) -> int:
 
     # 4. propagate to a plane
     zs, smax = 1500.0, 6000.0
-    xn_, un_, sn_, rn_ = H.propagate(x0, u0, p, q, bank, h, zs, smax)
+    xn_, un_, sn_, rn_ = np.zeros_like(x0), np.zeros_like(u0), np.zeros(n), np.zeros(n, bool)
+    for sign in np.unique(q):            # the NumPy reference takes one charge per call
+        m = q == sign
+        xn_[m], un_[m], sn_[m], rn_[m] = H.propagate(x0[m], u0[m], p[m], float(sign), bank, h, zs, smax)
     prop = jax.jit(lambda x, u, p, q: HJ.propagate(dev, x, u, p, q, h, zs, smax))
     pargs = (jnp.asarray(x0, dt), jnp.asarray(u0, dt), jnp.asarray(p, dt), jnp.asarray(q, dt))
     xj, uj, sj, rj = prop(*pargs)
