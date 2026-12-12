@@ -24,14 +24,17 @@ def _py_mix(x):
     return x ^ (x >> 31)
 
 
-def _py_uniform(key, stream, idx):
+def _py_uniform(key, stream, idx, dtype=np.float64):
     """keyed_uniform of one element from Python integers (idx: trailing indices)."""
     ctr = 0
     for a, j in enumerate(idx):
         ctr |= j << (20 * (len(idx) - 1 - a))
     base = _py_mix(key ^ _py_mix(stream))
     h = _py_mix(base ^ _py_mix(ctr))
-    return ((h >> 11) + 0.5) * 2.0 ** -53
+    if dtype == np.float64:
+        return ((h >> 11) + 0.5) * 2.0 ** -53
+    u = (np.float32(h >> 40) + np.float32(0.5)) * np.float32(2.0 ** -24)
+    return min(u, np.nextafter(np.float32(1), np.float32(0)))
 
 
 # --- keyed streams, NumPy ---------------------------------------------------------------------------------------------
@@ -46,32 +49,52 @@ def test_splitmix64_reference_outputs():
 
 def test_keyed_uniform_matches_python_and_is_subset_stable():
     keys = np.random.default_rng(2).integers(0, 2 ** 63, 7, dtype=np.uint64)
-    u = rng.keyed_uniform(keys, 3, rng.counters((4, 5)))
+    u = rng.keyed_uniform(keys, 3, rng.counters((4, 5)), np.float64)
     assert u.shape == (7, 4, 5) and u.dtype == np.float64
     for i in (0, 6):
         for j0, j1 in ((0, 0), (3, 4), (1, 2)):
             assert u[i, j0, j1] == _py_uniform(int(keys[i]), 3, (j0, j1))
     assert np.all((u > 0) & (u < 1))
-    wide = rng.keyed_uniform(keys[[6, 2]], 3, rng.counters((9, 11)))
+    wide = rng.keyed_uniform(keys[[6, 2]], 3, rng.counters((9, 11)), np.float64)
     np.testing.assert_array_equal(wide[:, :4, :5], u[[6, 2]])                   # subset and width do not matter
-    assert not np.array_equal(rng.keyed_uniform(keys, 4, rng.counters((4, 5))), u)   # another stream
+    assert not np.array_equal(rng.keyed_uniform(keys, 4, rng.counters((4, 5)), np.float64), u)   # another stream
+    assert rng.keyed_uniform(keys, 3, rng.counters((4, 5))).dtype == np.float64   # default: the device float (tests)
 
 
-def test_keyed_dtype_rounds_after_the_draw():
-    keys = np.arange(1, 6, dtype=np.uint64)
-    c = rng.counters((8,))
-    for f in (rng.keyed_uniform, rng.keyed_normal):
-        z64 = f(keys, 1, c)
-        z32 = f(keys, 1, c, dtype=np.float32)
-        assert z32.dtype == np.float32
-        np.testing.assert_array_equal(z32, z64.astype(np.float32))
+def test_keyed_float32_draws_are_native():
+    """float32 draws use the top 24 bits ((k + 1/2) 2**-24, below 1); normals are Box-Muller in float32."""
+    keys = np.random.default_rng(12).integers(0, 2 ** 63, 9, dtype=np.uint64)
+    c = rng.counters((3, 200))
+    u = rng.keyed_uniform(keys, 4, c, np.float32)
+    assert u.dtype == np.float32 and np.all((u > 0) & (u < 1))
+    for i, j0, j1 in ((0, 0, 0), (8, 2, 199), (4, 1, 77)):
+        assert u[i, j0, j1] == _py_uniform(int(keys[i]), 4, (j0, j1), np.float32)
+    u64 = rng.keyed_uniform(keys, 4, c, np.float64)
+    assert np.max(np.abs(u.astype(np.float64) - u64)) < 2 ** -23        # same top bits, native resolution
+    z = rng.keyed_normal(keys, 2, c, np.float32)
+    u1, u2 = rng.keyed_uniform(keys, 4, c, np.float32), rng.keyed_uniform(keys, 5, c, np.float32)
+    assert z.dtype == np.float32
+    np.testing.assert_array_equal(z, np.sqrt(np.float32(-2) * np.log(u1)) * np.cos(np.float32(2 * np.pi) * u2))
+    with pytest.raises(ValueError):
+        rng.keyed_uniform(keys, 0, c, np.float16)
+
+
+def test_keyed_default_dtype_follows_the_device_float():
+    import subprocess
+    import sys
+    code = ("import numpy as np; from hepsimkernels.device import rng; "
+            "k = np.arange(3, dtype=np.uint64); c = rng.counters((4,)); "
+            "print(rng.keyed_uniform(k, 0, c).dtype, rng.keyed_normal(k, 0, c).dtype)")
+    env = dict(__import__("os").environ, HEPSIMK_DEVICE_FLOAT="float32")
+    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True)
+    assert out.stdout.split() == ["float32", "float32"]
 
 
 def test_keyed_normal_box_muller():
     keys = np.arange(100, dtype=np.uint64)
     c = rng.counters((1000,))
-    z = rng.keyed_normal(keys, 5, c)
-    u1, u2 = rng.keyed_uniform(keys, 10, c), rng.keyed_uniform(keys, 11, c)
+    z = rng.keyed_normal(keys, 5, c, np.float64)
+    u1, u2 = rng.keyed_uniform(keys, 10, c, np.float64), rng.keyed_uniform(keys, 11, c, np.float64)
     np.testing.assert_array_equal(z, np.sqrt(-2 * np.log(u1)) * np.cos(2 * np.pi * u2))
     assert abs(z.mean()) < 0.01 and abs(z.std() - 1) < 0.01
 
@@ -91,8 +114,13 @@ def test_row_keys_and_name_salts():
     assert rng.row_keys([o[:, 0].astype(np.float32)])[0] != rng.row_keys([o[:, 0]])[0]
     s = rng.name_salts(["T1", "R2", "T1"])
     assert s.dtype == np.uint64 and s[0] == s[2] != s[1]
+    assert rng.counters((1 << 20,))[-1] == (1 << 20) - 1
     with pytest.raises(ValueError):
-        rng.counters((1 << 20,))
+        rng.counters(((1 << 20) + 1,))
+    assert rng.counters((16, 2, 2, 2))[15, 1, 1, 1] == (15 << 60) | (1 << 40) | (1 << 20) | 1
+    for bad in ((17, 2, 2, 2), (2, 2, 2, 2, 2)):          # bits past 64 would repeat draws silently
+        with pytest.raises(ValueError):
+            rng.counters(bad)
 
 
 # --- keyed streams, JAX -----------------------------------------------------------------------------------------------
@@ -110,32 +138,34 @@ def test_keyed_jax_matches_numpy():
     @jax.jit
     def draw(k):
         c = rng.counters((3, 6), xp=jnp)
-        return (rng.keyed_uniform(k, 7, c, xp=jnp), rng.keyed_normal(k, 2, c, xp=jnp),
-                rng.keyed_uniform(k, 7, c, dtype=jnp.float32, xp=jnp))
+        return tuple(f(k, s, c, dt, xp=jnp) for dt in (jnp.float64, jnp.float32)
+                     for f, s in ((rng.keyed_uniform, 7), (rng.keyed_normal, 2)))
 
-    u, z, u32 = draw(jnp.asarray(keys))
+    u, z, u32, z32 = draw(jnp.asarray(keys))
     c = rng.counters((3, 6))
-    np.testing.assert_array_equal(np.asarray(u), rng.keyed_uniform(keys, 7, c))   # integer path: bit for bit
-    np.testing.assert_allclose(np.asarray(z), rng.keyed_normal(keys, 2, c), rtol=1e-13, atol=1e-13)   # log/cos ulp
-    assert u32.dtype == jnp.float32
-    np.testing.assert_array_equal(np.asarray(u32), rng.keyed_uniform(keys, 7, c).astype(np.float32))
+    np.testing.assert_array_equal(np.asarray(u), rng.keyed_uniform(keys, 7, c, np.float64))   # integer path: exact
+    np.testing.assert_allclose(np.asarray(z), rng.keyed_normal(keys, 2, c, np.float64), rtol=1e-13, atol=1e-13)
+    assert u32.dtype == jnp.float32 and z32.dtype == jnp.float32
+    np.testing.assert_array_equal(np.asarray(u32), rng.keyed_uniform(keys, 7, c, np.float32))
+    np.testing.assert_allclose(np.asarray(z32), rng.keyed_normal(keys, 2, c, np.float32), rtol=2e-6, atol=2e-6)
 
 
 # --- std::sort --------------------------------------------------------------------------------------------------------
 
-def _ref_std_sort(key, sel, depth=None):
-    """libstdc++ std::sort (GCC 13 / 14) of the selected slots, transcribed: __introsort_loop with
-    __unguarded_partition_pivot, __partial_sort at the depth limit, then the (stable) final insertion sort."""
-    L = len(key)
-    a = [i for i in range(L) if sel[i]] + [i for i in range(L) if not sel[i]]
-    n = int(np.sum(sel))
+def _ref_sort(items, less, depth=None):
+    """libstdc++ std::sort (GCC 13 / 14) of the list items with the comparator less, transcribed: __introsort_loop
+    with __unguarded_partition_pivot (__move_median_to_first, __unguarded_partition), __partial_sort at the depth
+    limit, then __final_insertion_sort (__insertion_sort of the first 16, __unguarded_insertion_sort of the rest).
+    Returns (sorted list, heap sort used)."""
+    a = list(items)
+    n = len(a)
     used_heap = [False]
 
     def swap(i, j):
         a[i], a[j] = a[j], a[i]
 
     def lt(i, j):
-        return key[a[i]] < key[a[j]]
+        return less(a[i], a[j])
 
     def partition(f, l):
         mid = f + (l - f) // 2
@@ -163,7 +193,7 @@ def _ref_std_sort(key, sel, depth=None):
     def loop(f, l, d):
         while l - f > 16:
             if d == 0:
-                _ref_heap_sort(a, f, l, key)
+                _ref_heap_sort(a, f, l, less)
                 used_heap[0] = True
                 return
             d -= 1
@@ -171,18 +201,50 @@ def _ref_std_sort(key, sel, depth=None):
             loop(cut, l, d)
             l = cut
 
+    def linear_insert(last):
+        val = a[last]
+        nxt = last - 1
+        while less(val, a[nxt]):
+            a[last] = a[nxt]
+            last = nxt
+            nxt -= 1
+        a[last] = val
+
+    def insertion_sort(f, l):
+        for i in range(f + 1, l):
+            if less(a[i], a[f]):
+                val = a[i]
+                a[f + 1:i + 1] = a[f:i]
+                a[f] = val
+            else:
+                linear_insert(i)
+
     d0 = (2 * (n.bit_length() - 1) if n > 0 else 0) if depth is None else depth
     loop(0, n, d0)
-    return sorted(a[:n], key=lambda i: key[i]) + a[n:], n, used_heap[0]
+    if n > 16:
+        insertion_sort(0, 16)
+        for i in range(16, n):
+            linear_insert(i)
+    else:
+        insertion_sort(0, n)
+    return a, used_heap[0]
 
 
-def _ref_heap_sort(a, f, l, key):
+def _ref_std_sort(key, sel, depth=None):
+    """_ref_sort of the selected slots (in slot order) by key with operator<, then the other slots in slot order."""
+    L = len(key)
+    chosen = [i for i in range(L) if sel[i]]
+    head, heap = _ref_sort(chosen, lambda x, y: key[x] < key[y], depth)
+    return head + [i for i in range(L) if not sel[i]], len(chosen), heap
+
+
+def _ref_heap_sort(a, f, l, less):
     """std::__partial_sort(first, last, last): __make_heap then __sort_heap (__adjust_heap, __push_heap)."""
     def adjust(hole, length, value):
         top = second = hole
         while second < (length - 1) // 2:
             second = 2 * (second + 1)
-            if key[a[f + second]] < key[a[f + second - 1]]:
+            if less(a[f + second], a[f + second - 1]):
                 second -= 1
             a[f + hole] = a[f + second]
             hole = second
@@ -191,7 +253,7 @@ def _ref_heap_sort(a, f, l, key):
             a[f + hole] = a[f + second - 1]
             hole = second - 1
         parent = (hole - 1) // 2
-        while hole > top and key[a[f + parent]] < key[value]:
+        while hole > top and less(a[f + parent], value):
             a[f + hole] = a[f + parent]
             hole = parent
             parent = (hole - 1) // 2
@@ -210,6 +272,27 @@ def _ref_heap_sort(a, f, l, key):
         value = a[l]
         a[l] = a[f]
         adjust(0, l - f, value)
+
+
+def _antiqsort(n):
+    """McIlroy's adversary ("A killer adversary for quicksort") against _ref_sort: keys that drive the introsort to
+    its depth limit, so libstdc++ heap sorts a range at the default depth."""
+    gas = n
+    val = [gas] * n
+    st = {"solid": 0, "cand": None}
+
+    def less(x, y):
+        if val[x] == gas and val[y] == gas:
+            val[x if x == st["cand"] else y] = st["solid"]
+            st["solid"] += 1
+        if val[x] == gas:
+            st["cand"] = x
+        elif val[y] == gas:
+            st["cand"] = y
+        return val[x] < val[y]
+
+    _ref_sort(list(range(n)), less)
+    return val
 
 
 KEY_DTYPES = (np.int32, np.float32, np.float64)
@@ -241,6 +324,26 @@ def test_std_sort_matches_libstdcxx(dtype):
 
 
 @pytest.mark.parametrize("dtype", KEY_DTYPES, ids=lambda d: np.dtype(d).name)
+def test_std_sort_adversary_reaches_the_heap_sort(dtype):
+    """McIlroy's adversary keys make the default introsort depth run out: the device order equals the reference's
+    slot for slot and reports the heap sort."""
+    jax = _jax()
+    jnp = jax.numpy
+    from hepsimkernels.device import stdsort
+    fn = jax.jit(stdsort.std_sort)
+    heaps = 0
+    for n in (40, 64, 100, 128):
+        key = np.full(128, 1 << 20, dtype)
+        key[:n] = np.asarray(_antiqsort(n), dtype)
+        sel = np.arange(128) < n
+        want, n_ref, h_ref = _ref_std_sort(key, sel)
+        perm, cnt, h = fn(jnp.asarray(key), jnp.asarray(sel))
+        assert np.asarray(perm).tolist() == want and int(cnt) == n_ref and bool(h) == h_ref
+        heaps += h_ref
+    assert heaps >= 2, heaps
+
+
+@pytest.mark.parametrize("dtype", KEY_DTYPES, ids=lambda d: np.dtype(d).name)
 def test_heap_sort_matches_libstdcxx(dtype):
     jax = _jax()
     jnp = jax.numpy
@@ -254,7 +357,7 @@ def test_heap_sort_matches_libstdcxx(dtype):
             f = int(r.integers(0, L))
             l = int(r.integers(f, L + 1))
             want = a0.tolist()
-            _ref_heap_sort(want, f, l, key)
+            _ref_heap_sort(want, f, l, lambda x, y: key[x] < key[y])
             got = hs(jnp.asarray(a0), jnp.int32(f), jnp.int32(l), jnp.asarray(key), jnp.bool_(True))
             assert np.asarray(got).tolist() == want
             off = hs(jnp.asarray(a0), jnp.int32(f), jnp.int32(l), jnp.asarray(key), jnp.bool_(False))
@@ -300,6 +403,8 @@ def test_segmented_scan(dtype, reverse):
             want_v[b, i] = v[b, i] if start else max(want_v[b, prev], v[b, i])
             want_c[b, i] = c[b, i] if start else want_c[b, prev] + c[b, i]
     assert out[0].dtype == dtype
+    with pytest.raises(ValueError):
+        scans.segmented(jnp.asarray(v), jnp.asarray(flags[0]), jnp.maximum)
     np.testing.assert_array_equal(np.asarray(out[0]), want_v)
     np.testing.assert_array_equal(np.asarray(out[1]), want_c)
 

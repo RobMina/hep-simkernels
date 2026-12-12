@@ -9,9 +9,10 @@ __adjust_heap and __push_heap); then the final insertion sort, which is stable a
 arrangement the partitions leave. The partition ranges are kept on an explicit stack (libstdc++ recurses on the right
 part and loops on the left one; the ranges are disjoint, so the order they are done in does not change the result).
 
-Comparison only: keys of any ordered dtype (integers, float32, float64), operator< on them. Indices are int32 and
-reductions ask for int32 indices explicitly, so the kernels also lower inside an x64 context that closes before the
-jit lowers (a verifier error with jnp.argmax).
+Comparison only: keys of any ordered numeric dtype (integers, float32, float64), operator< on them; NaN keys are
+undefined (as in C++). The arrangement and the returned indices are int32, and the reductions that pick slots ask for
+int32 indices explicitly (argmax_i32), so the kernels also lower inside an x64 context that closes before the jit
+lowers (a verifier error with jnp.argmax).
 """
 import jax
 import jax.numpy as jnp
@@ -79,20 +80,23 @@ def heap_sort(a, f, l, key, on):
 
 
 def _pad_value(dtype):
+    if not (jnp.issubdtype(dtype, jnp.integer) or jnp.issubdtype(dtype, jnp.floating)):
+        raise TypeError(f"std_sort: keys must be integer or floating, not {dtype}")
     return jnp.inf if jnp.issubdtype(dtype, jnp.floating) else jnp.iinfo(dtype).max
 
 
 def std_sort(key, sel, depth=None):
     """The order std::sort gives the selected slots, taken in slot order, by key with operator<. key [L] (any ordered
     dtype), sel [L] bool. depth: the introsort depth limit (default 2 floor(log2 n), as libstdc++; a smaller value
-    forces heap sorts, for tests). Returns (perm, n, heap): perm [L] int32 lists the selected slots in that order,
+    forces heap sorts, for tests; it is capped at the stack bound). Returns (perm, n, heap): perm [L] int32 lists the selected slots in that order,
     then the others in slot order; n the number selected; heap True when a range was heap sorted."""
+    _pad_value(key.dtype)
     L = sel.shape[0]
     n = jnp.sum(sel).astype(I32)
     a = jnp.argsort(~sel, stable=True).astype(I32)                     # selected slots first, in slot order
     S = 2 * max(L, 2).bit_length() + 4                                  # stack bound: one pending range per level
     depth0 = jnp.where(n > 0, 2 * (31 - jax.lax.clz(jnp.maximum(n, 1))), 0) if depth is None else \
-        jnp.asarray(depth, I32)
+        jnp.minimum(jnp.asarray(depth, I32), S - 2)                     # at most depth + 1 pending ranges
     pos = jnp.arange(L, dtype=I32)
 
     def lt(i, j, a):

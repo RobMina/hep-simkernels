@@ -7,8 +7,12 @@ import jax.numpy as jnp
 def segmented(vals, flags, fn, reverse=False):
     """Segmented inclusive scan of the pytree vals along the last axis of flags: an element whose flag is set starts a
     new segment (ends one, when reverse). fn(a, b) combines two pytrees of vals elementwise and must be associative;
-    flags is bool with the shape of every leaf (or broadcastable to it). Exact for any fn that is (max, min, a first-
-    or last-element choice, integer sums); a float sum is combined in tree order, not left to right."""
+    a is the earlier element in scan order (the later index when reverse). flags is bool with the shape of every
+    leaf. Exact for fn such as max, min, a first- or last-element choice or integer sums; a float sum is combined in
+    tree order, not left to right."""
+    for leaf in jax.tree.leaves(vals):
+        if jnp.shape(leaf) != flags.shape:
+            raise ValueError(f"segmented: every leaf needs the flags' shape {flags.shape}, not {jnp.shape(leaf)}")
     def comb(a, b):
         av, af = a
         bv, bf = b

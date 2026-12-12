@@ -3,9 +3,12 @@ promise a resident loop. Works on what jax.make_jaxpr returns; walks nested jaxp
 and containers of them."""
 
 
+DEVICE_EFFECTS = ("NamedAxisEffect",)   # effect types that stay on the device (collectives over a named mesh axis)
+
+
 def host_operations(program):
     """Names of the host operations in program (a ClosedJaxpr, Jaxpr, or a tuple / list / dict holding them), and
-    "effects" when a jaxpr declares effects. Empty when the program is device only."""
+    "effects" when a jaxpr declares effects other than DEVICE_EFFECTS. Empty when the program is device only."""
     found = []
     _walk(program, found)
     return found
@@ -19,7 +22,7 @@ def _walk(program, found):
         for child in program.values():
             _walk(child, found)
     elif hasattr(program, "eqns"):
-        if program.effects:
+        if any(type(e).__name__ not in DEVICE_EFFECTS for e in program.effects):
             found.append("effects")
         for equation in program.eqns:
             name = equation.primitive.name.lower()

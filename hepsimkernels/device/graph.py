@@ -17,6 +17,6 @@ def closure(A):
 
 
 def components(A, valid):
-    """Component label per node [..., H]: the smallest node index in its component (int, from argmax); -1 where
-    valid is false. A as for closure()."""
+    """Component label per node [..., H]: the smallest node index in its component (jnp.argmax's integer dtype: int64
+    with x64 on); -1 where valid is false. A as for closure()."""
     return jnp.where(valid, jnp.argmax(closure(A), axis=-1), -1)

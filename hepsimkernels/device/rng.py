@@ -183,10 +183,11 @@ def gamma_kept(lanes, alpha, use, chunk):
 # A draw is a pure function of (key, stream, counter): the same item gets the same draw in any batch, subset, order or
 # padding, on the host and on the device. Keys are uint64 (row_keys from an item's own float64 state, name_salts from
 # names); counters place each trailing index at a fixed 20-bit stride, so a draw does not depend on how wide the array
-# is. Uniforms are built from 53 bits as float64 whatever the process precision, so a float32 process draws the same
-# values as a float64 one (pass dtype to round them after the draw). One code for NumPy and JAX (xp = numpy or
-# jax.numpy; JAX needs x64, which the first JAX use here turns on). The device's log / cos may differ from NumPy's by
-# an ulp, so keyed_normal agrees to rounding, keyed_uniform bit for bit.
+# is. The draw's precision is native: float64 uniforms from 53 bits, float32 uniforms from 24 bits (the default dtype
+# is the process's device float, hepsimkernels.precision.FLOAT), so float32 and float64 processes draw different
+# streams: a switch between them is a statistically equivalent change, not a bit-identical one. One code for NumPy and
+# JAX (xp = numpy or jax.numpy; JAX needs x64, which the first JAX use here turns on): keyed_uniform agrees bit for bit
+# in both dtypes; keyed_normal to rounding (the device's log / cos may differ from NumPy's by an ulp).
 
 GOLDEN = np.uint64(0x9E3779B97F4A7C15)
 MIX1 = np.uint64(0xBF58476D1CE4E5B9)
@@ -224,7 +225,8 @@ def _bits64(c, xp):
 def row_keys(cols, seed=ROW_SEED, xp=None):
     """uint64 key per row from its own float64 columns (each 1-D, same length), hashed in order through splitmix64 of
     their bit patterns: the same row gets the same key in any sample or subset of it. Exact duplicate rows share a
-    key; a value rounded to float32 elsewhere is another key."""
+    key; a value rounded to float32 elsewhere is another key (on the device, pass float64 columns outside a float32
+    precision.jit kernel, which would round them first)."""
     xp = _xp(xp)
     cols = list(cols)
     if not cols:
@@ -244,13 +246,18 @@ def name_salts(names):
 
 
 def counters(shape, xp=None):
-    """uint64 counters of the trailing indices of a keyed draw: index j along axis a at bit 20 (ndim - 1 - a)."""
+    """uint64 counters of the trailing indices of a keyed draw: index j along axis a at bit 20 (ndim - 1 - a). Each
+    axis holds fewer than 2**20 indices, and every index bit must fit in 64 bits (at most 4 axes, the first one then
+    below 2**4): otherwise ValueError, never a silent repeat."""
     xp = _xp(xp)
     shape = tuple(int(n) for n in shape)
+    for ax, n in enumerate(shape):
+        if n > 1 << COUNTER_BITS:
+            raise ValueError(f"keyed random numbers: fewer than 2**{COUNTER_BITS} + 1 indices per axis, not {n}")
+        if COUNTER_BITS * (len(shape) - 1 - ax) + max(n - 1, 0).bit_length() > 64:
+            raise ValueError(f"keyed random numbers: the counters of shape {shape} do not fit in 64 bits")
     ctr = xp.zeros(shape, dtype=xp.uint64)
     for ax, n in enumerate(shape):
-        if n >= 1 << COUNTER_BITS:
-            raise ValueError(f"keyed random numbers: at most 2**{COUNTER_BITS} per index")
         sh = [1] * len(shape)
         sh[ax] = n
         idx = xp.arange(n, dtype=xp.uint64).reshape(sh)
@@ -258,24 +265,42 @@ def counters(shape, xp=None):
     return ctr
 
 
+def _float(dtype):
+    if dtype is None:
+        from .. import precision
+        return np.dtype(precision.FLOAT)
+    dt = np.dtype(dtype)
+    if dt not in (np.float32, np.float64):
+        raise ValueError(f"keyed draws are float32 or float64, not {dt}")
+    return dt
+
+
 def keyed_uniform(key, stream, ctr, dtype=None, xp=None):
-    """Uniforms in (0, 1) [len(key), *ctr.shape] (1 only by rounding, about 2**-53): element (i, ...) from key[i],
-    the integer stream and the counter. ctr is counters(shape) or any uint64 array of counters. Built in float64;
-    dtype rounds the result."""
+    """Uniforms in (0, 1) [len(key), *ctr.shape]: element (i, ...) from key[i], the integer stream and the counter.
+    key is 1-D; ctr is counters(shape) or any uint64 array of counters. dtype (default: the device float,
+    hepsimkernels.precision.FLOAT) sets the native precision: float64 from the top 53 bits, (k + 1/2) 2**-53 (1.0 only
+    by rounding, about 2**-53, as the reference implementations); float32 from the top 24 bits, (k + 1/2) 2**-24 in
+    float32 (round to nearest), at most the largest float32 below 1. keyed_normal uses the uniform streams 2 stream
+    and 2 stream + 1: a caller that draws both kinds from one key picks streams that do not collide."""
     xp = _xp(xp)
+    dt = _float(dtype)
     key = xp.asarray(key, dtype=xp.uint64)
     ctr = xp.asarray(ctr, dtype=xp.uint64)
     base = splitmix64(key ^ splitmix64(np.uint64(stream), xp), xp)
     h = splitmix64(base.reshape((-1,) + (1,) * ctr.ndim) ^ splitmix64(ctr, xp)[None], xp)
-    u = ((h >> np.uint64(11)).astype(xp.float64) + 0.5) * 2.0 ** -53
-    return u if dtype is None else u.astype(dtype)
+    if dt == np.float64:
+        return ((h >> np.uint64(11)).astype(xp.float64) + 0.5) * 2.0 ** -53
+    u = ((h >> np.uint64(40)).astype(xp.float32) + np.float32(0.5)) * np.float32(2.0 ** -24)
+    return xp.minimum(u, np.nextafter(np.float32(1), np.float32(0)))
 
 
 def keyed_normal(key, stream, ctr, dtype=None, xp=None):
-    """Standard normals [len(key), *ctr.shape]: Box-Muller on the uniform streams 2 stream and 2 stream + 1, in
-    float64; dtype rounds the result."""
+    """Standard normals [len(key), *ctr.shape]: Box-Muller, sqrt(-2 log u1) cos(2 pi u2), on keyed_uniform's streams
+    2 stream and 2 stream + 1 in the native dtype (default the device float; so keyed_uniform(key, 2 stream) is this
+    draw's u1: do not use both from one key)."""
     xp = _xp(xp)
-    u1 = keyed_uniform(key, 2 * stream, ctr, xp=xp)
-    u2 = keyed_uniform(key, 2 * stream + 1, ctr, xp=xp)
-    z = xp.sqrt(-2.0 * xp.log(u1)) * xp.cos(2.0 * np.pi * u2)
-    return z if dtype is None else z.astype(dtype)
+    dt = _float(dtype)
+    u1 = keyed_uniform(key, 2 * stream, ctr, dt, xp=xp)
+    u2 = keyed_uniform(key, 2 * stream + 1, ctr, dt, xp=xp)
+    two, twopi = np.array(-2.0, dt), np.array(2.0 * np.pi, dt)
+    return xp.sqrt(two * xp.log(u1)) * xp.cos(twopi * u2)
