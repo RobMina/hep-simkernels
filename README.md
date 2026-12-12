@@ -58,8 +58,12 @@ its own copy:
 | `device.lanes` | `run_resident`: the resident lane pool (refill, compaction into power-of-two buckets, an optional pre-compiled bucket ladder, a tail chunk for small buckets); `rank_fit`, `gather` |
 | `device.hoist` | `hoist`: device tables passed as operands instead of compiled constants |
 | `device.csr` | `prepare`, `layout`, `block`: complete variable-length groups expanded in fixed blocks, never truncated |
-| `device.rng` | `key_from`; `DeviceRandom`, `ReplayRandom`, `RecordRandom` for device-versus-reference replay; `poisson_chunks`, `gamma_kept`: `jax.random.poisson` / `gamma` bit for bit in less work on CPU |
+| `device.rng` | `key_from`; `DeviceRandom`, `ReplayRandom`, `RecordRandom` for device-versus-reference replay; `poisson_chunks`, `gamma_kept`: `jax.random.poisson` / `gamma` bit for bit in less work on CPU; `splitmix64`, `row_keys`, `name_salts`, `counters`, `keyed_uniform`, `keyed_normal`: keyed counter streams, one code for NumPy and JAX, so an item draws the same numbers in any batch, subset or order |
 | `device.sums` | `quantize`, `onehot_sum`, `seg_reduce`, `ordered_dot`: exact fixed-point and fixed-order sums |
+| `device.stdsort` | `std_sort`, `heap_sort`: the exact permutation libstdc++'s `std::sort` gives (introsort, heap sort at the depth limit, final insertion sort), for ports that read elements in a C++ sort order |
+| `device.scans` | `segmented`: segmented inclusive scans in log depth for any associative combination |
+| `device.graph` | `closure`, `components`: connected components of batches of small dense graphs by boolean matrix squaring |
+| `device.audit` | `host_operations`, `check_device_only`: a traced program holds no host callbacks, infeed or outfeed |
 
 ## Experiment hooks
 

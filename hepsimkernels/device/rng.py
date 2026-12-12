@@ -12,6 +12,10 @@ stops updating a lane at that lane's end), so running lanes in chunks, each loop
 gives the same draws. They use JAX private per-algorithm samplers; poisson_parts() / gamma_one() return None when this
 JAX has none (callers then fall back to the public samplers, which give the same draws).
 
+splitmix64, row_keys, name_salts, counters, keyed_uniform, keyed_normal: keyed counter streams, one code for NumPy and
+JAX. A draw depends only on (key, stream, counter), so an item draws the same numbers in any batch, subset or order,
+on the host and on the device (subset-stable rescoring).
+
 JAX is imported on first use (ReplayRandom and RecordRandom need none), and then x64 is turned on (64-bit keys and
 indices: the precision contract keeps x64 on in both modes).
 """
@@ -173,3 +177,105 @@ def gamma_kept(lanes, alpha, use, chunk):
 
     out = lax.map(one, (lanes[src].reshape(nch, chunk), alpha[src].reshape(nch, chunk), kept)).reshape(-1)[:n]
     return jnp.where(use, jnp.zeros(n, draw).at[order].set(out), 0)
+
+
+# --- keyed counter streams (splitmix64) -----------------------------------------------------------------------------
+# A draw is a pure function of (key, stream, counter): the same item gets the same draw in any batch, subset, order or
+# padding, on the host and on the device. Keys are uint64 (row_keys from an item's own float64 state, name_salts from
+# names); counters place each trailing index at a fixed 20-bit stride, so a draw does not depend on how wide the array
+# is. Uniforms are built from 53 bits as float64 whatever the process precision, so a float32 process draws the same
+# values as a float64 one (pass dtype to round them after the draw). One code for NumPy and JAX (xp = numpy or
+# jax.numpy; JAX needs x64, which the first JAX use here turns on). The device's log / cos may differ from NumPy's by
+# an ulp, so keyed_normal agrees to rounding, keyed_uniform bit for bit.
+
+GOLDEN = np.uint64(0x9E3779B97F4A7C15)
+MIX1 = np.uint64(0xBF58476D1CE4E5B9)
+MIX2 = np.uint64(0x94D049BB133111EB)
+ROW_SEED = np.uint64(0x243F6A8885A308D3)
+COUNTER_BITS = 20                      # bits per trailing index of a keyed draw (at most 2**20 per index)
+
+
+def _xp(xp):
+    if xp is None or xp is np:
+        return np
+    _jax()                             # x64 on: uint64 and float64 on the device
+    return xp
+
+
+def splitmix64(x, xp=None):
+    """splitmix64 output for the state x + golden gamma, elementwise on uint64 (wrapping arithmetic). splitmix64(0)
+    is the first output of a splitmix64 generator seeded with 0."""
+    xp = _xp(xp)
+    x = xp.asarray(x, dtype=xp.uint64)
+    with np.errstate(over="ignore"):
+        x = x + GOLDEN
+        x = (x ^ (x >> np.uint64(30))) * MIX1
+        x = (x ^ (x >> np.uint64(27))) * MIX2
+    return x ^ (x >> np.uint64(31))
+
+
+def _bits64(c, xp):
+    if xp is np:
+        return np.ascontiguousarray(np.asarray(c, np.float64)).view(np.uint64)
+    from jax import lax
+    return lax.bitcast_convert_type(xp.asarray(c, xp.float64), xp.uint64)
+
+
+def row_keys(cols, seed=ROW_SEED, xp=None):
+    """uint64 key per row from its own float64 columns (each 1-D, same length), hashed in order through splitmix64 of
+    their bit patterns: the same row gets the same key in any sample or subset of it. Exact duplicate rows share a
+    key; a value rounded to float32 elsewhere is another key."""
+    xp = _xp(xp)
+    cols = list(cols)
+    if not cols:
+        raise ValueError("row_keys needs at least one column")
+    h = xp.full(xp.asarray(cols[0]).shape, seed, dtype=xp.uint64)
+    for c in cols:
+        h = splitmix64(h ^ _bits64(c, xp), xp)
+    return h
+
+
+def name_salts(names):
+    """uint64 salt per name (first 8 bytes of its SHA-256, little endian): stable when other names are added or
+    renumbered. NumPy (host) only."""
+    import hashlib
+    return np.array([int.from_bytes(hashlib.sha256(str(n).encode()).digest()[:8], "little") for n in names],
+                    np.uint64)
+
+
+def counters(shape, xp=None):
+    """uint64 counters of the trailing indices of a keyed draw: index j along axis a at bit 20 (ndim - 1 - a)."""
+    xp = _xp(xp)
+    shape = tuple(int(n) for n in shape)
+    ctr = xp.zeros(shape, dtype=xp.uint64)
+    for ax, n in enumerate(shape):
+        if n >= 1 << COUNTER_BITS:
+            raise ValueError(f"keyed random numbers: at most 2**{COUNTER_BITS} per index")
+        sh = [1] * len(shape)
+        sh[ax] = n
+        idx = xp.arange(n, dtype=xp.uint64).reshape(sh)
+        ctr = ctr | (idx << np.uint64(COUNTER_BITS * (len(shape) - 1 - ax)))
+    return ctr
+
+
+def keyed_uniform(key, stream, ctr, dtype=None, xp=None):
+    """Uniforms in (0, 1) [len(key), *ctr.shape] (1 only by rounding, about 2**-53): element (i, ...) from key[i],
+    the integer stream and the counter. ctr is counters(shape) or any uint64 array of counters. Built in float64;
+    dtype rounds the result."""
+    xp = _xp(xp)
+    key = xp.asarray(key, dtype=xp.uint64)
+    ctr = xp.asarray(ctr, dtype=xp.uint64)
+    base = splitmix64(key ^ splitmix64(np.uint64(stream), xp), xp)
+    h = splitmix64(base.reshape((-1,) + (1,) * ctr.ndim) ^ splitmix64(ctr, xp)[None], xp)
+    u = ((h >> np.uint64(11)).astype(xp.float64) + 0.5) * 2.0 ** -53
+    return u if dtype is None else u.astype(dtype)
+
+
+def keyed_normal(key, stream, ctr, dtype=None, xp=None):
+    """Standard normals [len(key), *ctr.shape]: Box-Muller on the uniform streams 2 stream and 2 stream + 1, in
+    float64; dtype rounds the result."""
+    xp = _xp(xp)
+    u1 = keyed_uniform(key, 2 * stream, ctr, xp=xp)
+    u2 = keyed_uniform(key, 2 * stream + 1, ctr, xp=xp)
+    z = xp.sqrt(-2.0 * xp.log(u1)) * xp.cos(2.0 * np.pi * u2)
+    return z if dtype is None else z.astype(dtype)
