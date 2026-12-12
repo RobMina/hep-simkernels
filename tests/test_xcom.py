@@ -85,10 +85,19 @@ def test_invalid_lengths_and_densities_are_masked(al, bad, field):
 
 @pytest.mark.parametrize("energy,mu,gaps", [([1., 1.], [1., 2.], []), ([1., 2.], [1., -2.], []),
                                              ([2., 1.], [1., 2.], []), ([1., 2.], [1., 2.], [(1.5, 1.2)]),
-                                             ([1.], [1.], [])])
+                                             ([1.], [1.], []), ([1., 2., 2., 3.], [1., 2., 3., 4.], []),
+                                             ([1., 2., 2., 3.], [1., 2., 3., 4.], [(1., 1.)]),
+                                             ([1., 2., 3.], [1., 2., 3.], [(2., 2.)]),
+                                             ([1., 2., 2., 2., 3.], [1., 2., 3., 4., 5.], [(2., 2.)])])
 def test_table_checks(energy, mu, gaps):
     with pytest.raises(ValueError):
         X.table(energy, mu, gaps)
+
+
+def test_gap_intervals():
+    assert X._gap_intervals([1., 2., 3., 4.], [(2., 3.), (2.5, 3.5)]).tolist() == [1]      # off-node gaps: none
+    assert X._gap_intervals([1., 2., 2., 4.], [(2., 2.)]).tolist() == [1]
+    assert X._gap_intervals([1., 2.], []).dtype == np.int64
 
 
 def _xcom_file(tmp_path, z="13 26.981541", edges=(("4", "K", "1559.6"),), energies=(1000., 1500., 1559.5, 1559.6, 1e11)):
@@ -121,6 +130,50 @@ def test_parser_several_edges(tmp_path):
     np.testing.assert_allclose(d["table"].gaps, [[2999.9e-6, 3e-3], [7999.9e-6, 8e-3]], rtol=1e-15)
     assert np.isnan(X.mu_rho(d["table"], 7999.95e-6)) and np.isfinite(X.mu_rho(d["table"], 5e-3))
     assert d["atomic_weight"] == 63.546
+
+
+def test_parser_accepts_an_edge_energy_listed_twice(tmp_path):
+    # the edge energy below and above the edge, as a NIST XCOM file may list it: a zero-width gap
+    path, energies, channels = _xcom_file(tmp_path, energies=(1000., 1500., 1559.6, 1559.6, 2000., 1e11))
+    d = X.parse_xcom(path)
+    tab = d["table"]
+    assert d["edges"] == [("K", 4, 1559.6)]
+    np.testing.assert_array_equal(tab.energy, energies / 1e6)
+    np.testing.assert_array_equal(tab.gaps, [[1559.6e-6, 1559.6e-6]])
+    np.testing.assert_allclose(tab.mu_rho, channels.sum(0) * FACTOR, rtol=3e-15)
+    edge = tab.energy[2]
+    e = np.array([np.nextafter(edge, 0), edge, np.nextafter(edge, 1), 1.2e-3, 1.8e-3])
+    assert np.all(X.supported(tab, e))
+    mu = X.mu_rho(tab, e)
+    # below the edge the value below it, at and above the edge the value above it
+    np.testing.assert_allclose(mu[:3], tab.mu_rho[[2, 3, 3]], rtol=1e-14)
+    assert tab.mu_rho[0] < mu[3] < tab.mu_rho[1] and tab.mu_rho[3] < mu[4] < tab.mu_rho[4]
+    out = tmp_path / "twice.csv"
+    X.write_csv(tab, out)
+    back = X.read_csv(out)
+    np.testing.assert_array_equal(back.gaps, tab.gaps)
+    np.testing.assert_allclose(X.mu_rho(back, e), mu, rtol=1e-13)
+    # a repeated energy that is not an edge is still rejected
+    path, _, _ = _xcom_file(tmp_path, energies=(1000., 1000., 1559.5, 1559.6, 1e11))
+    with pytest.raises(ValueError, match="invalid XCOM energies"):
+        X.parse_xcom(path)
+
+
+def test_twin_edge_energy_listed_twice(tmp_path):
+    jax = pytest.importorskip("jax")
+    from hepsimkernels import xcom_jax as XJ
+    path, _, _ = _xcom_file(tmp_path, energies=(1000., 1500., 1559.6, 1559.6, 2000., 1e11))
+    tab = X.parse_xcom(path)["table"]
+    dt = XJ.device_table(tab)
+    assert dt.gap_index.tolist() == [2]
+    edge = tab.energy[2]
+    e = np.array([np.nextafter(edge, 0), edge, np.nextafter(edge, 1), 1.2e-3, 1.8e-3])
+    np.testing.assert_allclose(np.asarray(jax.jit(XJ.mu_rho)(dt, e)), X.mu_rho(tab, e), rtol=1e-14)
+    e32 = np.array([np.nextafter(np.float32(edge), np.float32(0)), np.float32(edge),
+                    np.nextafter(np.float32(edge), np.float32(1))], np.float32)
+    mu32 = np.asarray(jax.jit(XJ.mu_rho)(dt, e32))
+    assert mu32.dtype == np.float32
+    np.testing.assert_allclose(mu32, tab.mu_rho[[2, 3, 3]], rtol=5e-6)
 
 
 @pytest.mark.parametrize("old,new", [("1 5", "2 5"), ("1 5", "1 500"), ("1.000E+00", "-1.00E+00"),
@@ -181,6 +234,68 @@ def test_twin_float64_matches_reference(al):
     np.testing.assert_allclose(mu, X.mu_rho(al, e), rtol=1e-13)
 
 
+def _gap_end_scan(tab, dtype, ulps=8):
+    """Energies (dtype) at each gap end of tab and +-1..ulps ulp around it, with the grid index of that end's node."""
+    energies, nodes = [], []
+    for g in X._gap_intervals(tab.energy, tab.gaps):
+        for node in (g, g + 1):
+            up = [dtype(tab.energy[node])]
+            down = [up[0]]
+            for _ in range(ulps):
+                up.append(np.nextafter(up[-1], dtype(np.inf)))
+                down.append(np.nextafter(down[-1], dtype(0)))
+            row = down[:0:-1] + up
+            energies += row
+            nodes += [node] * len(row)
+    return np.array(energies, dtype), np.array(nodes)
+
+
+def _float32_grid(tab):
+    """tab with its energies and gap ends rounded to float32: the bounds a float32 twin compares against, so the NumPy
+    reference on it decides support (and the interval) as the twin does for float32 energies."""
+    r = lambda a: np.asarray(a, np.float32).astype(float)
+    return X.table(r(tab.energy), tab.mu_rho, r(tab.gaps))
+
+
+def test_gap_ends_give_the_node_value_float64(al):
+    e, node = _gap_end_scan(al, np.float64)
+    ok = X.supported(al, e)
+    np.testing.assert_array_equal(ok, (e <= AL_GAPS[0][0]) | (e >= AL_GAPS[0][1]))
+    assert ok.sum() == 2 * 9                                    # each end and the 8 energies outside the gap
+    mu = X.mu_rho(al, e)
+    assert np.all(np.isnan(mu[~ok]))
+    np.testing.assert_allclose(mu[ok], al.mu_rho[node[ok]], rtol=1e-14)
+
+
+def test_twin_gap_ends_give_the_node_value(al):
+    jax = pytest.importorskip("jax")
+    from hepsimkernels import xcom_jax as XJ
+    dt = XJ.device_table(al)
+    assert dt.gap_index.tolist() == [2]
+    e, node = _gap_end_scan(al, np.float64)
+    ok = X.supported(al, e)
+    np.testing.assert_array_equal(np.asarray(jax.jit(XJ.supported)(dt, e)), ok)
+    mu = np.asarray(jax.jit(XJ.mu_rho)(dt, e))
+    np.testing.assert_array_equal(np.isfinite(mu), ok)
+    np.testing.assert_allclose(mu[ok], al.mu_rho[node[ok]], rtol=1e-14)
+    # float32: support decided against the float32 bounds (the reference on the float32-rounded grid, which then
+    # places each energy in the same interval as the twin); lanes exactly on the lower gap end are picked as the gap
+    # interval on the energy grid and must give the node; every supported lane matches the reference (a log rounded
+    # across a gap end's node would interpolate over the gap: ~1.8 % here)
+    e, node = _gap_end_scan(al, np.float32)
+    ref_tab = _float32_grid(al)
+    ok = X.supported(ref_tab, e.astype(float))
+    assert ok.sum() >= 2 * 8
+    np.testing.assert_array_equal(np.asarray(jax.jit(XJ.supported)(dt, e)), ok)
+    mu = np.asarray(jax.jit(XJ.mu_rho)(dt, e))
+    assert mu.dtype == np.float32
+    np.testing.assert_array_equal(np.isfinite(mu), ok)
+    lower = (e == al.energy[node].astype(np.float32)) & np.isin(node, dt.gap_index)
+    assert lower.sum() == 1 and ok[lower].all()
+    np.testing.assert_allclose(mu[lower], al.mu_rho[node[lower]], rtol=1e-6)
+    np.testing.assert_allclose(mu[ok], X.mu_rho(ref_tab, e[ok].astype(float)), rtol=1e-5)
+
+
 def test_twin_float32_inputs_compute_in_float32(al):
     jax = pytest.importorskip("jax")
     from hepsimkernels import xcom_jax as XJ
@@ -190,7 +305,8 @@ def test_twin_float32_inputs_compute_in_float32(al):
     assert mu.dtype == np.float32
     ref = X.mu_rho(al, e.astype(float))
     ok = np.isfinite(ref) & np.isfinite(mu)
-    assert (np.isfinite(ref) != np.isfinite(mu)).sum() <= 4              # planted bounds, compared in float32
+    # support differs only at the planted bounds (gap ends, grid start), compared in float32
+    assert set(np.flatnonzero(np.isfinite(ref) != np.isfinite(mu)).tolist()) <= {2, 3, 5}
     np.testing.assert_allclose(mu[ok], ref[ok], rtol=2e-5)
     w = jax.jit(XJ.uncollided_weight)(dt, e, np.float32(3.0), np.float32(2.699))
     assert np.asarray(w["weight"]).dtype == np.float32
@@ -209,6 +325,29 @@ ref = X.uncollided_weight(al, e.astype(np.float32).astype(float), 3.0, 2.699)
 ok = np.asarray(w["supported"]) & ref["supported"]
 assert ok.sum() >= e.size - 2
 np.testing.assert_allclose(np.asarray(w["weight"], float)[ok], ref["weight"][ok], rtol=1e-4, atol=1e-6)
+# gap ends: float32 energies at and +-1..8 ulp around each gap end, against the reference on the float32-rounded grid
+edge = []
+for g in X._gap_intervals(al.energy, al.gaps):
+    for node in (g, g + 1):
+        for direction in (np.inf, 0.):
+            x = np.float32(al.energy[node])
+            for _ in range(8):
+                x = np.nextafter(x, np.float32(direction))
+                edge.append(x)
+        edge.append(np.float32(al.energy[node]))
+edge = np.array(edge, np.float32).astype(float)        # float64 host inputs, exact in float32 (dprec.jit casts them)
+r = lambda a: np.asarray(a, np.float32).astype(float)
+ref_tab = X.table(r(al.energy), al.mu_rho, r(al.gaps))
+ok = X.supported(ref_tab, edge)
+assert ok.sum() >= 16, ok.sum()
+assert np.array_equal(np.asarray(dprec.jit(lambda e: XJ.supported(dt, e))(edge)), ok)
+mu = np.asarray(dprec.jit(lambda e: XJ.mu_rho(dt, e))(edge))
+assert mu.dtype == np.float32, mu.dtype
+assert np.array_equal(np.isfinite(mu), ok)
+np.testing.assert_allclose(mu[ok], X.mu_rho(ref_tab, edge[ok]), rtol=1e-5)
+lower = edge == r(al.energy[2])
+assert lower.sum() == 1
+np.testing.assert_allclose(mu[lower], al.mu_rho[2], rtol=1e-6)
 print("ok")
 """
 

@@ -222,21 +222,79 @@ def test_twin_matches_reference_on_random_rays_float64():
     np.testing.assert_allclose(got["position"], ref["position"], rtol=1e-12, atol=1e-9)
 
 
+F32_POSITION = 1e-3     # mm: float32 birth-radius and root rounding near the 300 mm rim (~3e-5 mm per ulp, up to a few
+                        # ulp, sensitivity up to 2 / cos in the rationalised roots), with a factor ~3 margin
+
+
+def _float32_exit_check(p, d, got, z, ht, rin, rout):
+    """Float32 twin outputs (got) against the float64 reference on the same float32 rays (axis at x = 0).
+
+    Error model of a float32 exit: z faces ~1e-6 relative (ht - zz is exact or one rounding, |uz| a few ulp); rim and
+    hole exits also carry the float32 rounding of the birth radius and of the direction, amplified by 1 / cos at the
+    exit surface (cos between the ray and the surface normal). Tolerance: 1e-5 * L for z faces, 1e-5 * L +
+    (F32_POSITION + 1e-6 * L) / cos for the rim and the hole, compared where the faces agree, rim and hole exits from
+    cos >= 1e-2 (near-grazing lanes excluded: first order fails there). Faces may differ only at near-ties (the two
+    nearest boundaries, from an independent float64 computation, closer than the sum of their tolerances) or where
+    the ray grazes the hole (transverse impact parameter within F32_POSITION of the inner radius); validity only for
+    births within F32_POSITION of a radial bound."""
+    p, d = np.asarray(p, float), np.asarray(d, float)
+    ref = AE.foil_exit(p, d, z, ht, rin, rout)
+    u = d / np.linalg.norm(d, axis=-1, keepdims=True)
+    x, y, zz = p[:, 0], p[:, 1], p[:, 2] - z
+    ux, uy, uz = u.T
+    a, bb, rho2 = ux * ux + uy * uy, x * ux + y * uy, x * x + y * y
+    rim_hole = np.array([False, False, True, True])
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        disc = bb * bb - a * (rho2 - rin * rin)
+        dist = np.stack([np.where(uz < 0, (ht + zz) / -uz, np.inf), np.where(uz > 0, (ht - zz) / uz, np.inf),
+                         np.where(a > 0, (-bb + np.sqrt(np.maximum(bb * bb - a * (rho2 - rout * rout), 0.))) / a,
+                                  np.inf),
+                         np.where((a > 0) & (bb < 0) & (disc > 0), (-bb - np.sqrt(np.maximum(disc, 0.))) / a,
+                                  np.inf)], -1)
+        hx, hy = x[:, None] + dist * ux[:, None], y[:, None] + dist * uy[:, None]
+        cos = np.stack([np.abs(uz), np.abs(uz), np.abs(hx[:, 2] * ux + hy[:, 2] * uy) / rout,
+                        np.abs(hx[:, 3] * ux + hy[:, 3] * uy) / rin], -1)
+        tol = 1e-5 * dist + np.where(rim_hole, (F32_POSITION + 1e-6 * dist) / cos, 0.)
+        impact = np.abs(x * uy - y * ux) / np.sqrt(a)
+    rows = np.arange(len(p))
+    order = np.argsort(dist, axis=-1)
+    first, second = order[:, 0], order[:, 1]
+    c2 = dist[rows, second]
+    tie = np.isfinite(c2) & (c2 - dist[rows, first] <= tol[rows, first] + tol[rows, second])
+    graze = (bb < 0) & (np.abs(impact - rin) <= F32_POSITION)
+    radius = np.hypot(x, y)
+    bound = (np.abs(radius - rin) <= F32_POSITION) | (np.abs(radius - rout) <= F32_POSITION) | (ht - np.abs(zz) <= 1e-6)
+    gv, rv = np.asarray(got["valid"]), ref["valid"]
+    assert np.all((gv == rv) | bound)
+    both = gv & rv
+    assert np.all((ref["face"] == first + 1) | tie | graze | ~rv)                  # the float64 candidates agree
+    face = np.asarray(got["face"])
+    same = both & (face == ref["face"])
+    assert np.all(same | ~both | tie | graze), np.flatnonzero(~(same | ~both | tie | graze))[:10]
+    f = np.where(same, ref["face"], 1) - 1
+    length, c = ref["distance"], cos[rows, f]
+    check = same & ~(rim_hole[f] & ~(c >= 1e-2))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        allowed = 1e-5 * length + np.where(rim_hole[f], (F32_POSITION + 1e-6 * length) / c, 0.)
+        err = np.abs(np.asarray(got["distance"], float) - length)
+    bad = check & ~(err <= allowed)
+    assert not bad.any(), [(int(i), int(face[i]), length[i], err[i], c[i]) for i in np.flatnonzero(bad)[:10]]
+    assert check.mean() > 0.99, check.mean()
+
+
 def test_twin_float32_inputs_compute_in_float32():
     p, d = _rays(20000, np.float32, axis=0., z=0.)          # frame at the foil: float32 positions carry no offset
     ht = np.float32(0.2)
-    ref = AE.foil_exit(p.astype(float), d.astype(float), 0., float(ht), 20., 300., 0.)
     got = _jax_exit(p, d, np.float32(0.), ht, np.float32(20.), np.float32(300.), np.float32(0.))
     assert got["distance"].dtype == np.float32
-    same = got["face"] == ref["face"]
-    assert same.mean() > 0.999                                     # faces differ only at float32 near-ties
-    np.testing.assert_allclose(got["distance"][same], ref["distance"][same], rtol=1e-3, atol=1e-4)
+    _float32_exit_check(p, d, got, 0., float(ht), 20., 300.)
 
 
 FLOAT32 = """
-import numpy as np, jax
+import sys
+import numpy as np
 from hepsimkernels import precision as dprec
-from hepsimkernels.geometry import annulus_exit as AE, annulus_exit_jax as AEJ
+from hepsimkernels.geometry import annulus_exit_jax as AEJ
 assert dprec.SINGLE
 rng = np.random.default_rng(4)
 n = 5000
@@ -245,18 +303,21 @@ p = np.stack([r * np.cos(phi), r * np.sin(phi), rng.uniform(-0.2, 0.2, n)], -1)
 d = rng.normal(size=(n, 3))
 got = dprec.jit(lambda p, d: AEJ.foil_exit(p, d, 0., 0.2, 20., 300.))(p, d)
 assert got["distance"].dtype == np.float32, got["distance"].dtype
-ref = AE.foil_exit(p.astype(np.float32).astype(float), d.astype(np.float32).astype(float), 0., float(np.float32(0.2)),
-                   20., 300.)
-same = np.asarray(got["face"]) == ref["face"]
-assert same.mean() > 0.999, same.mean()
-np.testing.assert_allclose(np.asarray(got["distance"], float)[same], ref["distance"][same], rtol=1e-3, atol=1e-4)
+np.savez(sys.argv[1], p=p.astype(np.float32), d=d.astype(np.float32), **{k: np.asarray(v) for k, v in got.items()})
 print("ok")
 """
 
 
-def test_twin_in_float32_device_mode():
+def test_twin_in_float32_device_mode(tmp_path):
     pytest.importorskip("jax")
     env = dict(os.environ, HEPSIMK_DEVICE_FLOAT="float32", PYTHONPATH=os.pathsep.join(
         [str(ROOT), os.environ.get("PYTHONPATH", "")]))
-    r = subprocess.run([sys.executable, "-c", FLOAT32], env=env, capture_output=True, text=True, timeout=600)
+    out = tmp_path / "float32.npz"
+    r = subprocess.run([sys.executable, "-c", FLOAT32, str(out)], env=env, capture_output=True, text=True,
+                       timeout=600)
     assert r.returncode == 0 and r.stdout.strip().endswith("ok"), r.stderr[-3000:]
+    with np.load(out) as f:
+        got = {k: f[k] for k in ("distance", "valid", "face")}
+        p, d = f["p"], f["d"]
+    # the device mode casts the float64 inputs to float32 inside the kernel: the reference takes those float32 rays
+    _float32_exit_check(p, d, got, 0., float(np.float32(0.2)), 20., 300.)

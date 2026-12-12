@@ -11,15 +11,20 @@ the source is not attenuated, and records are births, never an exit flux. Record
 zero everywhere (births beyond capacity are counted, not stored) and no lane is capped (unfinished at max_steps):
 validate_complete fails closed otherwise.
 
-Precision: the buffers take the dtype of the lane state (state["T"]), as lane_state gives it; the kernel is a plain
-jax.jit of the caller's dtype, so float32 and float64 lanes record in their own dtype. write_births is the per-step
-buffer update (JAX); write_births_numpy is its NumPy reference.
+Precision: the buffers take the dtype the lane step computes and emits in, precision.float_of(state["T"]): the lane
+state's own dtype (as lane_state gives it), or the device float inside a dprec.jit kernel, so float32 and float64 lanes
+record in their own dtype. The kernel is one module-level jax.jit (static: capacity, max_steps, positron, msc and the
+tables' scalar layout; tables, material indices, state and field are arguments), compiled once per shape and setting.
+write_births is the per-step buffer update (JAX); write_births_numpy is its NumPy reference.
 """
+from functools import partial
+
 import numpy as np
 import jax
 import jax.numpy as jnp
 
 from . import eslab_jax as sj
+from . import precision as dprec
 
 FIELDS = ("energy", "position", "direction", "path", "valid")
 
@@ -67,6 +72,45 @@ def write_births_numpy(records, count, emitted, capacity):
     return out, count + valid
 
 
+def _split_tables(tables):
+    """(array leaves, static layout) of eslab_jax.LaneTables: its Python float leaves (the common ln T grid constants)
+    stay static, so lane_step_photons still sees floats while the arrays are passed to the kernel as arguments."""
+    leaves, treedef = jax.tree_util.tree_flatten(tables)
+    floats = tuple((i, v) for i, v in enumerate(leaves) if isinstance(v, float))
+    return tuple(v for v in leaves if not isinstance(v, float)), (treedef, floats)
+
+
+def _join_tables(arrays, layout):
+    """Inverse of _split_tables."""
+    treedef, floats = layout
+    fixed, rest = dict(floats), iter(arrays)
+    return jax.tree_util.tree_unflatten(treedef, [fixed[i] if i in fixed else next(rest)
+                                                  for i in range(len(arrays) + len(floats))])
+
+
+@partial(jax.jit, static_argnames=("layout", "capacity", "max_steps", "positron", "msc"))
+def _run(key, arrays, mi, state, field, *, layout, capacity, max_steps, positron, msc):
+    """The recording loop: lane_step_photons until every lane is finished or max_steps, births into the buffers."""
+    tables = _join_tables(arrays, layout)
+    n = state["T"].shape[0]
+    record = empty_records(n, capacity, dprec.float_of(state["T"]))
+    count = jnp.zeros(n, jnp.int32)
+
+    def cond(carry):
+        i, st, _, _ = carry
+        return (i < max_steps) & jnp.any(~st["stopped"] & ~st["exited"])
+
+    def body(carry):
+        i, st, rec, count = carry
+        st, emitted = sj.lane_step_photons(key, tables, mi, st, B=field, positron=positron, msc=msc)
+        rec, count = write_births(rec, count, emitted, capacity)
+        return i + 1, st, rec, count
+
+    steps, final, records, counts = jax.lax.while_loop(cond, body, (jnp.int32(0), state, record, count))
+    return dict(state=final, records=records, count=counts, overflow=jnp.maximum(counts - capacity, 0),
+                capped=~final["stopped"] & ~final["exited"], steps=steps)
+
+
 def slab_source(key, tables, material_index, state, *, capacity=32, max_steps=10000,
                 field=None, positron=False, msc=True):
     """Record brems births in a fixed per-parent buffer, without changing primary draws.
@@ -84,32 +128,11 @@ def slab_source(key, tables, material_index, state, *, capacity=32, max_steps=10
     mi = np.asarray(material_index)
     if mi.shape != (n,) or mi.dtype.kind not in "iu" or np.any(mi < 0) or np.any(mi >= len(tables.length)):
         raise ValueError("material_index must contain one valid layer index per parent")
-    mi = jnp.asarray(mi, jnp.int32)
-    dt = state["T"].dtype
     if field is not None and np.shape(field) != (n, 3):
         raise ValueError("field must have shape (parents, 3)")
-
-    @jax.jit
-    def run(key, state):
-        record = empty_records(n, capacity, dt)
-        count = jnp.zeros(n, jnp.int32)
-
-        def cond(carry):
-            i, st, _, _ = carry
-            return (i < max_steps) & jnp.any(~st["stopped"] & ~st["exited"])
-
-        def body(carry):
-            i, st, rec, count = carry
-            st, emitted = sj.lane_step_photons(key, tables, mi, st, B=field, positron=positron, msc=msc)
-            rec, count = write_births(rec, count, emitted, capacity)
-            return i + 1, st, rec, count
-
-        steps, final, records, counts = jax.lax.while_loop(cond, body, (jnp.int32(0), state, record, count))
-        return dict(state=final, records=records, count=counts,
-                    overflow=jnp.maximum(counts - capacity, 0),
-                    capped=~final["stopped"] & ~final["exited"], steps=steps)
-
-    return run(key, state)
+    arrays, layout = _split_tables(tables)
+    return _run(key, arrays, jnp.asarray(mi, jnp.int32), state, None if field is None else jnp.asarray(field),
+                layout=layout, capacity=capacity, max_steps=max_steps, positron=bool(positron), msc=bool(msc))
 
 
 def validate_complete(result):
