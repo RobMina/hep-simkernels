@@ -86,7 +86,8 @@ def test_keyed_default_dtype_follows_the_device_float():
             "k = np.arange(3, dtype=np.uint64); c = rng.counters((4,)); "
             "print(rng.keyed_uniform(k, 0, c).dtype, rng.keyed_normal(k, 0, c).dtype)")
     env = dict(__import__("os").environ, HEPSIMK_DEVICE_FLOAT="float32")
-    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True)
+    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=300)
+    assert out.returncode == 0, out.stderr
     assert out.stdout.split() == ["float32", "float32"]
 
 
