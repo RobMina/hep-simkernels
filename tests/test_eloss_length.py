@@ -53,8 +53,9 @@ def test_sample_loss_rounds_as_slab_sampler():
     jnp = jax.numpy
     from hepsimkernels import eloss_jax as ej, transport_jax as tj
     p = jnp.geomspace(80.0, 2000.0, 512)
-    a = np.asarray(tj.slab_loss(jax.random.key(5), M.ALUMINIUM, p, jnp.full(512, 30.0)))
-    b = np.asarray(tj.slab_loss(jax.random.key(5), M.ALUMINIUM, p, jnp.full(512, 30.0), ej.sample_loss_rounds))
+    c = ej.consts(M.ALUMINIUM)                    # a jitted argument: the MatConsts pytree, not the Material
+    a = np.asarray(tj.slab_loss(jax.random.key(5), c, p, jnp.full(512, 30.0)))
+    b = np.asarray(tj.slab_loss(jax.random.key(5), c, p, jnp.full(512, 30.0), ej.sample_loss_rounds))
     np.testing.assert_allclose(b, a, rtol=1e-11, atol=1e-11)
 
 
