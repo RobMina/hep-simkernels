@@ -32,4 +32,17 @@ writes `record_<TAG>_float64.json` and `record_<TAG>_float32.json` and prints th
 
 ## Result
 
-Pending the first run.
+2026-12-11, CPU JAX (x86_64), records `record_cpu_float64.json` and `record_cpu_float32.json`: every check passes in
+both floats.
+
+| Check | float64 | float32 |
+|---|---|---|
+| bank twin, max abs B | 8.9e-16 T, coverage identical | 1.6e-6 T, coverage identical |
+| RK4 convergence, q99 (NumPy at the same step) | 0.041 mm (0.041 mm) | 0.041 mm (0.041 mm) |
+| RK4 against NumPy, max | 2.5e-12 mm | 1.4e-3 mm |
+| propagate: reached agreement, q99 distance | 100 %, 3.2e-11 mm | 100 %, 5.3e-3 mm |
+| Highland and tail threshold, max relative | 2.2e-16 | 4.0e-7 |
+| RK4 steps/s, device (NumPy, one core) | 5.3e6 (2.7e5) | 5.5e6 (2.5e5) |
+
+The device RK4 is the NumPy step to rounding in float64; float32 stays well inside its declared criteria. The
+throughput rows are CPU JAX on two cores and are reported only.

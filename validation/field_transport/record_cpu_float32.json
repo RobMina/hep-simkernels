@@ -1,0 +1,47 @@
+{
+ "dtype": "float32",
+ "criteria_sha256": "9fa165f294d79284802a5f9f1140dd50fa641e15b31b580325c076992aefdec9",
+ "host": "x86_64",
+ "device": "cpu:0 (cpu)",
+ "checks": {
+  "bank_twin": {
+   "max_abs_T": 1.6240218464562677e-06,
+   "covered_fraction": 0.79469,
+   "coverage_identical": true,
+   "pass": true
+  },
+  "rk4_convergence": {
+   "q99_mm": 0.04139910363009902,
+   "max_mm": 0.10630428015465397,
+   "numpy_q99_mm": 0.04148917103410481,
+   "pass": true
+  },
+  "rk4_vs_numpy": {
+   "max_mm": 0.0014329549032269999,
+   "q99_mm": 0.0008815455974005582,
+   "pass": true
+  },
+  "propagate": {
+   "reached_agreement": 1.0,
+   "reached_fraction": 1.0,
+   "q99_mm": 0.005314108295013322,
+   "max_mm": 0.008993430153559615,
+   "pass": true
+  },
+  "msc": {
+   "highland_max_rel": 3.980128921998727e-07,
+   "tail_threshold_max_rel": 3.5477608029133023e-07,
+   "pass": true
+  }
+ },
+ "throughput": {
+  "rk4_steps_per_s": {
+   "device": 5457798.619966907,
+   "numpy_one_core": 251330.44681213284
+  },
+  "propagate_tracks_per_s": {
+   "device": 1038.9023661815497
+  }
+ },
+ "pass": true
+}
