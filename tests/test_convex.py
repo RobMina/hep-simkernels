@@ -29,8 +29,9 @@ def test_prism_pieces_are_convex_and_fill_the_extrusion():
         assert p.verts.shape == (6, 3) and p.normals.shape == (4, 3)
         np.testing.assert_allclose(np.linalg.norm(p.normals, axis=1), 1.0)
         c = p.verts.mean(0)
-        for n in p.normals:                    # every face normal points away from the centroid (convex piece)
-            assert (p.verts @ n).max() > c @ n
+        for n in p.normals:                    # each normal is an outward face normal: a face of >= 3 vertices at the
+            pr = p.verts @ n                   # largest projection, beyond the centroid
+            assert pr.max() > c @ n and (pr >= pr.max() - 1e-9).sum() >= 3
         tri = p.verts[:3] - p.verts[0]
         vol += 0.5 * np.linalg.norm(np.cross(tri[1], tri[2])) * 5.0
     assert vol == pytest.approx(6.0 * 5.0)
@@ -70,6 +71,9 @@ def test_cut_back_moves_one_face():
     kx = int(np.argmax(ps.normals[0, :, 0]))
     assert cut.phi[0, kx] == pytest.approx(ps.phi[0, kx] - 3.0)
     np.testing.assert_array_equal(cut.hi[1], ps.hi[1])
+    neg = C.cut_back(ps, [("A", 3.0, 0, -1)])            # the -x face moved back: lo 5 -> 2 from the centre
+    assert C.cut_faces(ps, [("A", 3.0, 0, -1)]) == [("A", 3.0, 0, -1, 2.0)]
+    assert neg.lo[0, 0] == pytest.approx(-2.0) and neg.hi[0, 0] == pytest.approx(5.0)
     with pytest.raises(ValueError):
         C.cut_back(ps, [("A", 11.0, 0, 1)])
     with pytest.raises(ValueError):
@@ -92,6 +96,15 @@ def test_clip_prisms_matches_the_inside_test(dtype):
         o = orient[keep].astype(float)
         inside = np.abs(p[:, 1]) <= (w[keep] / 2) * (t[keep] / 2 - o * p[:, 0]) / t[keep] + tol
         assert inside.all()
+    tri = orient != 0
+    assert keep[tri].any() and not keep[tri].all()          # some chords cross the prism, some miss it
+    o = orient.astype(float)
+    def inside(p):
+        return np.abs(p[:, 1]) <= (w / 2) * (t / 2 - o * p[:, 0]) / t - 1e-2
+    both = tri & inside(a) & inside(b)                      # chords inside the prism come back unchanged
+    assert both.any() and keep[both].all()
+    np.testing.assert_allclose(a2[both], a[both], atol=tol)
+    np.testing.assert_allclose(b2[both], b[both], atol=tol)
     rect = orient == 0
     assert keep[rect].all()
     np.testing.assert_array_equal(a2[rect], a[rect])

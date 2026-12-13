@@ -10,6 +10,10 @@
   framed_box_paths: lines through boxes given in per-group local frames (crossings.crossings per group).
 - ray_chord / classify_faces: remaining entry-ray distance to a box exit, and which faces a chord's endpoints lie on.
 - halfspace_cut / grown / meets: half-space cuts of world.load pieces, and grown or line-tested world.PieceSets.
+
+Two packed-piece classes: convex.PieceSet (face normals and their projections, for box-piece tests) and
+world.PieceSet (planes, for material columns); grown and meets take a world.PieceSet. framed_box_paths imports
+crossings on first use (crossings enables JAX float64 at import when JAX is installed).
 """
 from __future__ import annotations
 
@@ -17,7 +21,6 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from . import crossings as XC
 from . import world as world_mod
 
 K = 6                                             # max face normals per piece (box 3, triangular prism 4)
@@ -28,7 +31,7 @@ TOL_MM = .01                                      # ray_chord / classify_faces b
 class Piece:
     """One convex piece of an obstacle volume."""
     volume: str               # G4 volume name
-    verts: np.ndarray         # [m, 3] Mu2e mm
+    verts: np.ndarray         # [m, 3] mm
     normals: np.ndarray       # [k, 3] unit face normals
 
 
@@ -238,7 +241,7 @@ def sweep(blo, bhi, ps, d, pad):
 
 
 def clip_prisms(a, b, half, orient):
-    """Chords a -> b [m, 3] (bar-local, bounding-box centre) clipped to triangular prisms: apex at +n (orient +1) or
+    """Chords a -> b [m, 3] (box-local, bounding-box centre) clipped to triangular prisms: apex at +n (orient +1) or
     -n (-1), base 2 half[1] at -n / +n, height 2 half[0]; orient 0 rows (rectangles) are kept as they are.
     Returns (a', b', keep): inside the prism |v| <= (w / 2) (t / 2 - orient u) / t."""
     a, b = np.asarray(a), np.asarray(b)
@@ -269,7 +272,9 @@ def box_hits(o, d, lo, hi):
 
 
 def framed_box_paths(axes, box_sector, center, halflen, origin, direction, chunk=4096):
-    """Rows (track, box, t_in, t_out) of straight lines through boxes given in their sector-local frames."""
+    """Rows (track, box, t_in, t_out) of straight lines through boxes given in their group-local frames: box i is an
+    axis-aligned box (center[i] @ A.T +- halflen[i]) in the frame A = axes[box_sector[i]] (rows: the local axes)."""
+    from . import crossings as XC
     out = []
     for s in np.unique(box_sector):
         boxes = np.flatnonzero(box_sector == s)
@@ -308,7 +313,7 @@ def classify_faces(entry, exit, center, half, thickness_axis, tolerance=TOL_MM):
     """Unique opposite thickness faces -> through; other unique faces -> edge/clipped.
 
     Interior, outside and corner/edge-tied endpoints are ambiguous, including stops
-    ending inside. Stop flags remain independent: fast stopped endpoints can be through.
+    ending inside.
     """
     q0, q1 = np.asarray(entry) - center, np.asarray(exit) - center
     f0, f1 = np.abs(np.abs(q0) - half) <= tolerance, np.abs(np.abs(q1) - half) <= tolerance
@@ -322,7 +327,7 @@ def classify_faces(entry, exit, center, half, thickness_axis, tolerance=TOL_MM):
 
 def halfspace_cut(pieces, names, byname, eps=1e-9):
     """(kept, removed) of world.load pieces (material, planes [k, 4] n.x <= d, lo, hi) under axis cuts, each a list
-    of (index of the piece it comes from, piece). byname: {piece name: [(.., .., axis, sign, face), ...]}; every
+    of (index of the piece it comes from, piece). byname: {piece name: [cut_faces rows (volume, depth, axis, sign, face), ...]} (only axis, sign and face are used); every
     piece of a named volume is intersected with sign * x[axis] <= face (kept; left out when nothing is left, within
     eps) and with its complement (removed). Pieces whose name is not in byname are kept as they are."""
     kept, removed = [], []
