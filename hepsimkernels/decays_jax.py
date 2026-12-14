@@ -5,7 +5,8 @@ inside a caller's jitted step.
 
 Three-body decays use the reference's accept-reject on the Dalitz plane with a fixed number of rounds (`rounds`
 candidates per lane, the first accepted one kept) and return whether a lane accepted one; with the default 32 rounds
-a lane runs out only with probability (1 - efficiency)^32 (efficiency 0.5-0.8 for the usual meson decays). decay()
+a lane runs out only with probability (1 - efficiency)^32 (efficiency about pi/8 = 0.39 near threshold, e.g.
+K -> pi pi0 pi0 or eta -> 3 pi0: 1e-7 per lane). decay()
 returns fixed-shape slots [N, D] (D the largest number of daughters of any channel) with a valid mask, in place of
 the reference's variable-length rows.
 
@@ -152,7 +153,8 @@ def decay(key, pdg, u, p, channels, masses, self_conjugate=(111,), phase_space="
     decay ran out of rounds; its slots are still filled), D the largest number of daughters of any channel.
 
     channels, masses and self_conjugate as in decays.decay (static Python data): {positive parent code: ((branching
-    ratio, daughter codes of the positive parent), ...)}; the negative parent takes the charge-conjugate daughters;
+    ratio, daughter codes of the positive parent), ...)}; the negative parent takes the charge-conjugate daughters
+    (masses only of the positive parent's daughters are needed: a conjugate has the same mass);
     a channel with one daughter has an implicit massless neutral partner that is not returned; a channel with no
     daughters emits nothing. Lanes whose |pdg| has no channels are not decayed (no valid slot). Every (parent,
     channel) pair is computed for all N lanes and selected per lane, so the cost grows with the number of channels.
@@ -163,15 +165,17 @@ def decay(key, pdg, u, p, channels, masses, self_conjugate=(111,), phase_space="
     Computes in dtype (precision.float_of(u, p) when None)."""
     if dtype is None:
         dtype = dprec.float_of(u, p)
+    u = jnp.asarray(u, dtype=dtype)
+    p = jnp.asarray(p, dtype=dtype)
     pdg = jnp.asarray(pdg)
     n = pdg.shape[0]
     D = max([len(codes) for chans in channels.values() for _, codes in chans] + [1])
     m0 = jnp.zeros(n, dtype=dtype)
     for code, m in masses.items():
-        m0 = jnp.where(pdg == code, jnp.asarray(m, dtype=dtype), m0)
-    E = jnp.hypot(p, m0)
+        m0 = jnp.where(jnp.abs(pdg) == abs(code), jnp.asarray(m, dtype=dtype), m0)   # a conjugate's mass is the same
+    Msafe = jnp.where(m0 > 0, m0, 1.0)      # undecayed lanes (padding, codes without mass) get a dummy mass of 1
+    E = jnp.hypot(p, Msafe)                 # so E > 0 everywhere and the boost has no 0/0 in its gradient
     P = u * p[:, None]
-    Msafe = jnp.where(m0 > 0, m0, 1.0)
     sgn = jnp.sign(pdg)
     out_pdg = jnp.zeros((n, D), dtype=pdg.dtype)
     out_p = jnp.zeros((n, D, 3), dtype=dtype)
@@ -194,18 +198,20 @@ def decay(key, pdg, u, p, channels, masses, self_conjugate=(111,), phase_space="
             if not codes:
                 continue
             sel = on & (ch == c)
-            for sign in (1, -1):
-                cc = _conjugate(codes, sign, self_conjugate)
-                md = [float(masses[a]) for a in cc]
-                moms, acc = at_rest(kc, M, md, n, dtype, phase_space, rounds)
-                s = sel & (sgn == sign)
-                for d, code in enumerate(cc):
-                    e = jnp.sqrt(jnp.sum(moms[:, d] ** 2, axis=1) + md[d] ** 2)
-                    lab = boost(e, moms[:, d], P, E, Msafe)
-                    out_pdg = out_pdg.at[:, d].set(jnp.where(s, code, out_pdg[:, d]))
-                    out_p = out_p.at[:, d].set(jnp.where(s[:, None], lab, out_p[:, d]))
-                    valid = valid.at[:, d].set(valid[:, d] | s)
-                accepted = jnp.where(s, acc, accepted)
+            # charge conjugates share their masses: one rest-frame draw per (parent, channel) for both signs (lanes
+            # of opposite sign are disjoint), with the positive daughters' masses, as the reference's one-channel case
+            md = [float(masses[a]) for a in codes]
+            moms, acc = at_rest(kc, M, md, n, dtype, phase_space, rounds)
+            plus = _conjugate(codes, 1, self_conjugate)
+            minus = _conjugate(codes, -1, self_conjugate)
+            for d in range(len(codes)):
+                e = jnp.sqrt(jnp.sum(moms[:, d] ** 2, axis=1) + md[d] ** 2)
+                lab = boost(e, moms[:, d], P, E, Msafe)
+                code = jnp.where(sgn > 0, plus[d], minus[d]).astype(pdg.dtype)
+                out_pdg = out_pdg.at[:, d].set(jnp.where(sel, code, out_pdg[:, d]))
+                out_p = out_p.at[:, d].set(jnp.where(sel[:, None], lab, out_p[:, d]))
+                valid = valid.at[:, d].set(valid[:, d] | sel)
+            accepted = jnp.where(sel, acc, accepted)
     return dict(pdg=out_pdg, pvec=out_p, valid=valid, accepted=accepted)
 
 

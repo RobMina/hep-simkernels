@@ -145,7 +145,7 @@ def test_float32_mode(tmp_path):
 META = 547.862
 CHANNELS = {321: ((0.6, (211, 111)), (0.4, (211, 111, 111))),
             221: ((0.4, (22, 22)), (0.33, (111, 111, 111)), (0.27, (211, -211, 111)))}
-MASSES = {321: MK, -321: MK, 211: MPI, -211: MPI, 111: MPI0, 22: 0.0, 221: META}
+MASSES = {321: MK, 211: MPI, 111: MPI0, 22: 0.0, 221: META}   # positive codes only: conjugates share them
 
 
 def _energy(pv, m):
@@ -218,11 +218,11 @@ def test_decay_in_flight_channels_charges_and_conservation():
     assert bool(np.all(acc))
     dead = (codes == 0) | (codes == 2212)
     assert not valid[dead].any()
-    m = np.vectorize(lambda c: MASSES.get(int(c), 0.0))(pdg)
+    m = np.vectorize(lambda c: MASSES.get(abs(int(c)), 0.0))(pdg)
     live = ~dead
     P = u * p[:, None]
     np.testing.assert_allclose(np.where(valid[..., None], pv, 0.0).sum(1)[live], P[live], rtol=1e-9, atol=1e-7)
-    mp = np.vectorize(lambda c: MASSES.get(int(c), 0.0))(codes)
+    mp = np.vectorize(lambda c: MASSES.get(abs(int(c)), 0.0))(codes)
     e = np.where(valid, np.sqrt((pv ** 2).sum(-1) + m ** 2), 0.0).sum(1)
     np.testing.assert_allclose(e[live], np.hypot(p, mp)[live], rtol=1e-10)
     kp, km = codes == 321, codes == -321
@@ -266,6 +266,18 @@ def test_decay_gradient_is_momentum_conservation():
 
     g = np.asarray(jax.grad(f)(jnp.asarray(p)))
     np.testing.assert_allclose(g, u[:, 2], rtol=1e-9, atol=1e-11)
+    # padding lanes (pdg 0) and parents at rest keep every gradient finite (no 0/0 in the masked boosts)
+    c2, p2 = codes.copy(), p.copy()
+    c2[:4], p2[4:8] = 0, 0.0
+
+    def f2(p_):
+        out = DJ.decay(jax.random.key(9), c2, u, p_, CHANNELS, MASSES, dtype=jnp.float64)
+        return jnp.sum(jnp.where(out["valid"], out["pvec"][..., 2], 0.0))
+
+    g2 = np.asarray(jax.grad(f2)(jnp.asarray(p2)))
+    assert np.all(np.isfinite(g2))
+    np.testing.assert_allclose(g2[4:], u[4:, 2], rtol=1e-9, atol=1e-11)
+    assert np.all(g2[:4] == 0.0)
 
 
 FLOAT32_DECAY = r'''
