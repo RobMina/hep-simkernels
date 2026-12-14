@@ -92,11 +92,12 @@ def test_clip_prisms_matches_the_inside_test(dtype):
     assert a2.dtype == dtype and b2.dtype == dtype
     t, w = 2 * half[:, 0], 2 * half[:, 1]
     tol = 1e-3 if dtype == np.float32 else 1e-9
-    for p in (a2[keep], b2[keep]):
-        o = orient[keep].astype(float)
-        inside = np.abs(p[:, 1]) <= (w[keep] / 2) * (t[keep] / 2 - o * p[:, 0]) / t[keep] + tol
-        assert inside.all()
     tri = orient != 0
+    kt = keep & tri                                         # kept prism chords: both clipped ends inside the prism
+    for p in (a2[kt], b2[kt]):
+        o = orient[kt].astype(float)
+        inside = np.abs(p[:, 1]) <= (w[kt] / 2) * (t[kt] / 2 - o * p[:, 0]) / t[kt] + tol
+        assert inside.all()
     assert keep[tri].any() and not keep[tri].all()          # some chords cross the prism, some miss it
     o = orient.astype(float)
     def inside(p):
