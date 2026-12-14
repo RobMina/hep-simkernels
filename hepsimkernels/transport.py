@@ -159,6 +159,89 @@ def highland_var_increment(p, x_prev, x_new, mass=eloss.MMU):
     return (13.6 ** 2 / (beta2 * p * p)) * np.maximum(g(x_new) - g(x_prev), 0.0)
 
 
+def _step_momenta(pvec):
+    pvec = np.asarray(pvec, dtype=float)
+    if pvec.ndim != 2 or pvec.shape[1] != 3 or not np.all(np.isfinite(pvec)):
+        raise ValueError("pvec must be finite with shape (N, 3)")
+    return pvec
+
+
+def _step_lanes(value, n, name):
+    try:
+        value = np.broadcast_to(np.asarray(value, dtype=float), (n,))
+    except ValueError as exc:
+        raise ValueError(f"{name} must be scalar or shape (N,)") from exc
+    if not np.all(np.isfinite(value)) or np.any(value < 0):
+        raise ValueError(f"{name} must be finite and nonnegative")
+    return value
+
+
+def material_step(rng, mat, pvec, mass, length_mm, thickness_x0_before=0, tk_stop=0.2, tcut=1e9):
+    """One thin material step of particles with per-lane masses -> (pvec_after, fraction_travelled, stopped).
+
+    mat is a positive-density materials.Material; pvec has shape (N, 3) [MeV/c] (computed in float64). mass [MeV/c^2],
+    length_mm and the accumulated thickness_x0_before are scalar or (N,). Outputs have shapes (N, 3), (N,), (N,);
+    stopped is boolean. Inputs are not mutated.
+
+    Restricted dE/dx and Urban fluctuations (eloss) with per-lane masses and the delta cut tcut [MeV] (default 1e9:
+    effectively unrestricted). An unphysical sampled loss >= kinetic energy is replaced by the mean, as in slab_loss.
+    The loss rate is frozen at entry: the caller must limit the expected loss to a small fraction (e.g. 5%) of the
+    kinetic energy and check step convergence; this is not a thick-slab/range integrator, especially near a Bragg peak.
+
+    Tracks at/below tk_stop [MeV] stop immediately with fraction zero. A step that reaches this threshold stops at
+    fraction (T - tk_stop)/loss, linearly estimated with the frozen rate; the remaining kinetic energy is discarded.
+    Stops return zero momentum. Zero-length moving tracks remain unchanged.
+
+    Survivors get a normalized Gaussian transverse-direction kick with the cumulative Highland variance
+    (highland_var_increment) at ENTRY momentum (small-angle model, no displacement or Rutherford tails). Add
+    length_mm * fraction / X0 to the thickness history externally; X0 = mat.x0_mm or eloss.radiation_length_mm(mat).
+    Random draws, in order: eloss.sample_loss for the active lanes, then one standard normal (N_moving, 3)."""
+    pvec = _step_momenta(pvec)
+    n = len(pvec)
+    mass = np.broadcast_to(np.asarray(mass, dtype=float), (n,))
+    length = _step_lanes(length_mm, n, "length_mm")
+    previous = _step_lanes(thickness_x0_before, n, "thickness_x0_before")
+    if not isinstance(mat, materials.Material) or not np.isfinite(mat.rho) or mat.rho <= 0:
+        raise ValueError("mat must be a positive-density hepsimkernels.materials.Material")
+    p = np.linalg.norm(pvec, axis=1)
+    energy = np.hypot(p, mass)
+    kinetic = p * (p / (energy + mass))
+    stopped = kinetic <= tk_stop
+    fraction = np.where(stopped, 0.0, 1.0)
+    after = pvec.copy()
+    after[stopped] = 0.0
+    active = (length > 0) & ~stopped
+    if not np.any(active):
+        return after, fraction, stopped
+
+    pa, ma, tk, step = p[active], mass[active], kinetic[active], length[active]
+    mean = eloss.dedx_restricted(mat, pa, tcut, mass=ma) * step
+    loss = eloss.sample_loss(rng, mat, pa, step, tcut, mass=ma)
+    loss = np.maximum(np.where(loss >= tk, mean, loss), 0.0)
+    remaining = np.maximum(tk - loss, 0.0)
+    stop = remaining <= tk_stop
+    frac = np.ones_like(tk)
+    np.divide(tk - tk_stop, loss, out=frac, where=stop & (loss > 0))
+    fraction[active] = np.clip(frac, 0.0, 1.0)
+    stopped[active] = stop
+    new_p = np.sqrt(remaining * (remaining + 2 * ma))
+    after[active] = pvec[active] * (new_p / pa)[:, None]
+    after[stopped] = 0.0
+
+    moving = active & ~stopped
+    if np.any(moving):
+        direction = pvec[moving] / p[moving, None]
+        x0 = mat.x0_mm if hasattr(mat, "x0_mm") else eloss.radiation_length_mm(mat)
+        variance = highland_var_increment(
+            p[moving], previous[moving], previous[moving] + length[moving] / x0, mass=mass[moving])
+        kick = rng.standard_normal(direction.shape)
+        kick -= np.sum(kick * direction, axis=1)[:, None] * direction
+        direction = direction + np.sqrt(variance)[:, None] * kick
+        direction /= np.linalg.norm(direction, axis=1)[:, None]
+        after[moving] = direction * np.linalg.norm(after[moving], axis=1)[:, None]
+    return after, fraction, stopped
+
+
 def tail_threshold(chic2, theta0, k=None):
     """Space angle [rad] above which single scatters are added to a Gaussian core of plane width theta0.
 
