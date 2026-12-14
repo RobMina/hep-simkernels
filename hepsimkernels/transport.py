@@ -198,7 +198,16 @@ def material_step(rng, mat, pvec, mass, length_mm, thickness_x0_before=0, tk_sto
     Random draws, in order: eloss.sample_loss for the active lanes, then one standard normal (N_moving, 3)."""
     pvec = _step_momenta(pvec)
     n = len(pvec)
-    mass = np.broadcast_to(np.asarray(mass, dtype=float), (n,))
+    try:
+        mass = np.broadcast_to(np.asarray(mass, dtype=float), (n,))
+    except ValueError:
+        raise ValueError(f"mass must be scalar or shape ({n},)") from None
+    if not np.all(np.isfinite(mass) & (mass > 0)):
+        raise ValueError("mass must be finite and positive [MeV/c^2]")
+    if not (np.isfinite(tk_stop) and tk_stop >= 0):
+        raise ValueError("tk_stop must be finite and non-negative [MeV]")
+    if not tcut > 0:
+        raise ValueError("tcut must be positive [MeV]")
     length = _step_lanes(length_mm, n, "length_mm")
     previous = _step_lanes(thickness_x0_before, n, "thickness_x0_before")
     if not isinstance(mat, materials.Material) or not np.isfinite(mat.rho) or mat.rho <= 0:
