@@ -1,5 +1,13 @@
-"""JAX twin of decays: isotropic directions, Lorentz boosts, the two-body rest-frame momentum and the two-body decay
-in flight with a massless partner (pi -> mu nu), for fixed-shape lanes inside a caller's jitted step.
+"""JAX twin of decays: isotropic directions, Lorentz boosts, the two-body rest-frame momentum, two-body decays and
+three-body decays uniform in phase space at rest, the two-body decay in flight with a massless partner (pi -> mu nu)
+and the table-driven decay of parents in flight (channels and branching ratios are data), for fixed-shape lanes
+inside a caller's jitted step.
+
+Three-body decays use the reference's accept-reject on the Dalitz plane with a fixed number of rounds (`rounds`
+candidates per lane, the first accepted one kept) and return whether a lane accepted one; with the default 32 rounds
+a lane runs out only with probability (1 - efficiency)^32 (efficiency 0.5-0.8 for the usual meson decays). decay()
+returns fixed-shape slots [N, D] (D the largest number of daughters of any channel) with a valid mask, in place of
+the reference's variable-length rows.
 
 The functions trace into the caller's program and compute in the dtype they are given (`dtype`) or of their inputs.
 With dtype=None, two_body_massless draws in precision.float_of(p): the device float inside a precision.jit kernel,
@@ -19,7 +27,8 @@ from . import precision as dprec
 
 dprec.register(__name__)
 
-__all__ = ["isotropic", "boost", "two_body_momentum", "two_body_massless"]
+__all__ = ["isotropic", "boost", "two_body_momentum", "two_body", "three_body", "at_rest", "two_body_massless",
+           "decay"]
 
 
 def _dtype(dtype):
@@ -76,3 +85,129 @@ def two_body_massless(key_cos, key_phi, p, m_parent, m_daughter, dtype=None, par
     if not partner:
         return daughter
     return daughter, -rest + ((pstar - proj) / m_parent)[:, None] * p
+
+
+def two_body(key, M, m1, m2, n, dtype=None):
+    """Momenta [n, 2, 3] of an isotropic two-body decay M -> m1 m2 at rest (decays.two_body). Keys: isotropic(key)."""
+    d = isotropic(key, n, dtype) * two_body_momentum(M, m1, m2)
+    return jnp.stack([d, -d], axis=1)
+
+
+def three_body(key, M, ms, n, dtype=None, phase_space="flat", rounds=32):
+    """(momenta [n, 3, 3], accepted [n]) of a three-body decay M -> m1 m2 m3 at rest (decays.three_body).
+
+    The reference's accept-reject on the Dalitz plane with `rounds` (static) candidates per lane: m12 uniform on
+    [m1 + m2, M - m3] (phase_space="flat", uniform in phase space) or m12^2 uniform (phase_space="legacy_m12sq"),
+    accepted with weight q p3 / (q_max p3_max); each lane keeps its first accepted candidate. A lane with none
+    accepted has accepted False (its momenta are those of its first candidate, not a phase-space draw).
+    Keys: split(key, 4) -> (m12 uniforms [rounds, n], acceptance uniforms [rounds, n], isotropic direction of
+    daughter 3, isotropic 1-2 axis). M, ms are Python floats; M <= m1 + m2 + m3 raises ValueError."""
+    from .decays import PHASE_SPACE
+    if phase_space not in PHASE_SPACE:
+        raise ValueError(f"phase_space must be one of {PHASE_SPACE}, not {phase_space!r}")
+    m1, m2, m3 = (float(m) for m in ms)
+    M = float(M)
+    if not M > m1 + m2 + m3:
+        raise ValueError(f"three-body decay below threshold: M = {M} <= {m1} + {m2} + {m3}")
+    km, ka, k3, kq = jax.random.split(key, 4)
+    um = jax.random.uniform(km, (rounds, n), **_dtype(dtype))
+    ua = jax.random.uniform(ka, (rounds, n), **_dtype(dtype))
+    if phase_space == "flat":
+        m12 = (m1 + m2) + ((M - m3) - (m1 + m2)) * um
+    else:
+        lo, hi = (m1 + m2) ** 2, (M - m3) ** 2
+        m12 = jnp.sqrt(lo + (hi - lo) * um)
+    q = jnp.sqrt(jnp.maximum((m12 ** 2 - (m1 + m2) ** 2) * (m12 ** 2 - (m1 - m2) ** 2), 0.0)) / (2 * m12)
+    p3 = jnp.sqrt(jnp.maximum((M ** 2 - (m12 + m3) ** 2) * (M ** 2 - (m12 - m3) ** 2), 0.0)) / (2 * M)
+    pmax = float(np.sqrt((M ** 2 - (m1 + m2 + m3) ** 2) * (M ** 2 - (m1 + m2 - m3) ** 2)) / (2 * M)) + 1e-12
+    qmax = float(np.sqrt(((M - m3) ** 2 - (m1 + m2) ** 2) * ((M - m3) ** 2 - (m1 - m2) ** 2)) / (2 * (M - m3))) + 1e-12
+    ok = ua < (q * p3) / (qmax * pmax)
+    first = jnp.argmax(ok, axis=0)
+    accepted = jnp.any(ok, axis=0)
+    pick = lambda a: jnp.take_along_axis(a, first[None, :], axis=0)[0]          # noqa: E731
+    m12, q, p3 = pick(m12), pick(q), pick(p3)
+    P3 = isotropic(k3, n, dtype) * p3[:, None]
+    dq = isotropic(kq, n, dtype) * q[:, None]
+    E12 = jnp.sqrt(m12 ** 2 + p3 ** 2)
+    out1 = boost(jnp.sqrt(q ** 2 + m1 ** 2), dq, -P3, E12, m12)
+    out2 = boost(jnp.sqrt(q ** 2 + m2 ** 2), -dq, -P3, E12, m12)
+    return jnp.stack([out1, out2, P3], axis=1), accepted
+
+
+def at_rest(key, M, ms, n, dtype=None, phase_space="flat", rounds=32):
+    """(daughter momenta at rest, accepted [n]) (decays.at_rest): one mass -> [n, 2, 3], the daughter and its massless
+    neutral partner; two masses -> [n, 2, 3]; three masses -> [n, 3, 3] (three_body). Two-body lanes always accept."""
+    if len(ms) == 1:
+        return two_body(key, M, ms[0], 0.0, n, dtype), jnp.ones(n, dtype=bool)
+    if len(ms) == 2:
+        return two_body(key, M, ms[0], ms[1], n, dtype), jnp.ones(n, dtype=bool)
+    if len(ms) == 3:
+        return three_body(key, M, ms, n, dtype, phase_space, rounds)
+    raise ValueError(f"1 to 3 daughter masses, not {len(ms)}")
+
+
+def decay(key, pdg, u, p, channels, masses, self_conjugate=(111,), phase_space="flat", rounds=32, dtype=None):
+    """Daughters of the parents in flight with directions u [N, 3] and momenta p [N] (decays.decay, fixed shapes):
+    dict pdg [N, D] (0 in an empty slot), pvec [N, D, 3], valid [N, D] and accepted [N] (False where a three-body
+    decay ran out of rounds; its slots are still filled), D the largest number of daughters of any channel.
+
+    channels, masses and self_conjugate as in decays.decay (static Python data): {positive parent code: ((branching
+    ratio, daughter codes of the positive parent), ...)}; the negative parent takes the charge-conjugate daughters;
+    a channel with one daughter has an implicit massless neutral partner that is not returned; a channel with no
+    daughters emits nothing. Lanes whose |pdg| has no channels are not decayed (no valid slot). Every (parent,
+    channel) pair is computed for all N lanes and selected per lane, so the cost grows with the number of channels.
+
+    Keys: split(key) -> (channel, rest). One channel uniform per lane (from the channel key, used by parents with
+    several channels); the rest-frame momenta of the j-th (parent, channel) pair in `channels` order from
+    fold_in(rest, j), at_rest(phase_space, rounds). Draws differ from the reference's; the distributions do not.
+    Computes in dtype (precision.float_of(u, p) when None)."""
+    if dtype is None:
+        dtype = dprec.float_of(u, p)
+    pdg = jnp.asarray(pdg)
+    n = pdg.shape[0]
+    D = max([len(codes) for chans in channels.values() for _, codes in chans] + [1])
+    m0 = jnp.zeros(n, dtype=dtype)
+    for code, m in masses.items():
+        m0 = jnp.where(pdg == code, jnp.asarray(m, dtype=dtype), m0)
+    E = jnp.hypot(p, m0)
+    P = u * p[:, None]
+    Msafe = jnp.where(m0 > 0, m0, 1.0)
+    sgn = jnp.sign(pdg)
+    out_pdg = jnp.zeros((n, D), dtype=pdg.dtype)
+    out_p = jnp.zeros((n, D, 3), dtype=dtype)
+    valid = jnp.zeros((n, D), dtype=bool)
+    accepted = jnp.ones(n, dtype=bool)
+    kch, krest = jax.random.split(key)
+    uch = jax.random.uniform(kch, (n,), dtype=dtype)
+    j = 0
+    for parent, chans in channels.items():
+        on = jnp.abs(pdg) == parent
+        M = float(masses[parent])
+        if len(chans) > 1:
+            cum = np.cumsum([br for br, _ in chans])
+            ch = jnp.searchsorted(jnp.asarray(cum / cum[-1], dtype=dtype), uch, side="right")
+        else:
+            ch = jnp.zeros(n, dtype=jnp.int32)
+        for c, (_, codes) in enumerate(chans):
+            kc = jax.random.fold_in(krest, j)
+            j += 1
+            if not codes:
+                continue
+            sel = on & (ch == c)
+            for sign in (1, -1):
+                cc = _conjugate(codes, sign, self_conjugate)
+                md = [float(masses[a]) for a in cc]
+                moms, acc = at_rest(kc, M, md, n, dtype, phase_space, rounds)
+                s = sel & (sgn == sign)
+                for d, code in enumerate(cc):
+                    e = jnp.sqrt(jnp.sum(moms[:, d] ** 2, axis=1) + md[d] ** 2)
+                    lab = boost(e, moms[:, d], P, E, Msafe)
+                    out_pdg = out_pdg.at[:, d].set(jnp.where(s, code, out_pdg[:, d]))
+                    out_p = out_p.at[:, d].set(jnp.where(s[:, None], lab, out_p[:, d]))
+                    valid = valid.at[:, d].set(valid[:, d] | s)
+                accepted = jnp.where(s, acc, accepted)
+    return dict(pdg=out_pdg, pvec=out_p, valid=valid, accepted=accepted)
+
+
+def _conjugate(codes, sign, self_conjugate):
+    return tuple(a if a in self_conjugate else sign * a for a in codes)
