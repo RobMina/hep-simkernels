@@ -11,6 +11,7 @@ NumPy (the reference) and, where it runs on a device, in JAX with float32 and fl
 | `eioni` | electron and positron ionisation with delta production | G4MollerBhabhaModel |
 | `emsc` | e+- multiple scattering (mixed class-II scheme on the screened-Rutherford cross section, Mott-corrected) | G4WentzelVIModel / G4GoudsmitSaundersonMscModel (EM option 4), G4ScreeningMottCrossSection |
 | `ebrem` | bremsstrahlung with Seltzer-Berger tables and 2BS angles | G4SeltzerBergerModel, G4Generator2BS |
+| `ebrem_rel`, `ebrem_rel_jax` | e+- bremsstrahlung above 1 GeV with the LPM effect and Ter-Mikaelian suppression: DCS, restricted loss, cross sections, photon energy and angle (2BS or Tsai), and the eBrem process across the 1 GeV switch through `ebrem` | G4eBremsstrahlungRelModel, G4Generator2BS, G4ModifiedTsai |
 | `eannihil` | positron annihilation in flight and at rest | G4eeToTwoGammaModel, G4SimplePositronAtRestModel |
 | `muradiative`, `muradiative_jax` | muon bremsstrahlung, pair production, photonuclear | G4MuBremsstrahlungModel, G4MuPairProductionModel, G4KokoulinMuonNuclearXS |
 | `musecondaries`, `musecondaries_jax` | a muon's hard secondaries above a cut: delta rays, bremsstrahlung photons, e+e- pairs (rates, energies, angles), decay in flight | G4MuBetheBlochModel, G4MuBremsstrahlungModel, G4MuPairProductionModel (its sampling tables), G4ModifiedMephi, G4MuonDecayChannel |

@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.16)
+project(hepsimkernels_g4brem CXX)
+find_package(Geant4 REQUIRED)
+add_executable(g4brem g4brem.cc)
+target_compile_features(g4brem PRIVATE cxx_std_17)
+target_link_libraries(g4brem PRIVATE ${Geant4_LIBRARIES})
+target_include_directories(g4brem PRIVATE ${Geant4_INCLUDE_DIRS})
