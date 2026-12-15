@@ -97,14 +97,17 @@ class FieldBank:
     largest cell coordinate; base (maps,) offset of each map in grid; reflect (maps,) the G4BL y reflection; grid
     (points, 3) [T] the unscaled field values; scale: a 0-d array in the dtype of grid (so a float32 bank stays
     float32); max_field_t [T]: a Python float, an upper bound of |B| at the construction scale (|scale| times
-    max_field_unscaled_t, the bound of the unscaled grids), for step-size limits on the host.
+    max_field_unscaled_t, the bound of the unscaled grids, inf when the grids are not finite), for step-size limits on
+    the host (a property; inf inside a trace).
 
     Pytree: FieldBank and every subclass (registered in __init_subclass__) flatten to their array attributes (the
     children: lo, sp, hi, n, gmax, base, reflect, grid, scale, then any further array attribute a subclass adds, by
-    name) and keep the other attributes (max_field_t, max_field_unscaled_t, a subclass's own) as auxiliary data,
+    name) and keep the other attributes (max_field_unscaled_t, a subclass's own) as auxiliary data,
     hashed and compared by value: two banks that differ only in their arrays share one compiled program, and a bank
     passed to a jitted function is traced, not compiled in. A subclass's non-array attributes must therefore be
-    hashable (numbers, strings, tuples). Unflattening rebuilds the bank without calling __init__."""
+    hashable (numbers, strings, tuples) and hold no arrays. Unflattening rebuilds the bank without calling __init__.
+    Some leaves are integer or boolean index arrays (n, base, reflect), so differentiate through with_grid /
+    with_scale (floating arguments), not with jax.grad over the bank itself."""
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -132,8 +135,17 @@ class FieldBank:
         self.grid = jnp.asarray(np.concatenate(flats), dtype)
         self.scale = jnp.asarray(scale, self.grid.dtype)
         bound = max(np.linalg.norm(np.max(np.abs(f), axis=0)) for f in flats)
-        self.max_field_unscaled_t = float(bound)
-        self.max_field_t = float(abs(scale) * bound)
+        # as field.FieldBank: a non-finite grid has no bound (inf; a NaN would also break the jit cache's aux compare)
+        self.max_field_unscaled_t = float(bound) if np.isfinite(bound) else np.inf
+
+    @property
+    def max_field_t(self):
+        """An upper bound of |B| [T] at the bank's scale (a Python float, for step-size limits on the host):
+        |scale| x max_field_unscaled_t, with the scale as the bank holds it (in its float). Inside a trace the scale has
+        no value and the bound is inf (unknown): a caller that sizes steps there must bound the scale itself."""
+        if isinstance(self.scale, jax.core.Tracer) or not np.isfinite(self.max_field_unscaled_t):
+            return np.inf
+        return abs(float(self.scale)) * self.max_field_unscaled_t
 
     @classmethod
     def from_g4bl(cls, headers, scale=1.0, dtype=None):
@@ -141,23 +153,24 @@ class FieldBank:
         return cls([(*ehelix.read_g4bl(str(h)), reflects_y(h)) for h in headers], scale, dtype)
 
     def with_grid(self, grid):
-        """The same bank reading its field values from `grid` (e.g. a traced argument of a jitted function)."""
+        """The same bank reading its field values from `grid` (e.g. a traced argument of a jitted function); the scale
+        follows the grid's float, so a float32 grid in a float64 bank evaluates in float32 as before."""
         out = object.__new__(type(self))
         out.__dict__.update(self.__dict__)
         out.grid = grid
+        dt = getattr(grid, "dtype", None)
+        if dt is not None and jnp.issubdtype(dt, jnp.floating):
+            out.scale = self.scale.astype(dt)
         return out
 
     def with_scale(self, scale):
         """The same bank times `scale` (a number, a 0-d array or a traced argument of a jitted function) in place of
         its own scale, cast to the bank's float (the dtype of grid: a float32 bank given a float64 scale stays
-        float32). max_field_t follows a concrete scale (|scale| x max_field_unscaled_t). A traced scale has no value
-        at trace time, so the copy keeps this bank's max_field_t (the bound at its own scale): a caller that sizes
-        steps from max_field_t inside a trace must bound the scale itself."""
+        float32). The scale is a leaf, not static data: banks of any scale share one compiled program, and
+        max_field_t follows the scale (inf while it is traced)."""
         out = object.__new__(type(self))
         out.__dict__.update(self.__dict__)
         out.scale = jnp.asarray(scale).astype(self.grid.dtype)
-        if not isinstance(scale, jax.core.Tracer):
-            out.max_field_t = float(abs(float(np.asarray(scale))) * self.max_field_unscaled_t)
         return out
 
     def evaluate(self, x):
@@ -194,6 +207,10 @@ def _flatten_bank(bank):
     keys = tuple(k for k in _ARRAY_FIELDS if k in d)
     keys += tuple(sorted(k for k, v in d.items() if k not in _ARRAY_FIELDS and _is_array(v)))
     static = tuple(sorted((k, v) for k, v in d.items() if k not in keys))
+    for k, v in static:
+        if any(_is_array(leaf) for leaf in jax.tree_util.tree_leaves(v)):
+            raise TypeError(f"{type(bank).__name__}.{k} holds arrays inside a container: a FieldBank's arrays must be "
+                            "attributes of their own (leaves); containers of arrays cannot be static data")
     return tuple(d[k] for k in keys), (keys, static)
 
 

@@ -557,8 +557,8 @@ def test_subclass_extra_attributes_are_leaves_or_aux():
 
 def test_new_values_do_not_recompile():
     """A jitted function of the bank (and of a traced scale through with_scale, or of a traced grid through
-    with_grid) traces once for any values of the scale and the grid. Banks built at different scales differ in
-    max_field_t, a host float kept as static data, so they compile separately: pass the scale as an argument."""
+    with_grid) traces once for any values of the scale and the grid, and so does a bank built at another scale (the
+    scale is a leaf, max_field_t a property of it)."""
     bank = FJ.FieldBank(MAPS, 0.9)
     x = jnp.asarray(POINTS)
     g2 = bank.grid * 1.1
@@ -596,26 +596,29 @@ def test_new_values_do_not_recompile():
     k(bank, x)
     k(bank.with_grid(g2), x)
     assert len(direct) == 1
-    k(FJ.FieldBank(MAPS, 0.5), x)                  # another construction scale: another max_field_t
-    assert len(direct) == 2
+    k(FJ.FieldBank(MAPS, 0.5), x)                  # another construction scale: the same program
+    k(bank.with_scale(0.6), x)
+    assert len(direct) == 1
 
 
 @pytest.mark.parametrize("dtype", [np.float64, np.float32], ids=["float64", "float32"])
 def test_scale_dtype_and_existing_behaviour(dtype):
     """scale is a 0-d array in the bank's float; a float32 bank given a float64 (traced or concrete) scale stays
-    float32; outputs equal those of the bank built at that scale; max_field_t follows a concrete scale and keeps the
-    bank's own bound for a traced one."""
+    float32; outputs equal those of the bank built at that scale; max_field_t follows the scale as the bank holds it
+    and is inf (unknown) while the scale is traced."""
     bank = FJ.FieldBank(MAPS, 0.9, dtype)
     unit = FJ.FieldBank(MAPS, 1.0, dtype)
     assert bank.scale.shape == () and bank.scale.dtype == dtype and float(bank.scale) == np.float64(dtype(0.9))
-    assert bank.max_field_t == 0.9 * bank.max_field_unscaled_t
+    assert bank.max_field_t == abs(float(bank.scale)) * bank.max_field_unscaled_t
+    assert bank.max_field_t == pytest.approx(0.9 * bank.max_field_unscaled_t, rel=1e-6)
     x = jnp.asarray(POINTS, dtype)
     b, cov = bank.evaluate(x)
     assert b.dtype == dtype and bool(cov.all())
     np.testing.assert_array_equal(unit.with_scale(0.9).evaluate(x)[0], b)
     np.testing.assert_array_equal(unit.with_scale(np.float64(0.9)).evaluate(x)[0], b)
     concrete = unit.with_scale(jnp.asarray(-0.45, jnp.float64))
-    assert concrete.scale.dtype == dtype and concrete.max_field_t == 0.45 * unit.max_field_unscaled_t
+    assert concrete.scale.dtype == dtype
+    assert concrete.max_field_t == abs(float(concrete.scale)) * unit.max_field_unscaled_t
     assert unit.with_scale(0.9).max_field_t == bank.max_field_t
 
     seen = []
@@ -626,6 +629,39 @@ def test_scale_dtype_and_existing_behaviour(dtype):
         return traced.evaluate(x)[0]
 
     out = jax.jit(f)(jnp.asarray(0.9, jnp.float64), x)
-    assert out.dtype == dtype and seen == [(np.dtype(dtype), unit.max_field_t)]
+    assert out.dtype == dtype and seen == [(np.dtype(dtype), np.inf)]
     eps = np.finfo(dtype).eps
     np.testing.assert_allclose(out, b, rtol=100 * eps, atol=10 * eps)
+
+
+def test_non_finite_grid_bound_is_inf_and_cacheable():
+    """A grid with a NaN has no bound (inf, as field.FieldBank); fresh banks of it still share one program."""
+    maps = [(m[0], m[1], m[2], np.where(np.arange(np.asarray(m[3]).size).reshape(np.shape(m[3])) == 0, np.nan,
+                                        np.asarray(m[3], float)), m[4]) for m in MAPS]
+    traces = []
+
+    @jax.jit
+    def f(b, x):
+        traces.append(1)
+        return b.evaluate(x)[0]
+
+    x = jnp.asarray(POINTS)
+    for s in (0.9, 0.5):
+        bank = FJ.FieldBank(maps, s)
+        assert bank.max_field_unscaled_t == np.inf and bank.max_field_t == np.inf
+        f(bank, x)
+    assert len(traces) == 1
+
+
+def test_with_grid_follows_the_grid_float():
+    """A float32 grid in a float64 bank evaluates in float32 (the scale follows the grid's float)."""
+    bank = FJ.FieldBank(MAPS, 0.9, np.float64)
+    out = bank.with_grid(bank.grid.astype(jnp.float32)).evaluate(jnp.asarray(POINTS, jnp.float32))[0]
+    assert out.dtype == jnp.float32
+
+
+def test_container_of_arrays_is_refused():
+    bank = _SubBank.doubled(MAPS)
+    bank.pair = (jnp.zeros(3), jnp.ones(3))
+    with pytest.raises(TypeError, match="container"):
+        jax.tree_util.tree_flatten(bank)
