@@ -132,7 +132,10 @@ class FieldBank:
             offset += flats[-1].shape[0]
         self.lo, self.sp, self.hi = (jnp.asarray(np.array(a), dtype) for a in (lo, sp, hi))
         self.n = jnp.asarray(np.array(n))
-        self.gmax = jnp.asarray(np.nextafter((np.array(n) - 1).astype(float), 0), dtype)
+        # the largest cell coordinate, just below n - 1 in the bank's own float (a float64 nextafter cast to float32
+        # rounds back up to n - 1 and lets a point on the upper face read past its map)
+        fdt = np.dtype(self.lo.dtype)
+        self.gmax = jnp.asarray(np.nextafter((np.array(n) - 1).astype(fdt), fdt.type(0)), fdt)
         self.base = jnp.asarray(np.array(base))
         self.reflect = jnp.asarray(np.array(refl))
         self.grid = jnp.asarray(np.concatenate(flats), dtype)
@@ -156,14 +159,17 @@ class FieldBank:
         return cls([(*ehelix.read_g4bl(str(h)), reflects_y(h)) for h in headers], scale, dtype)
 
     def with_grid(self, grid):
-        """The same bank reading its field values from `grid` (e.g. a traced argument of a jitted function); the scale
-        follows the grid's float, so a float32 grid in a float64 bank evaluates in float32 as before."""
+        """The same bank reading its field values from `grid` (e.g. a traced argument of a jitted function). A grid in
+        another float converts the bank's floating arrays (box corners, spacing, scale; gmax recomputed in that float,
+        where n - 1 must round down) so the bank evaluates in the grid's float."""
         out = object.__new__(type(self))
         out.__dict__.update(self.__dict__)
         out.grid = grid
         dt = getattr(grid, "dtype", None)
-        if dt is not None and jnp.issubdtype(dt, jnp.floating):
-            out.scale = self.scale.astype(dt)
+        if dt is not None and jnp.issubdtype(dt, jnp.floating) and dt != self.grid.dtype:
+            out.lo, out.sp, out.hi, out.scale = (a.astype(dt) for a in (self.lo, self.sp, self.hi, self.scale))
+            npdt = np.dtype(dt)
+            out.gmax = jnp.asarray(np.nextafter((np.asarray(self.n) - 1).astype(npdt), npdt.type(0)), dt)
         return out
 
     def with_scale(self, scale):

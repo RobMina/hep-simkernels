@@ -654,10 +654,16 @@ def test_non_finite_grid_bound_is_inf_and_cacheable():
 
 
 def test_with_grid_follows_the_grid_float():
-    """A float32 grid in a float64 bank evaluates in float32 (the scale follows the grid's float)."""
+    """A float32 grid in a float64 bank evaluates in float32 and equals the float32 bank; gmax stays below n - 1."""
     bank = FJ.FieldBank(MAPS, 0.9, np.float64)
-    out = bank.with_grid(bank.grid.astype(jnp.float32)).evaluate(jnp.asarray(POINTS, jnp.float32))[0]
+    b32 = FJ.FieldBank(MAPS, 0.9, np.float32)
+    conv = bank.with_grid(bank.grid.astype(jnp.float32))
+    x = jnp.asarray(POINTS, jnp.float32)
+    out = conv.evaluate(x)[0]
     assert out.dtype == jnp.float32
+    assert all(a.dtype == jnp.float32 for a in (conv.lo, conv.sp, conv.hi, conv.gmax, conv.scale))
+    assert bool(jnp.all(conv.gmax < (conv.n - 1))) and bool(jnp.all(b32.gmax < (b32.n - 1)))
+    np.testing.assert_array_equal(out, b32.evaluate(x)[0])
 
 
 def test_container_of_arrays_is_refused():
