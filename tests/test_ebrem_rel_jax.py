@@ -23,9 +23,11 @@ KCUT = 1.0
 MATS = [LAR, FE, W, PS]
 TAB = RJ.table(MATS, KCUT)
 TS = np.geomspace(1.5e3, 1e7, 24)
-# Two-sample tests: about 25 in this file, so 1e-4 each keeps a false alarm per CI run near 0.3% (a model or port
-# error at 1e5 draws gives p far below this).
-P_MIN = 1e-4
+# Two-sample KS tests: 22 in this file at fixed seeds, 1e-3 each (a model or port error at 1e5 draws gives p far below
+# this). The sampler seeds were changed once, from key 9 / rng 10, where the polystyrene 20 GeV float64 ln k test
+# gave p = 1.5e-4: 5 fresh seeds x polystyrene at 2, 20 and 1000 GeV x both dtypes (ln k combined and per element)
+# gave a smallest p of 0.05 in 90 tests, so the low value was a fluctuation. Do not change seeds to make a test pass.
+P_MIN = 1e-3
 
 
 def _lanes(imat):
@@ -68,10 +70,10 @@ def test_jax_dcs_loss_and_xsec_match_numpy(imat):
                                                                                    "PS-20GeV"])
 def test_jax_sampler_matches_numpy(imat, T, dtype):
     n = 100_000
-    out = RJ.interact(jax.random.key(9), TAB, jnp.full(n, imat, jnp.int32), jnp.full(n, T, dtype),
+    out = RJ.interact(jax.random.key(3000), TAB, jnp.full(n, imat, jnp.int32), jnp.full(n, T, dtype),
                       jnp.tile(jnp.asarray([0.0, 0.0, 1.0], dtype), (n, 1)))
     assert not bool(jnp.any(out["open"])) and out["k"].dtype == dtype
-    k_ref, z_ref = R.sample_k(np.random.default_rng(10), MATS[imat], np.full(n, T), KCUT, return_z=True)
+    k_ref, z_ref = R.sample_k(np.random.default_rng(1000), MATS[imat], np.full(n, T), KCUT, return_z=True)
     k = np.asarray(out["k"], float)
     assert sst.ks_2samp(np.log(k), np.log(k_ref)).pvalue > P_MIN
     if imat == 3:                            # the compound: element shares, then ln k per element
@@ -79,7 +81,7 @@ def test_jax_sampler_matches_numpy(imat, T, dtype):
         assert abs(np.mean(z == 1) - np.mean(z_ref == 1)) < 5 * np.sqrt(0.25 * 2 / n)
         for zz in (1, 6):
             assert sst.ks_2samp(np.log(k[z == zz]), np.log(k_ref[z_ref == zz])).pvalue > P_MIN, zz
-    omc_ref = R.angle_2bs(np.random.default_rng(11), np.full(n, T), k_ref, z_ref)[1]
+    omc_ref = R.angle_2bs(np.random.default_rng(1001), np.full(n, T), k_ref, z_ref)[1]
     omc = np.asarray(out["omc_gamma"], float)
     assert np.all(omc >= 0)                  # float32: a uniform draw at its minimum gives 1 - cos = 0 (p ~ 1e-7)
     assert sst.ks_2samp(np.log(np.maximum(omc, 1e-30)), np.log(omc_ref)).pvalue > P_MIN
