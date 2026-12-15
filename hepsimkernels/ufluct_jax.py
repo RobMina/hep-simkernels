@@ -38,6 +38,7 @@ def sample_universal(key, mean, cut, I, e0, K: int = K_POISSON):
     I and e0 [MeV] scalars). Returns ``mean`` itself where Geant4 does (mean < MINLOSS or cut <= e0)."""
     dt = mean.dtype
     sh = mean.shape
+    cut, I, e0 = (jnp.asarray(x, dt) for x in (cut, I, e0))      # one dtype throughout (the loop carry's)
     u = (mean >= MINLOSS) & (cut > e0)
     tc = jnp.where(u, cut, 1.0)
     scaling = jnp.minimum(1.0 + 0.5e-3 / tc, 1.5)

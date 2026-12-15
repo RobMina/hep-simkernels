@@ -12,6 +12,7 @@ from hepsimkernels import materials as M                                   # noq
 from hepsimkernels import ufluct as U                                      # noqa: E402
 
 jax = pytest.importorskip("jax")
+from scipy import stats                                                    # noqa: E402
 import jax.numpy as jnp                                                    # noqa: E402
 
 jax.config.update("jax_enable_x64", True)
@@ -36,15 +37,13 @@ def test_constants_are_geant4s():
 @pytest.mark.parametrize("mean,cut", CASES)
 def test_jax_matches_the_transcription(al, mean, cut):
     I, e0 = al
-    ref = U.sample_universal(np.random.default_rng(7), np.full(20000, mean), cut, I, e0)
+    ref = U.sample_universal(np.random.default_rng(7), np.full(100000, mean), cut, I, e0)
     m = jnp.full((400000,), mean, jnp.float64)
     got = np.asarray(UJ.sample_universal(jax.random.PRNGKey(3), m, jnp.full_like(m, cut), I, e0))
     assert np.all(np.isfinite(got)) and got.min() >= 0.0
     for x in (got, ref):            # unbiased by construction: the mean within 5 standard errors
         assert abs(x.mean() - mean) < 5 * x.std() / np.sqrt(x.size), (x.mean(), mean)
-    for q in (0.1, 0.5, 0.9):
-        a, b = np.quantile(ref, q), np.quantile(got, q)
-        assert abs(a - b) < 0.02 * mean + 3e-6, (q, a, b)
+    assert stats.ks_2samp(got, ref).pvalue > 1e-3          # the same distribution (not the same draws)
 
 
 def test_pass_through_below_thresholds(al):
@@ -69,3 +68,6 @@ def test_float32(al):
     m = jnp.full((100000,), 0.8, jnp.float32)
     out = UJ.sample_universal(jax.random.PRNGKey(1), m, jnp.full_like(m, 0.2), jnp.float32(I), jnp.float32(e0))
     assert out.dtype == jnp.float32 and abs(float(out.mean()) / 0.8 - 1) < 0.01
+    # float64 inputs with a float32 mean: computed in float32
+    out = UJ.sample_universal(jax.random.PRNGKey(1), m, jnp.full(m.shape, 0.2, jnp.float64), np.float64(I), np.float64(e0))
+    assert out.dtype == jnp.float32
