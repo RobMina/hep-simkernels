@@ -94,3 +94,16 @@ def test_g_has_no_float32_cancellation():
     g64 = np.asarray(EJ._g(jnp.asarray(x, jnp.float64)))
     np.testing.assert_allclose(g64, E._g(x), rtol=1e-12)
     np.testing.assert_allclose(g32, E._g(x), rtol=2e-6)
+
+
+@pytest.mark.parametrize("positron", [False, True])
+def test_u_electron_float32_has_no_cancellation(positron):
+    # 1 - cos with cos ~ 1 - 1e-6 lost up to 12 % in float32 above ~100 MeV (CI: 1.6e-3 on the soft cross section)
+    T = np.geomspace(1e-3, 1e5, 241)
+    ref = E.u_electron(T, TCUT, positron)
+    u32 = np.asarray(EJ.u_electron(jnp.asarray(T, jnp.float32), TCUT, jnp.full(T.size, positron)), np.float64)
+    u64 = np.asarray(EJ.u_electron(jnp.asarray(T, jnp.float64), TCUT, jnp.full(T.size, positron)))
+    np.testing.assert_allclose(u64, ref, rtol=1e-12)
+    # float32 inputs (T rounded to 6e-8) and a dozen operations: well within 1e-5; the float64 reference itself
+    # cancels to ~1e-16 / u, below 3e-10 here
+    np.testing.assert_allclose(u32, ref, rtol=1e-5)

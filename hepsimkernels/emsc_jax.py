@@ -101,16 +101,33 @@ def screening(z, T):
 
 
 def u_electron(T, tcut, positron):
-    """Largest u of scattering on atomic electrons (ComputeMaxElectronScattering, light particles), per lane."""
+    """Largest u of scattering on atomic electrons (ComputeMaxElectronScattering, light particles), per lane.
+
+    Float64 keeps emsc.u_electron's form, 1 - cos with cos from the law of cosines. In float32 that cosine is within
+    ~1e-6 of 1 above ~100 MeV, so 1 - cos lost up to 12 % (and the soft transport cross section ~1e-3). There u is
+    computed directly: u = (q^2 - (p - p1)^2) / (2 p p1) with q^2 = t (t + 2m) and p - p1 = t (E + E1) / (p + p1),
+    i.e. u = t (2m - t (r^2 - 1)) / (2 p p1), r = (E + E1) / (p + p1), where
+    r^2 - 1 = 2 m^2 (1 + (E^2 + E1^2 - m^2) / (E E1 + p p1)) / (p + p1)^2 is a sum of positive terms."""
     mom2 = T * (T + 2 * ME)
     t = jnp.minimum(tcut, jnp.where(positron, T, 0.5 * T))
     mom21 = t * (t + 2 * ME)
     t1 = T - t
     mom22 = t1 * (t1 + 2 * ME)
-    ctm = (mom2 + mom22 - mom21) * 0.5 / jnp.sqrt(jnp.maximum(mom2 * mom22, dprec.tiny_of(T.dtype)))
-    ctm = jnp.where(ctm < 1.0, ctm, 1.0)
-    ctm = jnp.where(positron, ctm, jnp.maximum(ctm, 0.0))
-    return jnp.clip(1.0 - ctm, 0.0, E.U_MAX)
+    tiny = dprec.tiny_of(T.dtype)
+    if T.dtype == jnp.float64:
+        ctm = (mom2 + mom22 - mom21) * 0.5 / jnp.sqrt(jnp.maximum(mom2 * mom22, tiny))
+        ctm = jnp.where(ctm < 1.0, ctm, 1.0)
+        ctm = jnp.where(positron, ctm, jnp.maximum(ctm, 0.0))
+        return jnp.clip(1.0 - ctm, 0.0, E.U_MAX)
+    p, p1 = jnp.sqrt(mom2), jnp.sqrt(mom22)
+    e, e1 = T + ME, t1 + ME
+    pp = jnp.maximum(p + p1, tiny)
+    r2m1 = 2 * ME * ME * (1 + (e * e + e1 * e1 - ME * ME) / (e * e1 + p * p1)) / (pp * pp)
+    u = t * (2 * ME - t * r2m1) * 0.5 / jnp.maximum(p * p1, tiny)
+    u = jnp.where(p1 > 0, u, 1.0)                                  # t = T (e+ giving all its energy): cos = 0
+    u = jnp.maximum(u, 0.0)                                         # cos <= 1
+    u = jnp.where(positron, u, jnp.minimum(u, 1.0))                 # e-: cos >= 0
+    return jnp.clip(u, 0.0, E.U_MAX)
 
 
 def _g(x):
