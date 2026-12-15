@@ -28,7 +28,7 @@ import jax.numpy as jnp
 from jax import lax
 
 from . import precision as dprec
-from .csg import BOOLEANS, FULL_PHI
+from .csg import BOOLEANS, CLASSIFY_MM, FULL_PHI
 
 jax.config.update("jax_enable_x64", True)
 dprec.register(__name__)
@@ -398,7 +398,7 @@ class DeviceNestedNavigator:
         """(label [N], distance [N]) as csg.NestedNavigator.next_boundary: the volume a step from x along the unit
         directions u enters and the distance to its own region's first boundary, at most smax (mm, scalar or [N]);
         roots nearer than push (default 16 ulps of max(1, |x|_inf) in the positions' dtype) count as at x, and a
-        step shorter than 4 pushes takes the label of a 4-push chord."""
+        step shorter than max(4 push, csg.CLASSIFY_MM) takes the label of a chord that long."""
         dt = _float(x, u)
         x, u = jnp.asarray(x, dt), jnp.asarray(u, dt)
         n = x.shape[0]
@@ -406,7 +406,7 @@ class DeviceNestedNavigator:
         if push is None:
             push = 16 * jnp.finfo(dt).eps * jnp.maximum(1.0, jnp.max(jnp.abs(x), axis=1))
         push = jnp.broadcast_to(jnp.asarray(push, dt), (n,))
-        delta = u * jnp.maximum(smax, 4 * push)[:, None]    # a step under 4 pushes is classified on 4 pushes
+        delta = u * jnp.maximum(smax, jnp.maximum(4 * push, _c(CLASSIFY_MM, dt)))[:, None]  # short steps: longer chord
         length = jnp.linalg.norm(delta, axis=1)
         snap = push / jnp.where(length > 0, length, 1.0)
         inside, enter, leave = [], [], []

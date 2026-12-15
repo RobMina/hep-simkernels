@@ -50,6 +50,9 @@ from .world import _rot, _strip, signed_local
 BOOLEANS = ("subtraction", "intersection", "union")
 VOID_MATERIALS = ("vacuum", "galactic", "air")   # material-name substrings (case-insensitive) that carry no column
 FULL_PHI = 2 * np.pi - 1e-12                       # a phi width at or above this is a full turn
+# Shortest chord [mm] next_boundary classifies a step on: its midpoint clears Solid.contains' surface tolerances
+# (1e-10 mm on planes and z, 1e-12 rad in phi up to radii of 5e4 mm).
+CLASSIFY_MM = 1e-7
 
 
 @dataclass(frozen=True)
@@ -626,8 +629,8 @@ class NestedNavigator(Navigator):
         to the first boundary of that volume's own region (its exit or a daughter's entry), at most smax (scalar or
         [N], mm). Surface roots nearer to x than push [mm] (scalar or [N]; default 16 ulps of max(1, |x|_inf)) count
         as at x, so a step that ends on a boundary does not stall there; a volume thinner than push along u can be
-        stepped over. A step shorter than 4 pushes takes the label of a 4-push chord, so a sub-ulp step off a face
-        still goes to the side u leads into. For a stepping loop with transport.material_step:
+        stepped over. A step shorter than max(4 push, CLASSIFY_MM) takes the label of a chord that long, so a tiny
+        step off a face still goes to the side u leads into. For a stepping loop with transport.material_step:
         material_index[label] is the material."""
         x, u = points(x), points(u)
         if x.shape != u.shape:
@@ -639,7 +642,7 @@ class NestedNavigator(Navigator):
         if push is None:
             push = 16 * np.finfo(float).eps * np.maximum(1.0, np.abs(x).max(axis=1))
         push = np.broadcast_to(np.asarray(push, float), (n,))
-        delta = u * np.maximum(smax, 4 * push)[:, None]     # a step under 4 pushes is classified on 4 pushes
+        delta = u * np.maximum(smax, np.maximum(4 * push, CLASSIFY_MM))[:, None]   # short steps: a longer chord
         length = np.linalg.norm(delta, axis=1)
         snap = push / np.where(length > 0, length, 1.0)
         V = len(self.volumes)
