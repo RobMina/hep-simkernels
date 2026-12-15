@@ -1,0 +1,38 @@
+{
+  "comment": "Declared before any Geant4 capture of this campaign exists (2026-12-15). The record carries this file's sha256. Reference: Geant4 11.3.2 (conda-forge, the hep-simlib Geant4 image), G4eBremsstrahlungRelModel as the eBrem process holds it after initialisation.",
+  "configs": {
+    "emz_lpm": "FTFP_BERT_EMZ (EM option 4: G4Generator2BS angles), LPM on (Geant4 default)",
+    "ftfp_lpm": "FTFP_BERT (EM option 0: G4ModifiedTsai angles), LPM on",
+    "emz_nolpm": "FTFP_BERT_EMZ with G4EmParameters::SetLPM(false)"
+  },
+  "materials": ["G4_lAr", "G4_Fe", "G4_W"],
+  "energies_MeV": [2000, 10000, 100000, 1000000, 10000000],
+  "kcut_MeV": 1.0,
+  "geant4_draws": 400000,
+  "kernel_draws": 400000,
+  "grid": {
+    "what": "per case: the model's cross section above k and restricted loss below k on 33 log-spaced k from kcut to 0.99 T, the binned dsigma/dk (differences of the cross section between grid points) and the total loss",
+    "max_rel_xs_dedx": 0.002,
+    "max_rel_binned": 0.005,
+    "binned_min_share": 0.001,
+    "float32_extra": 0.0005
+  },
+  "process": {
+    "table_xs_max_rel": 0.005,
+    "calc_dedx_max_rel": 0.002,
+    "what": "kernel ebrem (process level, continuity factor at 1 GeV) at the couple's gamma cut against G4EmCalculator GetCrossSectionPerVolume (lambda table, spline-interpolated) and ComputeDEDX; G4EmCalculator ComputeCrossSectionPerVolume is reported against the model-level kernel without a pass line"
+  },
+  "samples": {
+    "bins": 40,
+    "tests": "per case and arm: two-sample chi2 on 40 equal-probability bins of the Geant4 sample and two-sample KS, of ln k and (T <= 1 TeV) of ln(1 - cos theta_gamma); at 10 TeV Geant4's own double-precision cos(theta) rounds 1 - cos to a few per cent, so the angle is not tested there",
+    "pass_min_p": 0.001,
+    "pass": "Bonferroni-corrected minimum p over every sample test of an arm >= pass_min_p"
+  },
+  "arms": {
+    "null": "Geant4 half B vs half A (samples only; must pass)",
+    "numpy": "hepsimkernels ebrem_rel / ebrem (float64)",
+    "device_float64": "ebrem_rel_jax in float64",
+    "device_float32": "ebrem_rel_jax in float32"
+  },
+  "reported": "per case and arm: the largest grid deviations, the process deviations, the smallest sample p, the mean photon energy ratio kernel / Geant4 with its error; the kernel's radiation length and electron density against Geant4's"
+}

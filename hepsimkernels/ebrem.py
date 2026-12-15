@@ -1,4 +1,5 @@
-"""Electron and positron bremsstrahlung below 1 GeV, matched to Geant4 11.3.2 G4SeltzerBergerModel (EM option 4).
+"""Electron and positron bremsstrahlung, matched to Geant4 11.3.2 G4eBremsstrahlung: G4SeltzerBergerModel (EM option 4)
+up to 1 GeV, here, and G4eBremsstrahlungRelModel with the LPM effect above (ebrem_rel).
 
 Geant4's EM option-4 lists (e.g. ShieldingM_EMZ, which Mu2e uses for its stopped-muon products) have an eBrem that is
 G4SeltzerBergerModel up to 1 GeV with the G4Generator2BS photon angles. The model reads the Seltzer-Berger scaled
@@ -12,6 +13,10 @@ The tables are a compact copy of G4EMLOW 8.6.1 (data/brem_sb_G4EMLOW8.6.1.npz, t
 `python3 -m hepsimkernels.ebrem convert <G4EMLOW>/brem_SB OUT.npz` rebuilds it and records each file's SHA-256.
 The table is a library of hep-simlib's core (hepsimlib.library): convert() embeds its manifest,
 the frozen bundled file has the sidecar data/brem_sb_G4EMLOW8.6.1.manifest.json, and tables() checks it on load.
+
+Above T_MAX: dedx_restricted, xsec_per_mm, sample_k and sample_along hand those tracks to ebrem_rel (the process's
+second model: no positron factor, LPM on unless lpm=False, and the process tables' continuity factor at 1 GeV on the
+loss and the cross section). Tracks at or below T_MAX are computed, and drawn, exactly as before.
 """
 import argparse
 import hashlib
@@ -30,7 +35,7 @@ MB_MM2 = 1e-25                      # millibarn
 ALPHA = 1 / 137.035999
 MIGDAL = 4 * np.pi * RE_MM * LAMBDAE_MM ** 2      # mm3: k_p^2 = MIGDAL n_e E_tot^2
 T_MIN = 1e-3                        # G4SeltzerBergerModel fLowestKinEnergy
-T_MAX = 1e3                         # its high-energy limit in option 4; eBremsstrahlungRelModel takes over above
+T_MAX = 1e3                         # its high-energy limit; G4eBremsstrahlungRelModel (ebrem_rel) takes over above
 DATA = Path(__file__).resolve().parent / "data" / "brem_sb_G4EMLOW8.6.1.npz"
 
 _XGL = np.array([1.98550718e-02, 1.01666761e-01, 2.37233795e-01, 4.08282679e-01,
@@ -137,10 +142,10 @@ def atom_densities(mat):
     return [(ELEMENTS[e][0], mat.rho * N_A * w / ELEMENTS[e][1] * 1e-3) for e, w in mat.fractions.items()]
 
 
-def _check_energy(T):
-    if np.any(T > T_MAX):
-        raise ValueError("Seltzer-Berger brem is used up to 1 GeV (option 4); above it Geant4 switches to "
-                         "G4eBremsstrahlungRelModel, which is not implemented here")
+def _high(T):
+    """Boolean mask of the tracks above T_MAX, or None when there are none (the Seltzer-Berger path unchanged)."""
+    hi = T > T_MAX
+    return hi if hi.any() else None
 
 
 def _kdsdk(z, k, T, positron):
@@ -165,10 +170,17 @@ def _kdsdk_material(mat, k, T, positron):
     return s / (1 + kp2 / (k * k))
 
 
-def dedx_restricted(mat, T, kcut, positron=False):
-    """Radiative energy loss [MeV/mm] to photons below kcut (ComputeDEDXPerVolume; kcut >= T gives the total)."""
+def dedx_restricted(mat, T, kcut, positron=False, lpm=True):
+    """Radiative energy loss [MeV/mm] to photons below kcut (ComputeDEDXPerVolume; kcut >= T gives the total). Above
+    T_MAX: ebrem_rel with the process-table factor (lpm=False: no LPM suppression there)."""
     T = np.atleast_1d(np.asarray(T, float))
-    _check_energy(T)
+    hi = _high(T)
+    if hi is not None:
+        from . import ebrem_rel
+        out = np.empty_like(T)
+        out[hi] = ebrem_rel.dedx_restricted(mat, T[hi], kcut, lpm=lpm, smooth=True, positron=positron)
+        out[~hi] = dedx_restricted(mat, T[~hi], kcut, positron)
+        return out
     etot = T + ME
     tmax = np.minimum(kcut, T)
     amax = tmax / etot
@@ -209,10 +221,17 @@ def _partial_xsec(mat, T, kcut, positron):
     return np.array([n * _xsec_atom(z, T, kmin, positron, kp2) for z, n in atom_densities(mat)])
 
 
-def xsec_per_mm(mat, T, kcut, positron=False):
-    """Macroscopic cross section [mm-1] for a photon above kcut (ComputeCrossSectionPerAtom, kmax = T)."""
+def xsec_per_mm(mat, T, kcut, positron=False, lpm=True):
+    """Macroscopic cross section [mm-1] for a photon above kcut (ComputeCrossSectionPerAtom, kmax = T). Above T_MAX:
+    ebrem_rel with the process-table factor."""
     T = np.atleast_1d(np.asarray(T, float))
-    _check_energy(T)
+    hi = _high(T)
+    if hi is not None:
+        from . import ebrem_rel
+        out = np.empty_like(T)
+        out[hi] = ebrem_rel.xsec_per_mm(mat, T[hi], kcut, lpm=lpm, smooth=True, positron=positron)
+        out[~hi] = xsec_per_mm(mat, T[~hi], kcut, positron)
+        return out
     out = np.zeros_like(T)
     on = (T > T_MIN) & (T > kcut)
     if on.any():
@@ -229,12 +248,20 @@ def _select_element(rng, mat, T, kcut, positron):
     return np.minimum((u[None, :] > cum).sum(axis=0), cum.shape[0] - 1)
 
 
-def sample_k(rng, mat, T, kcut, positron=False, return_z=False):
-    """Photon energies [MeV] above kcut for tracks of kinetic energy T (SelectTargetAtom + SampleEnergyTransfer)."""
+def sample_k(rng, mat, T, kcut, positron=False, return_z=False, lpm=True):
+    """Photon energies [MeV] above kcut for tracks of kinetic energy T (SelectTargetAtom + SampleEnergyTransfer).
+    Tracks above T_MAX: ebrem_rel.sample_k (drawn after the others)."""
     T = np.atleast_1d(np.asarray(T, float))
-    _check_energy(T)
     if np.any(T <= kcut):
         raise ValueError("sample_k needs T > kcut")
+    hi = _high(T)
+    if hi is not None:
+        from . import ebrem_rel
+        k, z = np.empty_like(T), np.empty(T.size, int)
+        if (~hi).any():
+            k[~hi], z[~hi] = sample_k(rng, mat, T[~hi], kcut, positron, return_z=True)
+        k[hi], z[hi] = ebrem_rel.sample_k(rng, mat, T[hi], kcut, lpm=lpm, return_z=True)
+        return (k, z) if return_z else k
     zs = np.array([z for z, _ in atom_densities(mat)])
     z = zs[_select_element(rng, mat, T, kcut, positron)]
     lnT = np.log(T)
@@ -334,7 +361,7 @@ def emit(rng, T, d, k, z):
     return dg, de / np.linalg.norm(de, axis=1, keepdims=True)
 
 
-def sample_along(rng, mat, T, length, kcut, positron=False):
+def sample_along(rng, mat, T, length, kcut, positron=False, lpm=True):
     """Discrete photons above kcut along `length` [mm] with no other loss: each free path from sigma at the current
     energy, the energy reduced after each photon. Returns (track index, distance from the start [mm], k [MeV],
     element Z) of every photon and the kinetic energy at the end."""
@@ -344,12 +371,12 @@ def sample_along(rng, mat, T, length, kcut, positron=False):
     out = []
     live = np.flatnonzero((T > kcut) & (full > 0))
     while live.size:
-        sig = xsec_per_mm(mat, T[live], kcut, positron)
+        sig = xsec_per_mm(mat, T[live], kcut, positron, lpm=lpm)
         s = done[live] + np.where(sig > 0, rng.exponential(1.0, live.size) / np.where(sig > 0, sig, 1.0), np.inf)
         hit = s < full[live]
         idx = live[hit]
         if idx.size:
-            k, z = sample_k(rng, mat, T[idx], kcut, positron, return_z=True)
+            k, z = sample_k(rng, mat, T[idx], kcut, positron, return_z=True, lpm=lpm)
             out.append((idx, s[hit], k, z))
             T[idx] -= k
             done[idx] = s[hit]

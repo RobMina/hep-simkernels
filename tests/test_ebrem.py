@@ -157,6 +157,11 @@ def test_sample_along_thin_slab_counts_and_energy():
     assert abs(loss.mean() - expect) < 4 * loss.std() / np.sqrt(loss.size)    # hard photons dominate the mean
 
 
-def test_above_one_gev_is_refused():
-    with pytest.raises(ValueError, match="1 GeV"):
-        B.dedx_restricted(M.BY_NAME["G4_Al"], 2000.0, 1e9)
+def test_above_one_gev_is_the_relativistic_model():
+    """Above T_MAX the process functions hand over to ebrem_rel (tests/test_ebrem_rel.py); below, unchanged."""
+    from hepsimkernels import ebrem_rel as R
+    al = M.BY_NAME["G4_Al"]
+    T = np.array([500.0, 2000.0, 1e5])
+    d = B.dedx_restricted(al, T, 1e9)
+    assert d[0] == B.dedx_restricted(al, T[:1], 1e9)[0]
+    np.testing.assert_allclose(d[1:], R.dedx_restricted(al, T[1:], 1e9, smooth=True), rtol=1e-14)
