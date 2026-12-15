@@ -1,4 +1,5 @@
-"""JAX twin of eloss.dedx_restricted and eloss.sample_loss (Geant4 11.3.2 Urban fluctuations), jit-able, float64.
+"""JAX twin of eloss.dedx_restricted and eloss.sample_loss (Geant4 11.3.2 Urban fluctuations), jit-able, float32 and
+float64.
 
 Same physics branches as eloss.py; the numpy module stays the default. How the eloss.py constructs map to JAX
 (see docs/gpu_port.md; branch structure as in Celeritas EnergyLossUrbanDistribution/Gaussian/Gamma):
@@ -13,6 +14,10 @@ Same physics branches as eloss.py; the numpy module stays the default. How the e
 Materials: a Material (closed over, constants folded) or MatConsts (pytree of scalars or per-step arrays).
 delta_rate / delta_sum: delta electrons above a cut (eloss.delta_rate_per_mm, eloss.sample_deltas summed per track).
 sample_loss_rounds: the same sampler with its random rounds batched (no K-trip loop), paired to rounding.
+Precision: every kernel computes in the dtype of its inputs (precision.float_of; the device float inside a
+precision.jit kernel). With float32 inputs the traced program holds no float64 operation, also with per-step MatConsts
+built in float64 (stack_consts): the constants are cast to the compute dtype. tests/test_eloss_jax_float32.py checks
+that and the float32 against float64 agreement.
 CLI: python3 -m hepsimkernels.eloss_jax --bench [--n N ...]  (default 1e5 and 1e6 steps)
 """
 from functools import partial
@@ -61,6 +66,11 @@ def consts(mat):
                                                  f["f1"], f["f2"], f["e1"], f["e2"], f["e0"])))
 
 
+def _consts_as(c, dt):
+    """MatConsts with every field in the compute dtype dt (per-step float64 arrays from stack_consts included)."""
+    return MatConsts(*(jnp.asarray(v, dt) for v in c))
+
+
 def stack_consts(mats, index):
     """Per-step MatConsts from a list of materials and an integer material index per step (mixed-material batches)."""
     cs = [consts(m) for m in mats]
@@ -101,7 +111,7 @@ _dedx_jit = jax.jit(_dedx)   # shared kernel: computes in the dtype of its input
 def dedx_restricted(mat, p, tcut, mass=MMU):
     """Restricted mean energy loss [MeV/mm] for delta electrons below tcut [MeV] (jit-able; jnp array out)."""
     dt = dprec.float_of(p)
-    return _dedx_jit(consts(mat), jnp.asarray(p, dt), jnp.asarray(tcut, dt), jnp.asarray(mass, dt))
+    return _dedx_jit(_consts_as(consts(mat), dt), jnp.asarray(p, dt), jnp.asarray(tcut, dt), jnp.asarray(mass, dt))
 
 
 def _gauss_clipped(u, eav, sig2):
@@ -234,7 +244,7 @@ def _sample(key, c, p, length, tcut, mass, K=K_POISSON, gamma_rounds=GAMMA_ROUND
         return pmf, cdf + pmf, k + above, ion
 
     pmf0 = jnp.exp(-lams)
-    _, _, kk, ion = lax.fori_loop(0, K, body, (pmf0, pmf0, jnp.zeros((3,) + sh, jnp.int32), jnp.zeros(sh)),
+    _, _, kk, ion = lax.fori_loop(0, K, body, (pmf0, pmf0, jnp.zeros((3,) + sh, jnp.int32), jnp.zeros(sh, dt)),
                                   **({"unroll": True} if unroll else {}))
     rx = jax.random.uniform(ks[4], (2,) + sh, dt)
     loss = jnp.where(kk[0] > 0, ((kk[0] + 1) - 2 * rx[0]) * e1, 0.0)
@@ -244,7 +254,7 @@ def _sample(key, c, p, length, tcut, mass, K=K_POISSON, gamma_rounds=GAMMA_ROUND
     loss = loss + jnp.where(s23 > 0, _gauss_clipped(jax.random.uniform(ks[6], sh, dt), eav3,
                                                     jnp.where(s23 > 0, s23, 0.0)), 0.0)
     out = jnp.where(gs, x_gs, jnp.where(gm, x_gm, mean))
-    # the ionisation sum above accumulates in float64 (as before); the result is returned in the input dtype
+    # the ionisation sum above accumulates in the compute dtype (a float32 kernel holds no float64 accumulator)
     return jnp.where(u, loss * scaling, out).astype(dt)
 
 
@@ -407,8 +417,8 @@ def sample_loss_rounds(key, mat, p, length, tcut, mass=MMU, K=K_POISSON, mean=No
 def delta_rate(mat, p, tcut, mass=MMU):
     """Mean number of delta electrons with T in [tcut, tmax] per mm: eloss.delta_rate_per_mm on the device (the total
     energy from p directly, sqrt(p^2 + m^2)). mat: Material or MatConsts."""
-    c = consts(mat)
     dt = dprec.float_of(p)
+    c = _consts_as(consts(mat), dt)
     p, tcut, mass = jnp.asarray(p, dt), jnp.asarray(tcut, dt), jnp.asarray(mass, dt)
     _, beta2, _, _, tmax = kinematics(p, mass)
     tot = jnp.sqrt(p * p + mass ** 2)
