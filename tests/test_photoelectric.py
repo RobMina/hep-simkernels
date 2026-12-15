@@ -67,7 +67,8 @@ def _copy_fixture(dest, drop_repeated_k=False):
         x, y = _raw_vector(dest / f"pe-cs-{Z_AR}.dat")
         assert x[0] == x[1]
         x, y = x[1:], y[1:]
-        lines = [f"{x[0]!r} {x[-1]!r} {x.size}", f"{x.size}"] + [f"{a!r} {b!r}" for a, b in zip(x, y)]
+        lines = [f"{float(x[0])!r} {float(x[-1])!r} {x.size}", f"{x.size}"] + [f"{float(a)!r} {float(b)!r}"
+                                                                                for a, b in zip(x, y)]
         (dest / f"pe-cs-{Z_AR}.dat").write_text("\n".join(lines) + "\n")
 
 

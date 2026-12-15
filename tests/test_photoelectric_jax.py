@@ -108,13 +108,21 @@ def test_select_shell_matches_the_reference(els, tab):
     zero = jnp.zeros(e.size, jnp.int64)
     got = np.asarray(PJ.select_shell(tab, jnp.asarray(e, jnp.float64), zero, jnp.asarray(u, jnp.float64)))
     np.testing.assert_array_equal(got, ref)
-    # float32: a lane can differ only where u falls within the rounding band of one of its at most 2 n_used
-    # comparisons (relative width 64 eps32 times the fit's condition number): expected count below N times that
+    # float32: a lane may differ only where its choice sits on a rounding edge, so every differing lane is the
+    # reference's choice for a uniform or an energy moved by 8 eps32 (the uniform's move times the fit's condition
+    # number). They are rare: lanes at (1 +- 1e-9) times an absorption edge round onto the edge in float32.
     e32 = e.astype(np.float32).astype(np.float64)
     ref32 = P.select_shell(el, e32, u)
     got32 = np.asarray(PJ.select_shell(tab, jnp.asarray(e32, jnp.float32), zero, jnp.asarray(u, jnp.float32)))
-    allowed = e.size * 2 * el.n_used * 64 * EPS32 * _fit_cond(el, e32).max() + 5
-    assert np.sum(got32 != ref32) <= allowed
+    bad = np.flatnonzero(got32 != ref32)
+    assert bad.size <= 0.01 * e.size, bad.size
+    explained = np.zeros(bad.size, bool)
+    du = 8 * EPS32 * _fit_cond(el, e32[bad])
+    for su in (-1, 0, 1):
+        for se in (-1, 0, 1):
+            alt = P.select_shell(el, e32[bad] * (1 + se * 8 * EPS32), np.clip(u[bad] * (1 + su * du), 0.0, 1.0))
+            explained |= alt == got32[bad]
+    assert explained.all(), (e32[bad][~explained], u[bad][~explained])
 
 
 @needs_data
