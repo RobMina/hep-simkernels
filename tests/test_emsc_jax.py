@@ -72,11 +72,16 @@ def test_deflect_keeps_small_angles_in_float32():
     np.testing.assert_allclose(sin, np.sqrt(1e-9 * (2 - 1e-9)), rtol=1e-3)
 
 
-def test_float32_lanes(tab):
+@pytest.mark.parametrize("positron", [False, True])
+def test_float32_lanes(tab, positron):
     t32 = EJ.table(MATS, TCUT, dtype=np.float32)
-    m, p, t = jnp.full(T.size, 2), jnp.zeros(T.size, bool), jnp.asarray(T, jnp.float32)
+    m, p, t = jnp.full(T.size, 2), jnp.full(T.size, positron), jnp.asarray(T, jnp.float32)
     uc = EJ.u_cut(t32, m, p, t)
     s1 = EJ.soft_transport_xsec(t32, m, p, t, uc)
-    assert uc.dtype == jnp.float32 and s1.dtype == jnp.float32
-    np.testing.assert_allclose(np.asarray(s1), E.soft_transport_xsec(M.POLYSTYRENE, T, np.asarray(uc, float), TCUT),
+    h = EJ.hard_xsec(t32, m, p, t, uc)
+    assert uc.dtype == jnp.float32 and s1.dtype == jnp.float32 and h.dtype == jnp.float32
+    # below the cut (T <= tcut) the electron term must survive in float32 (no 0/0 in the largest angle)
+    ref = E.soft_transport_xsec(M.POLYSTYRENE, T, np.asarray(uc, float), TCUT, positron)
+    np.testing.assert_allclose(np.asarray(s1), ref, rtol=2e-4)
+    np.testing.assert_allclose(np.asarray(h), E.hard_xsec(M.POLYSTYRENE, T, np.asarray(uc, float), TCUT, positron),
                                rtol=2e-4)

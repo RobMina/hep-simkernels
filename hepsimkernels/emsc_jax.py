@@ -107,7 +107,7 @@ def u_electron(T, tcut, positron):
     mom21 = t * (t + 2 * ME)
     t1 = T - t
     mom22 = t1 * (t1 + 2 * ME)
-    ctm = (mom2 + mom22 - mom21) * 0.5 / jnp.sqrt(jnp.maximum(mom2 * mom22, 1e-300))
+    ctm = (mom2 + mom22 - mom21) * 0.5 / jnp.sqrt(jnp.maximum(mom2 * mom22, dprec.tiny_of(T.dtype)))
     ctm = jnp.where(ctm < 1.0, ctm, 1.0)
     ctm = jnp.where(positron, ctm, jnp.maximum(ctm, 0.0))
     return jnp.clip(1.0 - ctm, 0.0, E.U_MAX)
@@ -139,33 +139,39 @@ def _cell(x, x0, dx, n):
 # --- emsc's tables on the device --------------------------------------------------------------------------------------
 
 _LG = np.log(E._TGRID)
+# grid constants as Python floats: NumPy scalars are strongly typed and would promote float32 lanes to float64
+_T0, _T1 = float(E._TGRID[0]), float(E._TGRID[-1])
+_LG0, _DLG, _NT = float(_LG[0]), float(_LG[1] - _LG[0]), int(_LG.size)
+_LR0, _LR1, _DLR, _NR = float(E._LNRATE[0]), float(E._LNRATE[-1]), float(E._LNRATE[1] - E._LNRATE[0]), int(E._LNRATE.size)
+_LU0, _DLU, _NU = float(E._LNU[0]), float(E._LNU[1] - E._LNU[0]), int(E._LNU.size)
+_UMIN = float(np.exp(E._LNU[0]))
+_LNC1 = float(np.log(E.C1))
 
 
 def u_cut(tab, m, pos, T, max_hard_path=np.inf):
-    """Soft/hard boundary u_c at T: hard collisions every C1 lambda_1, or every max_hard_path [mm] if shorter."""
+    """Soft/hard boundary u_c at T: hard collisions every C1 lambda_1, or every max_hard_path [mm] (a host scalar)
+    if that is shorter."""
     p = pos.astype(jnp.int32)
-    lt = jnp.log(jnp.clip(T, E._TGRID[0], E._TGRID[-1]))
+    lt = jnp.log(jnp.clip(T, _T0, _T1))
     lsig = jax.vmap(jnp.interp, in_axes=(0, None, 0))(lt, jnp.asarray(_LG, T.dtype), tab.lsig1[m, p])
-    lr = jnp.maximum(lsig - np.log(E.C1), -np.log(max_hard_path))
-    lr = jnp.clip(lr, E._LNRATE[0], E._LNRATE[-1])
-    i, x = _cell(lt, _LG[0], _LG[1] - _LG[0], _LG.size)
-    j, y = _cell(lr, E._LNRATE[0], E._LNRATE[1] - E._LNRATE[0], E._LNRATE.size)
-    t = tab.lnuc[m, p]                                                        # [n, NR, NT]
-    g = lambda jj, ii: jnp.take_along_axis(jnp.take_along_axis(t, jj[:, None, None], 1)[:, 0], ii[:, None], 1)[:, 0]  # noqa: E731
+    lr = jnp.maximum(lsig - _LNC1, -float(np.log(max_hard_path)))
+    lr = jnp.clip(lr, _LR0, _LR1)
+    i, x = _cell(lt, _LG0, _DLG, _NT)
+    j, y = _cell(lr, _LR0, _DLR, _NR)
+    g = lambda jj, ii: tab.lnuc[m, p, jj, ii]                                 # noqa: E731 -- one gather per corner
     v = (1 - y) * ((1 - x) * g(j, i) + x * g(j, i + 1)) + y * ((1 - x) * g(j + 1, i) + x * g(j + 1, i + 1))
     return jnp.exp(v)
 
 
 def _soft_mott(tab, m, p, T, uc):
     """Soft Mott ratio per lane and element at (T, uc) [n, E] (emsc.soft_mott_factor)."""
-    lt = jnp.log(jnp.clip(T, E._TGRID[0], E._TGRID[-1]))
-    lu = jnp.log(jnp.clip(uc, np.exp(E._LNU[0]), E.U_MAX))
-    i, x = _cell(lt, _LG[0], _LG[1] - _LG[0], _LG.size)
-    j, y = _cell(lu, E._LNU[0], E._LNU[1] - E._LNU[0], E._LNU.size)
-    t = tab.softmott[m, :, p]                                                 # [n, E, NT, NU]
-    lane = jnp.arange(T.shape[0])[:, None]
-    el = jnp.arange(t.shape[1])[None, :]
-    g = lambda ii, jj: t[lane, el, ii[:, None], jj[:, None]]                   # noqa: E731
+    lt = jnp.log(jnp.clip(T, _T0, _T1))
+    lu = jnp.log(jnp.clip(uc, _UMIN, E.U_MAX))
+    i, x = _cell(lt, _LG0, _DLG, _NT)
+    j, y = _cell(lu, _LU0, _DLU, _NU)
+    mm, pp = m[:, None], p[:, None]
+    el = jnp.arange(tab.softmott.shape[1])[None, :]
+    g = lambda ii, jj: tab.softmott[mm, el, pp, ii[:, None], jj[:, None]]     # noqa: E731 -- [n, E], one gather
     return ((1 - x[:, None]) * ((1 - y[:, None]) * g(i, j) + y[:, None] * g(i, j + 1))
             + x[:, None] * ((1 - y[:, None]) * g(i + 1, j) + y[:, None] * g(i + 1, j + 1)))
 
