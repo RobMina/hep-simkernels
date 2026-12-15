@@ -40,3 +40,20 @@ def test_bad_arguments():
         keysort.stable_order(jnp.zeros((2, 2), jnp.int64), 3)
     with pytest.raises(ValueError):
         keysort.stable_order(jnp.zeros(4, jnp.int64), -1)
+
+
+@pytest.mark.parametrize("bound", [2 ** 31, 2 ** 51 - 1, 2 ** 51])   # n = 4096: 12 index bits; 51 + 12 = 63 packs
+@pytest.mark.parametrize("case", ["all_max", "max_and_zero", "descending", "ties_near_max"])
+def test_int64_packing_at_the_edge_of_the_bound(bound, case):
+    """The packed int64 path at its limits: keys at the bound itself, all ties, both extremes, keys just below the
+    bound; 2^51 - 1 with 4096 keys fills all 63 bits, 2^51 needs 64 and takes the fallback."""
+    n = 4096
+    i = np.arange(n, dtype=np.int64)
+    k = {"all_max": np.full(n, bound, np.int64),
+         "max_and_zero": np.where(i % 3 == 0, bound, 0),
+         "descending": bound - (i % 17) * max(1, bound // 17),
+         "ties_near_max": bound - (i % 4)}[case]
+    k = jnp.asarray(np.clip(k, 0, bound))
+    got = keysort.stable_order(k, bound)
+    ref = jnp.argsort(k, stable=True)
+    assert got.dtype == ref.dtype and np.array_equal(np.asarray(got), np.asarray(ref))
