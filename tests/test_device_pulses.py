@@ -160,3 +160,14 @@ def test_triton_kernel_matches_xla(dtype):
     kw = dict(lattice=8, origin=origin, first=jnp.asarray(rng.integers(0, 4, 3000)))
     _check(dtype, _run("pallas", x, **kw), _run("xla", x, **kw), exact=False)
     _check(dtype, _run("pallas", x, rate=0.37, **kw), _run("xla", x, rate=0.37, **kw), exact=False)
+
+
+def test_kernel_passes_the_device_audit():
+    """The kernel's reads and writes of its own blocks are JAX state effects on device memory: device.audit accepts
+    them (a chain that audits its program for host operations can use the kernel)."""
+    from hepsimkernels.device import audit
+    x, _ = _lanes(jnp.float64, n=40)
+    names = ("t", "d", "k", "a", "b", "s", "valid", "q", "scale", "table")
+    program = jax.make_jaxpr(lambda *v: P.pulse_sum(*v, rate=RATE, bins=BINS, lookback=LOOKBACK, impl="interpret"))(
+        *(x[n] for n in names))
+    audit.check_device_only(program)
