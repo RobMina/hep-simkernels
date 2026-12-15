@@ -665,3 +665,35 @@ def test_container_of_arrays_is_refused():
     bank.pair = (jnp.zeros(3), jnp.ones(3))
     with pytest.raises(TypeError, match="container"):
         jax.tree_util.tree_flatten(bank)
+
+
+class _OffsetBank(FJ.FieldBank):
+    """A subclass with an array of its own, declared as a leaf."""
+    _LEAVES = FJ.FieldBank._LEAVES + ("offset",)
+
+    def __init__(self, maps, scale=1.0, dtype=None):
+        super().__init__(maps, scale, dtype)
+        self.offset = jnp.asarray([0.0, 0.0, 0.25], self.grid.dtype)
+
+    def __call__(self, x):
+        return self.evaluate(x)[0] + self.offset
+
+
+@pytest.mark.parametrize("declared", [True, False], ids=["declared", "undeclared"])
+def test_subclass_arrays_survive_placeholder_reflattening(declared):
+    """vmap (in_axes re-flattens the tree with placeholder leaves) and eval_shape (ShapeDtypeStruct leaves) keep a
+    subclass's own arrays as leaves, declared in _LEAVES or not."""
+    if declared:
+        bank = _OffsetBank(MAPS, 0.9)
+    else:
+        bank = _SubBank.doubled(MAPS)
+        bank.offset = jnp.asarray([0.0, 0.0, 0.25])
+    xs = jnp.asarray(np.stack([POINTS, POINTS * 0.5]))
+    out = jax.vmap(lambda b, x: b.evaluate(x)[0] + b.offset, in_axes=(None, 0))(bank, xs)
+    ref = jnp.stack([bank.evaluate(x)[0] + bank.offset for x in xs])
+    np.testing.assert_allclose(out, ref, rtol=1e-12, atol=1e-15)
+    shapes = jax.eval_shape(lambda b: b, bank)
+    assert len(jax.tree_util.tree_leaves(shapes)) == len(jax.tree_util.tree_leaves(bank)) == 10
+    leaves, tdef = jax.tree_util.tree_flatten(bank)
+    back = jax.tree_util.tree_unflatten(tdef, [object()] * len(leaves))
+    assert jax.tree_util.tree_structure(back) == tdef

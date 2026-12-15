@@ -102,12 +102,15 @@ class FieldBank:
 
     Pytree: FieldBank and every subclass (registered in __init_subclass__) flatten to their array attributes (the
     children: lo, sp, hi, n, gmax, base, reflect, grid, scale, then any further array attribute a subclass adds, by
-    name) and keep the other attributes (max_field_unscaled_t, a subclass's own) as auxiliary data,
+    name; a subclass may declare them in _LEAVES) and keep the other attributes (max_field_unscaled_t, a subclass's
+    own) as auxiliary data,
     hashed and compared by value: two banks that differ only in their arrays share one compiled program, and a bank
     passed to a jitted function is traced, not compiled in. A subclass's non-array attributes must therefore be
     hashable (numbers, strings, tuples) and hold no arrays. Unflattening rebuilds the bank without calling __init__.
     Some leaves are integer or boolean index arrays (n, base, reflect), so differentiate through with_grid /
     with_scale (floating arguments), not with jax.grad over the bank itself."""
+
+    _LEAVES = _ARRAY_FIELDS    # leaf attributes; a subclass with arrays of its own may extend it (see _flatten_bank)
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -200,13 +203,22 @@ class FieldBank:
         return self.evaluate(x)[0]
 
 
+_LEAF_KEYS = "_pytree_leaf_keys"     # set by unflatten: the leaf names of the tree a bank was rebuilt from
+
+
 def _flatten_bank(bank):
-    """(children, aux) of a FieldBank: the array attributes in a fixed order; aux = (their names, the other attributes
-    as sorted (name, value) pairs)."""
+    """(children, aux) of a FieldBank: the leaf attributes in a fixed order; aux = (their names, the other attributes
+    as sorted (name, value) pairs).
+
+    Leaves, by presence and not by value (JAX re-flattens trees whose leaves are placeholders: vmap's in_axes,
+    eval_shape): the class's declared ``_LEAVES`` that the bank has, then the names a rebuilt bank inherited from the
+    tree it came from, then any other array attribute by name."""
     d = bank.__dict__
-    keys = tuple(k for k in _ARRAY_FIELDS if k in d)
-    keys += tuple(sorted(k for k, v in d.items() if k not in _ARRAY_FIELDS and _is_array(v)))
-    static = tuple(sorted((k, v) for k, v in d.items() if k not in keys))
+    declared = type(bank)._LEAVES
+    keys = tuple(k for k in declared if k in d)
+    keys += tuple(k for k in d.get(_LEAF_KEYS, ()) if k not in keys and k in d)
+    keys += tuple(sorted(k for k, v in d.items() if k not in keys and k != _LEAF_KEYS and _is_array(v)))
+    static = tuple(sorted((k, v) for k, v in d.items() if k not in keys and k != _LEAF_KEYS))
     for k, v in static:
         if any(_is_array(leaf) for leaf in jax.tree_util.tree_leaves(v)):
             raise TypeError(f"{type(bank).__name__}.{k} holds arrays inside a container: a FieldBank's arrays must be "
@@ -216,11 +228,12 @@ def _flatten_bank(bank):
 
 def _unflatten_bank(cls, aux, children):
     """The bank of class cls from _flatten_bank's output, without __init__ (the leaves may be tracers or JAX's
-    placeholders)."""
+    placeholders); it remembers its leaf names, so flattening it again gives the same tree whatever its leaves hold."""
     keys, static = aux
     out = object.__new__(cls)
     out.__dict__.update(static)
     out.__dict__.update(zip(keys, children))
+    out.__dict__[_LEAF_KEYS] = keys
     return out
 
 
