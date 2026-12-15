@@ -3,6 +3,8 @@ given the same draws in float64 (to rounding) and float32 (tolerances from the f
 energy conservation, the photoelectron's angular distribution against the Sauter-Gavrila density (KS), shell
 frequencies, vmap, the pe-cs spline path. Data as in test_photoelectric ($G4LEDATA/epics2017/phot, else the argon
 fixture in tests/data/epics2017_phot)."""
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -81,6 +83,11 @@ def test_xs_float32_within_its_rounding(els, tab):
     el = els[Z_AR]
     e = _energies(el).astype(np.float32).astype(np.float64)
     got = np.asarray(PJ.xs_per_atom(tab, jnp.asarray(e, jnp.float32), jnp.zeros(e.size, jnp.int64)), np.float64)
+    _check_xs_f32(el, e, got)
+
+
+def _check_xs_f32(el, e, got):
+    """test_xs_float32_within_its_rounding's bound, for float32 results got at the float32 energies e."""
     ref = P.xs_per_atom(el, e)
     shift = np.abs(P.xs_per_atom(el, e * (1 + 8 * EPS32)) - P.xs_per_atom(el, e * (1 - 8 * EPS32)))
     shift = np.maximum(shift, np.abs(P.xs_per_atom(el, e * (1 + 8 * EPS32)) - ref))
@@ -183,11 +190,15 @@ def test_final_state_float32_within_its_rounding(els, tab):
     the cancellation-free form, each at most eps32 / 2, A entering numerator and denominator), directions as
     _dir_tol. Lanes whose choices differ: at most the expected number of uniforms that
     fall within a rounding band (relative 64 eps32 per comparison) plus 5."""
+    e, d, us, usg, uphi = _draws(12, 20000)
+    _check_final_f32(els, e, d, us, usg, uphi, _jax_final(tab, jnp.float32, e, d, us, usg, uphi))
+
+
+def _check_final_f32(els, e, d, us, usg, uphi, got):
+    """test_final_state_float32_within_its_rounding's bounds, for float32 results got (as float64) of these draws."""
     el = els[Z_AR]
-    n = 20000
-    e, d, us, usg, uphi = _draws(12, n)
+    n = e.size
     ref = P.sample_from_uniforms(els, Z_AR, e, us, usg, uphi, d)
-    got = _jax_final(tab, jnp.float32, e, d, us, usg, uphi)
     same = (got["shell"] == ref["shell"]) & (got["sg_round"] == ref["sg_round"])
     rounds = np.minimum(ref["sg_round"], usg.shape[0] - 1)
     allowed = n * (2 * el.n_used * _fit_cond(el, e).max() + 2 * (rounds.mean() + 1)) * 64 * EPS32 + 5
@@ -361,3 +372,40 @@ def test_epics2014_xs_matches_the_reference():
     e = _energies(els[Z_AR])
     got = PJ.xs_per_atom(tab, jnp.asarray(e, jnp.float64), jnp.zeros(e.size, jnp.int64))
     np.testing.assert_allclose(np.asarray(got), P.xs_per_atom(els[Z_AR], e), rtol=1e-13)
+
+
+FLOAT32 = r'''
+import numpy as np, jax.numpy as jnp
+from hepsimkernels import precision as dprec, photoelectric as P, photoelectric_jax as PJ
+assert dprec.SINGLE
+tab = PJ.table(P.load([18], DATA))
+assert tab.vx.dtype == np.float32 and tab.high.dtype == np.float32, tab.vx.dtype   # registered module: float32 tables
+a = np.load(IN)
+xs = dprec.jit(lambda e, z: PJ.xs_per_atom(tab, e, z))(a["e_xs"], np.zeros(a["e_xs"].size, np.int64))
+fs = dprec.jit(lambda e, z, us, usg, uphi, d: PJ.sample_from_uniforms(tab, e, z, us, usg, uphi, d))(
+    a["e"], np.zeros(a["e"].size, np.int64), a["us"], a["usg"], a["uphi"], a["d"])
+for v in (xs, fs["ke_e"], fs["edep"], fs["omc_e"], fs["dir_e"]):
+    assert v.dtype == np.float32, v.dtype
+np.savez(OUT, xs=np.asarray(xs), **{k: np.asarray(v) for k, v in fs.items()})
+print("ok")
+'''
+
+
+@needs_data
+def test_float32_mode_matches_float64(els, tmp_path):
+    """The library's default device float (float32 mode, in a subprocess: the mode is read at import): float32
+    tables from the registered module and kernels under dprec.jit, which casts the float64 inputs; the results
+    are held to the in-process float32 bounds against the float64 reference."""
+    el = els[Z_AR]
+    e_xs = _energies(el)
+    e, d, us, usg, uphi = _draws(14, 20000)
+    np.savez(tmp_path / "in.npz", e_xs=e_xs, e=e, d=d, us=us, usg=usg, uphi=uphi)
+    env = {k: v for k, v in os.environ.items() if k != "HEPSIMK_DEVICE_FLOAT"}
+    env["PYTHONPATH"] = str(ROOT)
+    head = f"DATA = {str(DATA)!r}\nIN = {str(tmp_path / 'in.npz')!r}\nOUT = {str(tmp_path / 'out.npz')!r}\n"
+    r = subprocess.run([sys.executable, "-c", head + FLOAT32], env=env, capture_output=True, text=True, timeout=900)
+    assert r.returncode == 0 and r.stdout.strip().endswith("ok"), r.stderr[-3000:]
+    a = np.load(tmp_path / "out.npz")
+    _check_xs_f32(el, e_xs.astype(np.float32).astype(np.float64), a["xs"].astype(np.float64))
+    got = {k: (a[k].astype(np.float64) if a[k].dtype == np.float32 else a[k]) for k in a.files if k != "xs"}
+    _check_final_f32(els, e, d, us, usg, uphi, got)

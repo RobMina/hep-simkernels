@@ -250,7 +250,7 @@ def _final_state(tab, eg, elem, u_shell, draw, rounds, u_phi, u):
     ke = jnp.where(emitted, eg - b, 0.0)
     edep = jnp.where(emitted, b, eg)
     omc, rnd = sauter_gavrila_omc(eg, draw, rounds)
-    u = jnp.tile(jnp.array([0.0, 0.0, 1.0], dt), (n, 1)) if u is None else u
+    u = jnp.tile(jnp.array([0.0, 0.0, 1.0], dt), (n, 1)) if u is None else u.astype(dt)
     d = SJ.direction(None, (2.0 * np.pi) * u_phi, u, omc)
     return dict(shell=shell, emitted=emitted, ke_e=ke, dir_e=d, omc_e=omc, edep=edep, sg_round=rnd,
                 open=emitted & (rnd >= rounds))
@@ -297,5 +297,5 @@ def select_element(tab, u, eg, elems, n_atoms):
         c = c + n_atoms[:, i].astype(eg.dtype) * xs_per_atom(tab, eg, elems[:, i])
         cum.append(c)
     cum = jnp.stack(cum, -1)
-    hit = (u * cum[:, -1])[:, None] <= cum
+    hit = (u.astype(eg.dtype) * cum[:, -1])[:, None] <= cum
     return jnp.where(jnp.any(hit, -1), jnp.argmax(hit, -1), 0)

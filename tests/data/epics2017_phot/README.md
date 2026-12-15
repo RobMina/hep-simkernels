@@ -11,6 +11,11 @@ LivermoreDataDir defaults to "epics_2017" (G4EmLowEParameters.cc line 84), which
 linear interpolation of `pe-cs`; the value "livermore" selects `livermore/phot_epics2014` (same file names and
 format) with a cubic spline on `pe-cs`.
 
+Provenance: the files come from G4EMLOW 8.8, the data release of Geant4 11.4.0 (the release of the reference
+simulations these kernels are compared with). The code that reads them is transcribed from Geant4 11.3.2, whose
+photoelectric model code is unchanged in 11.4.0 apart from initialisation and memory handling. These argon files were
+not compared with the G4EMLOW 8.6.1 files of Geant4 11.3.x.
+
 | File | Bytes | SHA-256 |
 |---|---|---|
 | pe-cs-18.dat | 7048 | e949d7a0bd22166b2dc9fd6aa49926dc7bfead5ee773619c5c84ead8ae6bfd1d |

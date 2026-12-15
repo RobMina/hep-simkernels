@@ -57,14 +57,40 @@ def test_missing_shell_file_is_named(tmp_path):
             P.load([Z_AR, 19], DATA)
 
 
+def _copy_fixture(dest, drop_repeated_k=False):
+    """The argon files of DATA in dest; drop_repeated_k: pe-cs without its first node (the K edge is listed twice,
+    below and above the edge), so that nothing but the directory rule decides the spline."""
+    dest.mkdir(parents=True)
+    for k in ("pe-cs", "pe-high", "pe-low", "pe-le-cs", "pe-ss-cs"):
+        shutil.copy(DATA / f"{k}-{Z_AR}.dat", dest)
+    if drop_repeated_k:
+        x, y = _raw_vector(dest / f"pe-cs-{Z_AR}.dat")
+        assert x[0] == x[1]
+        x, y = x[1:], y[1:]
+        lines = [f"{x[0]!r} {x[-1]!r} {x.size}", f"{x.size}"] + [f"{a!r} {b!r}" for a, b in zip(x, y)]
+        (dest / f"pe-cs-{Z_AR}.dat").write_text("\n".join(lines) + "\n")
+
+
 @needs_data
-def test_g4ledata_default_directory(monkeypatch):
-    if DATA.parent.name != "epics2017":
-        pytest.skip("data found outside $G4LEDATA (the fixture)")
-    monkeypatch.setenv("G4LEDATA", str(DATA.parent.parent))
-    assert P.data_directory() == DATA
+def test_default_directories_and_spline_rule(tmp_path, monkeypatch):
+    """Without a directory the loader reads $G4LEDATA/epics2017/phot, linear on pe-cs (Geant4's default,
+    LivermoreDataDir "epics_2017"). spline=None turns the spline on for a directory named
+    livermore/phot_epics2014 only: with argon's pe-cs as shipped it still stays linear there, because Geant4's
+    FillSecondDerivatives refuses the repeated K-edge node; with that node dropped it is on in phot_epics2014 and
+    off in epics2017/phot."""
+    _copy_fixture(tmp_path / "g4" / "epics2017" / "phot")
+    _copy_fixture(tmp_path / "g4" / "livermore" / "phot_epics2014")
+    monkeypatch.setenv("G4LEDATA", str(tmp_path / "g4"))
+    assert P.data_directory() == tmp_path / "g4" / "epics2017" / "phot"
     el = P.load(Z_AR)[Z_AR]
-    assert el.Z == Z_AR and el.cs.d2 is None                                   # epics2017: linear pe-cs
+    assert el.cs.d2 is None
+    np.testing.assert_array_equal(el.cs.x, P.load(Z_AR, DATA)[Z_AR].cs.x)
+    assert P.load(Z_AR, tmp_path / "g4" / "livermore" / "phot_epics2014")[Z_AR].cs.d2 is None   # repeated node
+    _copy_fixture(tmp_path / "k" / "livermore" / "phot_epics2014", drop_repeated_k=True)
+    _copy_fixture(tmp_path / "k" / "epics2017" / "phot", drop_repeated_k=True)
+    assert P.load(Z_AR, tmp_path / "k" / "livermore" / "phot_epics2014")[Z_AR].cs.d2 is not None
+    assert P.load(Z_AR, tmp_path / "k" / "epics2017" / "phot")[Z_AR].cs.d2 is None
+    assert P.load(Z_AR, tmp_path / "k" / "epics2017" / "phot", spline=True)[Z_AR].cs.d2 is not None
 
 
 @needs_data
