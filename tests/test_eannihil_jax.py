@@ -57,7 +57,9 @@ def test_energy_and_momentum_are_conserved(dtype):
     np.testing.assert_allclose(e.sum(1), T + 2 * ME, rtol=rtol)
     p = np.sqrt(T * (T + 2 * ME))[:, None] * d
     k = e[:, :, None] * dirs
-    np.testing.assert_allclose(k.sum(1), p, atol=rtol * 10 * (T[:, None] + 2 * ME))
+    # momentum residual in units of the total energy (an array atol breaks assert_allclose in NumPy 2.5)
+    res = np.abs(k.sum(1) - p) / (T + 2 * ME)[:, None]
+    assert res.max() <= rtol * 10, f"max momentum residual {res.max():.3g} of the total energy"
     np.testing.assert_allclose(np.linalg.norm(dirs, axis=2), 1.0, atol=rtol * 10)
 
 
