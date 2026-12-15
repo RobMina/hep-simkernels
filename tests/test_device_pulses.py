@@ -171,3 +171,17 @@ def test_kernel_passes_the_device_audit():
     program = jax.make_jaxpr(lambda *v: P.pulse_sum(*v, rate=RATE, bins=BINS, lookback=LOOKBACK, impl="interpret"))(
         *(x[n] for n in names))
     audit.check_device_only(program)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
+def test_layout_reused(dtype):
+    """A layout built once gives the same values as the call's own, for explicit and lattice queries."""
+    x, rng = _lanes(dtype, prefix=False)
+    x = _sentinels(x, rng)
+    names = ("t", "d", "k", "a", "b", "s", "valid")
+    laid = P.layout(*(x[n] for n in names), x["table"])
+    np.testing.assert_array_equal(_run("interpret", x, laid=laid), _run("interpret", x))
+    kw = dict(lattice=4, first=jnp.asarray(rng.integers(0, 3, x["t"].shape[0])))
+    np.testing.assert_array_equal(_run("interpret", x, laid=laid, **kw), _run("interpret", x, **kw))
+    with pytest.raises(ValueError):
+        _run("interpret", {**x, "t": x["t"][:5]}, laid=laid)

@@ -43,6 +43,7 @@ from .. import settings
 
 IMPLS = ("xla", "pallas", "interpret")
 LANE_BUDGET = 4096        # block lanes x padded queries per program (the accumulator size)
+LANE_PAD = 128            # lanes are padded to a multiple of the largest block
 _PALLAS = {}
 
 
@@ -104,15 +105,31 @@ def provenance():
             "pallas_error": _PALLAS.get("error")}
 
 
+def layout(t, d, k, a, b, s, valid, table):
+    """The kernel's slot-major layout of a set of lanes (per-slot arrays padded and transposed to [slots, lanes]), for
+    many pulse_sum calls on the same pulses: pass it as `laid=` and the calls skip that step. A dict of arrays and the
+    lane and slot counts; build it inside the traced program that uses it."""
+    n, cap = t.shape
+    cp, npad = _pow2(cap), -(-max(n, 1) // LANE_PAD) * LANE_PAD
+
+    def slots(x):
+        return jnp.pad(x, ((0, npad - n), (0, cp - cap))).T
+
+    row = jnp.clip(jnp.where(valid, k, 0), 0, table.shape[0] - 2).astype(jnp.int32)   # in-table reads only
+    return {"n": n, "cap": cap, "t": slots(t), "d": slots(d), "row": slots(row), "a": slots(a), "b": slots(b),
+            "s": slots(s), "valid": slots(valid.astype(jnp.int32))}
+
+
 def pulse_sum(t, d, k, a, b, s, valid, q, scale, table, *, rate, bins, lookback, first=None, lattice=None,
-              origin=None, offset=0, dtype=None, impl=None):
+              origin=None, offset=0, dtype=None, impl=None, laid=None):
     """Lane values [lanes, Q] of the superposed pulses (module doc).
 
     t, d [lanes, cap] (float), k [lanes, cap] (int, template row; k + 1 must be a row too), a, b, s [lanes, cap]
     (float32), valid [lanes, cap] (bool), q [lanes, Q] (float), scale [lanes], table [rows, bins] (float32); rate,
     bins, lookback: Python numbers. first [lanes] (int) or None; lattice: an integer bin stride or None; origin
     [lanes] (lattice queries; default q[:, 0]); offset: int (may be traced). dtype: the sum's float type (default
-    t.dtype). impl: None (default_impl()), "xla", "pallas" or "interpret"."""
+    t.dtype). impl: None (default_impl()), "xla", "pallas" or "interpret". laid: layout() of these t, d, k, a, b, s,
+    valid and table, reused by the kernel (the XLA form ignores it)."""
     impl = default_impl() if impl is None else impl
     if impl not in IMPLS:
         raise ValueError(f"pulse_sum impl must be one of {IMPLS}, not {impl!r}")
@@ -122,8 +139,12 @@ def pulse_sum(t, d, k, a, b, s, valid, q, scale, table, *, rate, bins, lookback,
     if impl == "xla":
         return _xla(t, d, k, a, b, s, valid, q, scale, table, rate, bins, lookback, first, lattice, origin, offset,
                     dtype)
-    return _kernel_call(t, d, k, a, b, s, valid, q, scale, table, rate, bins, lookback, first, lattice, origin,
-                        offset, dtype, impl == "interpret")
+    if laid is None:
+        laid = layout(t, d, k, a, b, s, valid, table)
+    elif (laid["n"], laid["cap"]) != t.shape:
+        raise ValueError("laid is the layout of other lanes")
+    return _kernel_call(laid, q, scale, table, rate, bins, lookback, first, lattice, origin, offset, dtype,
+                        impl == "interpret")
 
 
 def _xla(t, d, k, a, b, s, valid, q, scale, T, rate, bins, lookback, first, lattice, origin, offset, dtype):
@@ -151,32 +172,26 @@ def _pow2(n):
     return 1 << max(int(n) - 1, 0).bit_length()
 
 
-def _kernel_call(t, d, k, a, b, s, valid, q, scale, table, rate, bins, lookback, first, lattice, origin, offset,
-                 dtype, interpret):
+def _kernel_call(laid, q, scale, table, rate, bins, lookback, first, lattice, origin, offset, dtype, interpret):
     from jax.experimental import pallas as pl
-    n, cap = t.shape
+    n = laid["n"]
+    cp, npad = laid["t"].shape
     nq = q.shape[1]
-    qp, cp = _pow2(nq), _pow2(cap)
-    block = max(16, min(128, LANE_BUDGET // qp))
-    npad = -(-max(n, 1) // block) * block
-    lo = jnp.zeros(n, jnp.int32) if first is None else jnp.maximum(first, 0).astype(jnp.int32)
-    slot = jnp.arange(cap, dtype=jnp.int32)[None, :]
-    live = valid & (t - lookback < jnp.nanmax(q, axis=1)[:, None])
-    hi = jnp.max(jnp.where(live, slot + 1, 0), axis=1).astype(jnp.int32)
-
-    def slots(x, v=0):       # [lanes, cap] -> [cap_pad, lanes_pad]
-        return jnp.pad(x, ((0, npad - n), (0, cp - cap)), constant_values=v).T
+    qp = _pow2(nq)
+    block = max(16, min(LANE_PAD, LANE_BUDGET // qp))
 
     def lanes(x, v=0):
         return jnp.pad(x, (0, npad - n), constant_values=v)
 
+    lo = lanes(jnp.zeros(n, jnp.int32) if first is None else jnp.maximum(first, 0).astype(jnp.int32))
+    slot = jnp.arange(cp, dtype=jnp.int32)[:, None]
+    live = (laid["valid"] != 0) & (laid["t"] - lookback < lanes(jnp.nanmax(q, axis=1))[None, :])
+    hi = jnp.max(jnp.where(live, slot + 1, 0), axis=0).astype(jnp.int32)
     qq = jnp.pad(q, ((0, npad - n), (0, qp - nq))).T
     org = q[:, 0] if origin is None else origin
-    row = jnp.clip(jnp.where(valid, k, 0), 0, table.shape[0] - 2).astype(jnp.int32)   # in-table reads only
     out_dtype = jnp.result_type(dtype, scale.dtype)
-    ops = [lanes(lo), lanes(hi), slots(t), slots(d), slots(row), slots(a), slots(b), slots(s),
-           slots(valid.astype(jnp.int32)), qq, lanes(org), lanes(scale),
-           jnp.full((block,), offset, jnp.int32), table.reshape(-1)]
+    ops = [lo, hi, laid["t"], laid["d"], laid["row"], laid["a"], laid["b"], laid["s"], laid["valid"], qq, lanes(org),
+           lanes(scale), jnp.full((block,), offset, jnp.int32), table.reshape(-1)]
     l1 = pl.BlockSpec((block,), lambda i: (i,))
     c2 = pl.BlockSpec((cp, block), lambda i: (0, i))
     q2 = pl.BlockSpec((qp, block), lambda i: (0, i))
