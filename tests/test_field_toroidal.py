@@ -208,6 +208,21 @@ def test_pytree_and_no_recompilation():
     np.testing.assert_allclose(d.with_scale(-2.0)(x), -2.0 / 0.9 * d(x), rtol=1e-13, atol=1e-15)
 
 
+def test_vmap_and_eval_shape():
+    """The map as an unbatched argument of vmap (its tree is rebuilt from placeholders and flattened again), batched
+    over the scale, and through eval_shape: all leaves survive."""
+    d = FJ.ToroidalMap(*SMOOTH, scale=0.9)
+    xs = jnp.asarray(_cyl(48, np.random.default_rng(9), 420.0, -120.0, 2000.0)).reshape(4, 12, 3)
+    out = jax.vmap(lambda m, x: m(x), in_axes=(None, 0))(d, xs)
+    np.testing.assert_allclose(out, d(xs.reshape(-1, 3)).reshape(4, 12, 3), rtol=1e-14, atol=1e-15)
+    scales = jnp.asarray([0.5, -1.0, 2.0])
+    per = jax.vmap(lambda s: d.with_scale(s)(xs[0]))(scales)
+    np.testing.assert_allclose(per, scales[:, None, None] / 0.9 * d(xs[0])[None], rtol=1e-13, atol=1e-15)
+    shape = jax.eval_shape(lambda m, x: m.evaluate(x), d, xs[0])
+    assert shape[0].shape == (12, 3) and shape[1].shape == (12,)
+    assert len(jax.tree_util.tree_leaves(jax.eval_shape(lambda m: m, d))) == 6
+
+
 def test_ehelix_rk4_in_the_horn():
     """One RK4 step in the ideal horn through ehelix_jax (the map as an evaluate() field) agrees with the NumPy RK4 step
     in field.ToroidalMap, and |u| stays 1 to RK4 accuracy."""

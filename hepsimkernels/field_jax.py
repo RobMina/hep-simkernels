@@ -256,6 +256,8 @@ class ToroidalMap(FieldBank):
     (field.toroidal_grid's bound, inf with field on the axis) is static data and max_field_t FieldBank's property.
     with_grid takes a traced (nz, nr) table, with_scale a traced scale (the horn current), both differentiable."""
 
+    _LEAVES = FieldBank._LEAVES + ("dz", "r", "z0", "zhi")
+
     def __init__(self, z, r, rb, scale=1.0, dtype=None):
         scale = float(scale)
         if not np.isfinite(scale):
