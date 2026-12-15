@@ -52,22 +52,32 @@ def test_forced_point_distribution_and_segment_shares():
     np.testing.assert_allclose((p * t).mean(), float(_expect_t(jnp.asarray(RATE))), rtol=3e-3)
 
 
+def test_forced_point_u0_and_rounding_land_in_material():
+    args = [np.broadcast_to(a, (3, 5)) for a in (START, LENGTH, RATE)]
+    t, k, p = W.forced_point(np.array([0.0, 1 - 2 ** -53, 0.5]), *args)
+    assert list(k[:2]) == [1, 3]
+    assert t[0] == START[1] and START[3] <= t[1] <= START[3] + LENGTH[3]
+
+
 def test_forced_point_without_material():
     t, k, p = W.forced_point(np.array([0.3]), START[None], LENGTH[None], np.zeros((1, 5)))
     assert p[0] == 0.0 and k[0] == 0 and t[0] == START[0]
 
 
 def test_forced_point_gradients():
-    # p_force is exact: d p / d rate_j = length_j exp(-tau); the pathwise gradient of E[p t*] matches the closed form
-    def p_of(rate):
-        return W.forced_point(jnp.zeros(1), jnp.asarray(START)[None], jnp.asarray(LENGTH)[None], rate[None], xp=jnp)[2][0]
-
+    # E[p_force] = 1 - exp(-tau): d/d rate_j = length_j exp(-tau) for material segments (the segment-choice factor
+    # averages to it); the gradient of E[p t*] matches the closed form, inner gap included
     r = jnp.asarray(RATE)
-    g = np.asarray(jax.grad(p_of)(r))
-    tau = float((RATE * LENGTH).sum())
-    np.testing.assert_allclose(g, LENGTH * np.exp(-tau), rtol=1e-12)
     n = 400_000
     u = jnp.asarray((np.arange(n) + 0.5) / n)                  # stratified: the estimate is nearly exact
+
+    def p_of(rate):
+        b = lambda a: jnp.broadcast_to(a, (n, 5))               # noqa: E731
+        return jnp.mean(W.forced_point(u, b(jnp.asarray(START)), b(jnp.asarray(LENGTH)), b(rate), xp=jnp)[2])
+
+    g = np.asarray(jax.grad(p_of)(r))
+    tau = float((RATE * LENGTH).sum())
+    np.testing.assert_allclose(g[[1, 3]], LENGTH[[1, 3]] * np.exp(-tau), rtol=1e-4)
 
     def mc(rate):
         b = lambda a: jnp.broadcast_to(a, (n, 5))               # noqa: E731
