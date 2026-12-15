@@ -29,4 +29,17 @@ Run: `run_g4.sbatch WORK SIMKERNELS G4_SIF`, then `run_compare.sbatch WORK SIMKE
 
 ## Result
 
-Pending.
+Geant4 11.3.2 (`geant4-11-03-patch-02`), 3 configurations x 3 materials x 5 energies = 45 cases, 400k draws per arm
+and case; criteria file SHA-256 `72e91b23...`. Every arm passes every criterion.
+
+| arm | max rel. dev. cross section / restricted loss / total loss (33-point grid) | binned dsigma/dk | sample tests (162, Bonferroni min p) | open lanes |
+|---|---|---|---|---|
+| Geant4 half B vs half A (null) | | | 1.0 | |
+| NumPy `ebrem_rel` (float64) | 8.6e-6 / 8.6e-6 / 8.6e-6 | 1.7e-5 | 1.0 | 0 |
+| JAX `ebrem_rel_jax` float64 | 8.6e-6 / 8.6e-6 / 8.6e-6 | 1.7e-5 | 0.64 | 0 |
+| JAX `ebrem_rel_jax` float32 | 1.4e-5 / 9.2e-6 / 9.1e-6 | 3.3e-4 | 0.39 | 0 |
+
+Process level (both models with the continuity factor at 1 GeV): `GetCrossSectionPerVolume` (lambda table) within
+5.0e-5 (its interpolation), `ComputeDEDX` within 6.9e-7. The kernels' material constants match Geant4's to 1e-5
+(radiation length, electron density). With LPM off Geant4's cross section above 1 MeV in tungsten is 4.1 times the LPM
+value at 10 TeV (1.4 times at 100 GeV), and the kernels follow both settings to 1e-5.
