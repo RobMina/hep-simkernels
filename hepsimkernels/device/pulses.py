@@ -60,10 +60,9 @@ def pallas_available():
     kept for provenance)."""
     if "ok" not in _PALLAS:
         try:
-            with jax.ensure_compile_time_eval():     # a probe first reached inside a jit trace still runs eagerly
-                return _probe()
+            return _probe()
         except jax.errors.ConcretizationTypeError:
-            return False                            # traced after all: not cached, the next eager call probes
+            return False        # first reached inside a jit trace: XLA for that trace, not cached; an eager call probes
     return _PALLAS["ok"]
 
 
