@@ -23,6 +23,9 @@ KCUT = 1.0
 MATS = [LAR, FE, W, PS]
 TAB = RJ.table(MATS, KCUT)
 TS = np.geomspace(1.5e3, 1e7, 24)
+# Two-sample tests: about 25 in this file, so 1e-4 each keeps a false alarm per CI run near 0.3% (a model or port
+# error at 1e5 draws gives p far below this).
+P_MIN = 1e-4
 
 
 def _lanes(imat):
@@ -70,13 +73,16 @@ def test_jax_sampler_matches_numpy(imat, T, dtype):
     assert not bool(jnp.any(out["open"])) and out["k"].dtype == dtype
     k_ref, z_ref = R.sample_k(np.random.default_rng(10), MATS[imat], np.full(n, T), KCUT, return_z=True)
     k = np.asarray(out["k"], float)
-    assert sst.ks_2samp(np.log(k), np.log(k_ref)).pvalue > 1e-3
-    if imat == 3:
-        assert abs(np.mean(np.asarray(out["z"]) == 1) - np.mean(z_ref == 1)) < 5 * np.sqrt(0.25 * 2 / n)
+    assert sst.ks_2samp(np.log(k), np.log(k_ref)).pvalue > P_MIN
+    if imat == 3:                            # the compound: element shares, then ln k per element
+        z = np.asarray(out["z"])
+        assert abs(np.mean(z == 1) - np.mean(z_ref == 1)) < 5 * np.sqrt(0.25 * 2 / n)
+        for zz in (1, 6):
+            assert sst.ks_2samp(np.log(k[z == zz]), np.log(k_ref[z_ref == zz])).pvalue > P_MIN, zz
     omc_ref = R.angle_2bs(np.random.default_rng(11), np.full(n, T), k_ref, z_ref)[1]
     omc = np.asarray(out["omc_gamma"], float)
     assert np.all(omc >= 0)                  # float32: a uniform draw at its minimum gives 1 - cos = 0 (p ~ 1e-7)
-    assert sst.ks_2samp(np.log(np.maximum(omc, 1e-30)), np.log(omc_ref)).pvalue > 1e-3
+    assert sst.ks_2samp(np.log(np.maximum(omc, 1e-30)), np.log(omc_ref)).pvalue > P_MIN
     assert np.allclose(np.linalg.norm(np.asarray(out["dir_parent"], float), axis=1), 1, atol=1e-5)
 
 
@@ -88,7 +94,7 @@ def test_jax_tsai_angle_matches_numpy(dtype):
                                  jnp.full(n, 74.0, dtype), "tsai")
     assert not bool(jnp.any(op))
     omc_ref = tsai_angle(np.random.default_rng(2), np.full(n, T))[1]
-    assert sst.ks_2samp(np.log(np.maximum(np.asarray(omc, float), 1e-30)), np.log(omc_ref)).pvalue > 1e-3
+    assert sst.ks_2samp(np.log(np.maximum(np.asarray(omc, float), 1e-30)), np.log(omc_ref)).pvalue > P_MIN
 
 
 @pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32], ids=["f64", "f32"])

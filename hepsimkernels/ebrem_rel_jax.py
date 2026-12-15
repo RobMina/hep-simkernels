@@ -82,7 +82,8 @@ def table(mats, kcut, positron=False, lpm=True):
 
 
 def _cast(tab, dt):
-    return RelTable(*(jnp.asarray(v) if np.asarray(v).dtype == bool else jnp.asarray(v, dt) for v in tab))
+    # the dtype attribute, not np.asarray: a table cast once inside a trace holds tracers
+    return RelTable(*(jnp.asarray(v) if jnp.result_type(v) == jnp.bool_ else jnp.asarray(v, dt) for v in tab))
 
 
 # --- DCS -----------------------------------------------------------------------------------------------------------
