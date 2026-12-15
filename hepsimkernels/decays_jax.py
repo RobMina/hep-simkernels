@@ -186,7 +186,7 @@ def decay(key, pdg, u, p, channels, masses, self_conjugate=(111,), phase_space="
     j = 0
     for parent, chans in channels.items():
         on = jnp.abs(pdg) == parent
-        M = float(masses[parent])
+        M = _mass(masses, parent)
         if len(chans) > 1:
             cum = np.cumsum([br for br, _ in chans])
             ch = jnp.searchsorted(jnp.asarray(cum / cum[-1], dtype=dtype), uch, side="right")
@@ -200,7 +200,7 @@ def decay(key, pdg, u, p, channels, masses, self_conjugate=(111,), phase_space="
             sel = on & (ch == c)
             # charge conjugates share their masses: one rest-frame draw per (parent, channel) for both signs (lanes
             # of opposite sign are disjoint), with the positive daughters' masses, as the reference's one-channel case
-            md = [float(masses[a]) for a in codes]
+            md = [_mass(masses, a) for a in codes]
             moms, acc = at_rest(kc, M, md, n, dtype, phase_space, rounds)
             plus = _conjugate(codes, 1, self_conjugate)
             minus = _conjugate(codes, -1, self_conjugate)
@@ -213,6 +213,11 @@ def decay(key, pdg, u, p, channels, masses, self_conjugate=(111,), phase_space="
                 valid = valid.at[:, d].set(valid[:, d] | sel)
             accepted = jnp.where(sel, acc, accepted)
     return dict(pdg=out_pdg, pvec=out_p, valid=valid, accepted=accepted)
+
+
+def _mass(masses, code):
+    """Mass of code, or of its charge conjugate when only that one is listed (they are equal)."""
+    return float(masses[code] if code in masses else masses[-code])
 
 
 def _conjugate(codes, sign, self_conjugate):
