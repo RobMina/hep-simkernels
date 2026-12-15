@@ -552,9 +552,13 @@ assert np.mean(diff > 1e-2) < 2e-3 and diff.sum() < 1e-3 * total, (np.mean(diff 
 inside = np.asarray(dprec.jit(dn.inside)(a32))
 assert np.mean(inside != nav.inside(a64)) < 1e-3
 # float32 with x64 on (the precision contract) gives the same bits as float32 with x64 off
+# (jax.enable_x64 from JAX 0.7; jax.experimental.enable_x64 at the JAX floor, 0.6.2)
+enable_x64 = getattr(jax, "enable_x64", None)
+if enable_x64 is None:
+    from jax.experimental import enable_x64
 runs = {}
 for x64 in (True, False):
-    with jax.enable_x64(x64):
+    with enable_x64(x64):
         x, d = jnp.asarray(a32, jnp.float32), jnp.asarray(d32, jnp.float32)
         runs[x64] = [np.asarray(f(x, d)) for f in (jax.jit(dn.columns_d),
                                                     jax.jit(lambda x, d: dn.columns_d(x, d, 0.25, 16)))]
