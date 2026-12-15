@@ -12,6 +12,8 @@ from scipy import stats                                                    # noq
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 import jax.numpy as jnp                                                    # noqa: E402
+
+jax.config.update("jax_enable_x64", True)                                  # as the library: float dtypes are explicit
 from hepsimkernels import eannihil as A                                    # noqa: E402
 from hepsimkernels import eannihil_jax as AJ                               # noqa: E402
 from hepsimkernels.eloss import ME                                         # noqa: E402
@@ -26,8 +28,7 @@ def _dirs(rng, n):
 
 def test_xsec_matches_the_reference():
     T = np.geomspace(1e-3, 1e5, 400)
-    with jax.enable_x64(True):
-        got = np.asarray(AJ.xsec_per_electron(jnp.asarray(T)))
+    got = np.asarray(AJ.xsec_per_electron(jnp.asarray(T, jnp.float64)))
     np.testing.assert_allclose(got, A.xsec_per_electron(T), rtol=1e-12)
 
 
@@ -38,8 +39,8 @@ def test_kinematics_match_the_reference_given_the_same_draws():
     e_ref, dir_ref = A.in_flight(np.random.default_rng(7), T, d)     # its draws: cos from random(n), phi from random(n)
     u = np.random.default_rng(7)
     u1, u2 = u.random(T.size), u.random(T.size)
-    with jax.enable_x64(True):
-        e, dirs = AJ.in_flight_from(jnp.asarray(T), jnp.asarray(d), AJ.isotropic(jnp.asarray(u1), jnp.asarray(u2)))
+    f = lambda a: jnp.asarray(a, jnp.float64)                              # noqa: E731
+    e, dirs = AJ.in_flight_from(f(T), f(d), AJ.isotropic(f(u1), f(u2)))
     np.testing.assert_allclose(np.asarray(e), e_ref, rtol=1e-10)
     np.testing.assert_allclose(np.asarray(dirs), dir_ref, atol=1e-10)
 
@@ -49,10 +50,9 @@ def test_energy_and_momentum_are_conserved(dtype):
     rng = np.random.default_rng(5)
     T = 10 ** rng.uniform(-2, 4, N)
     d = _dirs(rng, N)
-    with jax.enable_x64(dtype == jnp.float64):
-        e, dirs = AJ.in_flight(jax.random.PRNGKey(0), jnp.asarray(T, dtype), jnp.asarray(d, dtype))
-        assert e.dtype == dtype and dirs.dtype == dtype
-        e, dirs = np.asarray(e, np.float64), np.asarray(dirs, np.float64)
+    e, dirs = AJ.in_flight(jax.random.PRNGKey(0), jnp.asarray(T, dtype), jnp.asarray(d, dtype))
+    assert e.dtype == dtype and dirs.dtype == dtype
+    e, dirs = np.asarray(e, np.float64), np.asarray(dirs, np.float64)
     rtol = 1e-12 if dtype == jnp.float64 else 3e-6
     np.testing.assert_allclose(e.sum(1), T + 2 * ME, rtol=rtol)
     p = np.sqrt(T * (T + 2 * ME))[:, None] * d
@@ -66,15 +66,13 @@ def test_spectra_match_the_reference(T0):
     rng = np.random.default_rng(11)
     d = np.tile([0.0, 0.0, 1.0], (N, 1))
     e_ref, dir_ref = A.in_flight(rng, np.full(N, T0), d)
-    with jax.enable_x64(True):
-        e, dirs = AJ.in_flight(jax.random.PRNGKey(4), jnp.full(N, T0), jnp.asarray(d))
+    e, dirs = AJ.in_flight(jax.random.PRNGKey(4), jnp.full(N, T0, jnp.float64), jnp.asarray(d, jnp.float64))
     assert stats.ks_2samp(np.asarray(e)[:, 0], e_ref[:, 0]).pvalue > 1e-3
     assert stats.ks_2samp(np.asarray(dirs)[:, 0, 2], dir_ref[:, 0, 2]).pvalue > 1e-3
 
 
 def test_at_rest_back_to_back():
-    with jax.enable_x64(True):
-        e, dirs = AJ.at_rest(jax.random.PRNGKey(1), 1000, jnp.float64)
+    e, dirs = AJ.at_rest(jax.random.PRNGKey(1), 1000, jnp.float64)
     np.testing.assert_allclose(np.asarray(e), ME)
     np.testing.assert_allclose(np.asarray(dirs)[:, 0] + np.asarray(dirs)[:, 1], 0.0, atol=1e-15)
     assert abs(np.asarray(dirs)[:, 0, 2].mean()) < 0.1
