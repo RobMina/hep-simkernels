@@ -283,12 +283,15 @@ class ToroidalMap(FieldBank):
         raise TypeError("ToroidalMap is built from (z, r, rb), not from G4BL maps")
 
     def with_grid(self, grid):
-        """FieldBank.with_grid with the coordinates (r, z0, dz, zhi) cast to the table's float too, so a float32
-        table in a float64 map evaluates in float32."""
-        out = super().with_grid(grid)
+        """The same map reading its r B_phi table from `grid` (e.g. a traced argument of a jitted function). A table in
+        another float converts the scale and the coordinates (r, z0, dz, zhi) too, so a float32 table in a float64 map
+        evaluates in float32 (FieldBank.with_grid converts a bank's box arrays, which a ToroidalMap does not have)."""
+        out = object.__new__(type(self))
+        out.__dict__.update(self.__dict__)
+        out.grid = grid
         dt = getattr(grid, "dtype", None)
-        if dt is not None and jnp.issubdtype(dt, jnp.floating):
-            for k in ("r", "z0", "dz", "zhi"):
+        if dt is not None and jnp.issubdtype(dt, jnp.floating) and dt != self.grid.dtype:
+            for k in ("scale", "r", "z0", "dz", "zhi"):
                 setattr(out, k, getattr(self, k).astype(dt))
         return out
 
