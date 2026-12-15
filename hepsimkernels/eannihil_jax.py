@@ -26,8 +26,9 @@ __all__ = ["xsec_per_electron", "isotropic", "in_flight_from", "in_flight", "at_
 def xsec_per_electron(T):
     """Heitler two-photon annihilation cross section per atomic electron [mm2] (ComputeCrossSectionPerElectron)."""
     T = jnp.maximum(T, 1e-6)
-    gam = T / ME + 1.0
-    bg2 = (gam - 1.0) * (gam + 1.0)
+    tau = T / ME
+    gam = tau + 1.0
+    bg2 = tau * (tau + 2.0)                              # (gam - 1)(gam + 1) without the cancellation at low T
     bg = jnp.sqrt(bg2)
     return PI_RE2 * ((gam * gam + 4 * gam + 1.0) * jnp.log(gam + bg) - (gam + 3.0) * bg) / (bg2 * (gam + 1.0))
 
@@ -45,7 +46,7 @@ def in_flight_from(T, d, n):
     rest, given each pair's centre-of-mass direction n [n, 3]: (energies [n, 2], directions [n, 2, 3])."""
     etot = T + 2 * ME
     p = jnp.sqrt(T * (T + 2 * ME))
-    half = 0.5 * jnp.sqrt(etot * etot - p * p)          # photon energy in the centre-of-mass frame
+    half = jnp.sqrt(0.5 * ME * etot)                    # photon energy in the CMS: sqrt(etot^2 - p^2) / 2, exactly
     beta = p / etot
     gam = etot / (2 * half)
     e1 = gam * half * (1 + beta * n[:, 2])
@@ -53,7 +54,8 @@ def in_flight_from(T, d, n):
     k1 = rotate_uz(d, k1)
     k2 = p[:, None] * d - k1
     e2 = etot - e1
-    dirs = jnp.stack([k1 / e1[:, None], k2 / jnp.linalg.norm(k2, axis=1, keepdims=True)], axis=1)
+    dirs = jnp.stack([k1 / jnp.linalg.norm(k1, axis=1, keepdims=True),     # |k1| = e1 (renormalised: float32)
+                      k2 / jnp.linalg.norm(k2, axis=1, keepdims=True)], axis=1)
     return jnp.stack([e1, e2], axis=1), dirs
 
 
