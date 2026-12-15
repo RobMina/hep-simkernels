@@ -25,7 +25,7 @@ NumPy (the reference) and, where it runs on a device, in JAX with float32 and fl
 | `convex` | convex obstacle pieces (boxes, ear-clipped extruded polygons) packed for vectorised separating-axis tests (signed box-piece separation, translation intervals that overlap), face cut-backs, chords clipped to triangular prisms, lines through boxes in per-group local frames, box exit distance and face classification of chords, half-space cuts of `world` pieces (NumPy) | - |
 | `cylinders`, `crossings_jax`, `reach`, `reach_jax` | straight lines through finite cylinders (entry/exit, exact chord per coaxial layer, containment, axis distance; one code for NumPy and JAX); device-resident nearest box crossings with a capacity and an overflow flag; exact required margins and entries of segments against boxes and axis-aligned cylinders, and a muon range table with reference-equivalent material columns (will a primary reach a detector), with device twins | - (range from `eloss`) |
 | `gdml`, `navigator`, `navigator_jax` | GDML solids as signed convex pieces beyond `world` (cone, polyhedra, torus, slab-split xtru, rings, booleans of them; sides per solid from a chord tolerance), labelled pieces of placed subtrees with G4Regions from the volume tree, the GDML material table (read without changing `materials.ELEMENTS`); label at a point and path per label along chords, with an adaptive octree candidate grid and an exact-solid hook, and the device twin | - |
-| `csg`, `csg_jax` | exact analytic CSG navigation of GDML solids (tubes and phi sectors, constant-radius cones, boxes, xtru, booleans; tori as envelopes): envelope membership and safety, exact straight-chord material lengths split at every surface root; the GDML materials with their own isotope Z, A | - |
+| `csg`, `csg_jax` | exact analytic CSG navigation of GDML solids (tubes and phi sectors, constant-radius cones, boxes, xtru, booleans; tori as envelopes): envelope membership and safety, exact straight-chord material lengths split at every surface root; nested material volumes (mother minus daughters: innermost volume at a point, own-region lengths and moments, next boundary along a step, an exact model for `navigator`, a column source for `transport_jax.StepTransport`); the GDML materials with their own isotope Z, A | - |
 | `slabcompare`, `muslabcompare`, `worldcensus` | validation helpers: electron/positron slab against a Geant4 sample (couple-table cuts, fast arm, two-sample chi2 report), muons through one slab (world and kink arms, exit observables), census of the GDML volumes the world loaders keep | - |
 | `ehelix`, `ehelix_jax` | helix and RK4 stepping in constant or mapped fields (also RK4 in z with flight time); the transverse circle about an axis and the closed-form uniform-Bz helix to a z plane (NumPy + device); G4BL-format field maps; device twins: exact helix and z-plane crossing, RK4 with field coverage and an increment mode for float32 chains, vacuum propagation to a plane and to the first of N annular planes | - |
 | `field`, `field_jax` | ordered multi-map field bank (first containing map, G4BL `extendY flip=By` reflection, coverage, one scale) in NumPy with its device twin, and the safety distance to uncovered space (NumPy); device trilinear lookup of one map | - |
@@ -43,6 +43,23 @@ The muonNuclear library is Geant4 output: a small copy (Al, Fe, Cu, Pb) ships fo
 element of `materials.ELEMENTS`, both muon signs) is a release asset that `munuclear.library()` downloads once into
 a cache (`$HEPSIMK_LIBRARY_CACHE`, else hep-simlib's) and checks against the sha256 in
 `hepsimkernels/data/munuclear_registry.json`.
+
+### Nested GDML volumes: pieces or exact CSG
+
+Two paths read a GDML nest (a material volume with material daughters, e.g. liquid argon inside a field cage inside a
+cryostat):
+
+* `gdml.subtree_pieces` (with `navigator`, `navigator_jax`, `world`, `transport_jax.StepTransport(pieces)`): every
+  solid becomes signed convex pieces, round ones as polygons (sides from `ngon` or a chord tolerance), and nesting is
+  exact up to those polygons. Use it for large worlds (thousands of volumes, an octree candidate grid keeps the cost
+  near each chord) and for solids `csg` does not read (polycones, polyhedra, material tori), where a polygon's chord
+  error is acceptable.
+* `csg.read_gdml_nested` / `csg.NestedNavigator` and `csg_jax.DeviceNestedNavigator`: exact surfaces (boxes, tubes and
+  phi sectors, constant-radius cones, xtru, booleans), the innermost volume at a point, own-region lengths and moments,
+  and the next boundary along a step for a stepping loop with `transport.material_step`. Every volume is computed on
+  every chord, so it suits nests of up to some tens of volumes where thin walls or curved edges matter. Give it to
+  `transport_jax.StepTransport(None, mats, lo, hi, navigator=...)`, or place it inside a large pieces world as
+  `navigator`'s exact model (`csg.nested_exact_builder`, device `csg_jax.NestedExactDevice`).
 
 ## Settings
 
