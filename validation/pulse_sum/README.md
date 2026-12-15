@@ -34,7 +34,9 @@ identical. That holds only while a lane's float32 products span less than about 
 sums are exact; these templates decay to far smaller values in their tails, and 4-12 % of lane values then differ in
 the last bits (1e-16 of the peak). The row now bounds the difference at float64 rounding.
 
-## Result (pilot record, `record_mig_float64.json`, `record_mig_float32.json`)
+## Results
+
+### Pilot (`record_mig_float64.json`, `record_mig_float32.json`)
 
 Device: a MIG 1g.24gb slice of an NVIDIA RTX PRO 6000 Blackwell (about 1/7 of the card); 16384 lanes, median of 21
 warm calls.
@@ -47,3 +49,24 @@ warm calls.
 
 Both dtypes pass their agreement rows. JAX 0.11 marks the Pallas Triton backend deprecated (Mosaic GPU is its
 successor); the XLA form stays the default.
+
+### NVIDIA A100-SXM4-80GB (`record_a100_float64.json`, `record_a100_float32.json`)
+
+65536 lanes, median of 21 warm calls.
+
+| Case | float64 XLA / kernel (ms) | speed-up | max diff / peak | float32 XLA / kernel (ms) | speed-up | max diff / peak |
+|---|---|---|---|---|---|---|
+| `sparse_explicit` | 2.31 / 1.22 | 1.9 | 1.7e-16 | 2.17 / 1.19 | 1.8 | 1.3e-7 |
+| `dense_explicit` | 5.03 / 3.11 | 1.6 | 1.9e-16 | 4.76 / 2.89 | 1.6 | 1.6e-7 |
+| `sparse_lattice` | 1.07 / 0.85 | 1.3 | 8.4e-17 | 0.95 / 0.64 | 1.5 | 9.0e-8 |
+
+Both dtypes pass their agreement rows.
+
+## Use in a larger program
+
+These times are for one call on lanes that are already in place. Each call also pads and transposes the slot arrays
+into the kernel's slot-major layout, and the kernel is a separate launch that XLA does not fuse with its
+neighbours. A caller that sums the same lanes many times (inside a search loop, say) pays that layout change every
+time; in the first consumer, a drift-chamber electronics simulation that calls the sum from inside its threshold
+search loops, this made the whole program slower, not faster. Such callers need the layout done once per launch
+(or the loop inside the kernel), not this call as it stands.
