@@ -669,10 +669,11 @@ def nd_pieces():
     return pieces
 
 
-def test_nd_nest_step_transport(tmp_path):
-    """ND-LAr-like nest in transport_jax.StepTransport: the navigator's step columns equal the same nest as pieces,
-    and the transport runs (same RNG streams: both order the materials alike)."""
-    jax = pytest.importorskip("jax")
+def nd_step_transport_check(tmp_path):
+    """ND-LAr-like nest in transport_jax.StepTransport, in this process's device float: the navigator's step columns
+    equal the same nest as pieces, and the two transports agree lane by lane (same RNG streams: both order the
+    materials alike). Returns the navigator transport's inputs and result, for the float32 x64 check."""
+    import jax
     from hepsimkernels import csg_jax, materials as MA, transport_jax as TJ, world as W, world_jax as WJ
     nv = csg.NestedNavigator.from_gdml(write(tmp_path / "nd.gdml", nd_nest()), ("Hall",))
     assert list(nv.materials) == ["Steel", "G10", "LAr"]
@@ -704,14 +705,60 @@ def test_nd_nest_step_transport(tmp_path):
     with pytest.raises(ValueError, match="not both"):
         TJ.StepTransport(ps, mats, lo, hi, navigator=dn)
     b = TJ.StepTransport(ps, mats, lo, hi, step=100.0, batch_size=256).run(to, td, tp, 7)
-    same = (np.abs(a[1] - b[1]) < 1e-3) & (np.abs(a[2] - b[2]) < 1e-3) & (a[3] == b[3])
-    # path, |p| at the end, stopped; float32 rounds the two geometries' boundaries apart on a few more lanes (98.5%)
-    assert np.mean(same) > (0.97 if dprec.SINGLE else 0.99), np.mean(same)
+    # every lane: same stopped flag and segment count; path [mm] and |p| [MeV/c] at the end within 1e-6 in float64,
+    # and in float32 within 64 float32 ulps of the scale the arithmetic ran at: the transport box diagonal for the
+    # path, the lane's initial |p| for the momentum (the two geometries round each face crossing ~2 ulps apart and the
+    # steps carry it on; observed at most 2e-11 in float64; in float32 12.5 ulps for the path and 1.5e-3 MeV/c for
+    # |p|, at most 48 ulps of the smallest initial |p|, 300 MeV/c)
+    np.testing.assert_array_equal(a[3], b[3])
+    np.testing.assert_array_equal(np.bincount(a[0][0], minlength=n), np.bincount(b[0][0], minlength=n))
+    ulp = lambda v: np.spacing(np.abs(np.asarray(v, np.float32)))
+    for va, vb, scale in ((a[1], b[1], np.linalg.norm(hi - lo)), (a[2], b[2], tp)):
+        tol = 64 * ulp(scale) if dprec.SINGLE else 1e-6
+        assert np.all(np.abs(va - vb) <= tol), np.max(np.abs(va - vb) / tol)
     assert np.all(a[2] < tp) and np.any(a[3]) and not np.all(a[3])       # losses, some range out, some cross
     from hepsimkernels.device import audit
     st = TJ.StepTransport(None, mats, lo, hi, step=100.0, batch_size=64, navigator=dn)
     args = (jax.random.key(0), to[:64], td[:64], tp[:64], np.ones(64, bool), *st._world_args(), st.lo, st.hi)
     audit.check_device_only(jax.make_jaxpr(st._batch)(*args))
+    return dn, mats, lo, hi, (to, td, tp), a
+
+
+def test_nd_nest_step_transport(tmp_path):
+    pytest.importorskip("jax")
+    nd_step_transport_check(tmp_path)
+
+
+ND_FLOAT32 = r'''
+import pathlib
+import sys
+import numpy as np
+sys.path.insert(0, sys.argv[1])
+import jax
+from hepsimkernels import precision as dprec, transport_jax as TJ
+import test_csg_nested as T
+assert dprec.SINGLE
+dn, mats, lo, hi, (to, td, tp), a = T.nd_step_transport_check(pathlib.Path(sys.argv[2]))
+# float32 with x64 off (the precision contract) gives the same lanes, bit for bit
+# (jax.enable_x64 from JAX 0.7; jax.experimental.enable_x64 at the JAX floor, 0.6.2)
+enable_x64 = getattr(jax, "enable_x64", None)
+if enable_x64 is None:
+    from jax.experimental import enable_x64
+with enable_x64(False):
+    c = TJ.StepTransport(None, mats, lo, hi, step=100.0, batch_size=256, navigator=dn).run(to, td, tp, 7)
+for x, y in zip((*a[0], *a[1:]), (*c[0], *c[1:])):
+    np.testing.assert_array_equal(np.asarray(x), np.asarray(y))
+print("ok")
+'''
+
+
+def test_nd_nest_step_transport_float32(tmp_path):
+    """The step-transport check in a fresh float32 process (all 400 lanes, the float32 criterion), and x64 off."""
+    pytest.importorskip("jax")
+    env = dict(os.environ, HEPSIMK_DEVICE_FLOAT="float32", PYTHONPATH=os.pathsep.join([str(ROOT), str(ROOT / "tests")]))
+    out = subprocess.run([sys.executable, "-c", ND_FLOAT32, str(ROOT / "tests"), str(tmp_path)],
+                         env=env, capture_output=True, text=True, timeout=1200)
+    assert out.returncode == 0 and out.stdout.strip().endswith("ok"), out.stderr[-3000:]
 
 
 def test_navigator_jax_exact_model(gdml):
