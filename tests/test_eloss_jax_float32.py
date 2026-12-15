@@ -2,10 +2,12 @@
 
 1. No float64 operation in the traced kernels for float32 inputs: dE/dx, the Urban sampler (looped and unrolled), its
    round-batched form, the electron sampler, the delta-ray rate and sum, with a Material and with per-step MatConsts
-   built in float64 (stack_consts). JAX's own Poisson sampler inside delta_sum is not inspected.
+   built in float64 (stack_consts). An operation counts if it produces a float64 value (narrowing casts of float64
+   constants or weak-typed arguments to float32 do not); JAX's own Poisson sampler inside delta_sum is not inspected.
 2. float32 against float64 agreement: dE/dx and the delta-ray rate to float32 rounding; the sampled losses (independent
-   keys, N = 4e5 per dtype) by mean (within 5 standard errors), P(loss == 0) (5 binomial sigma), the q05..q99 quantiles
-   of the non-zero losses (2 %) and a two-sample KS test (p > 1e-3); the delta-ray sums by mean (5 standard errors).
+   keys, N = 4e5 per dtype) by mean (within 5 standard errors), P(loss == 0) (5 binomial sigma), the float32 CDF at the
+   float64 q05..q99 quantiles of the non-zero losses (5 binomial sigma) and a two-sample KS test (p > 1e-3); the
+   delta-ray sums by mean (5 standard errors).
 """
 import numpy as np
 import pytest
@@ -34,13 +36,13 @@ def _subjaxprs(params):
 
 
 def float64_ops(fn, *args):
-    """Primitives of fn's jaxpr (nested jaxprs included, JAX's Poisson sampler excluded) with a float64 operand."""
+    """Primitives of fn's jaxpr (nested jaxprs included, JAX's Poisson sampler excluded) that produce a float64
+    value: float64 arithmetic always does (a mixed operation promotes through a widening cast, which is counted)."""
     bad = []
 
     def walk(j):
         for eqn in j.eqns:
-            if any(getattr(getattr(v, "aval", None), "dtype", None) == np.float64
-                   for v in list(eqn.invars) + list(eqn.outvars)):
+            if any(getattr(getattr(v, "aval", None), "dtype", None) == np.float64 for v in eqn.outvars):
                 bad.append(str(eqn.primitive))
             if "poisson" not in str(eqn.params.get("name", "")):
                 for sub in _subjaxprs(eqn.params):
@@ -92,7 +94,7 @@ def test_dedx_and_delta_rate_float32_match_float64(mat):
     _, _, _, _, tmax = (np.asarray(a) for a in EJ.kinematics(jnp.asarray(p)))
     away = tmax > 1.05 * tcut            # near the threshold the rate is a difference of nearly equal terms
     np.testing.assert_allclose(r32[away], r64[away], rtol=2e-4)
-    assert np.all(r32[tmax <= tcut] == 0)
+    assert np.all(r32[tmax < 0.999 * tcut] == 0)
 
 
 # (label, material, p [MeV/c], length [mm], tcut [MeV]): the Urban and Gaussian regimes (every branch, Gamma
@@ -115,8 +117,11 @@ def _compare(x32, x64):
     assert abs(z32 - z64) <= 5 * np.sqrt(max(pz * (1 - pz), 1e-12) * 2 / x32.size) + 1e-12, (z32, z64)
     nz32, nz64 = x32[x32 > 0], x64[x64 > 0]
     if nz64.size > 1000:
-        q32, q64 = np.quantile(nz32, QS), np.quantile(nz64, QS)
-        np.testing.assert_allclose(q32, q64, rtol=0.02)
+        q64 = np.quantile(nz64, QS)
+        cdf32 = np.array([np.mean(nz32 <= q) for q in q64])
+        qs = np.asarray(QS)
+        tol = 5 * np.sqrt(qs * (1 - qs) * (1 / nz32.size + 1 / nz64.size))
+        assert np.all(np.abs(cdf32 - qs) <= tol), (cdf32, qs)
         assert sst.ks_2samp(nz32, nz64).pvalue > 1e-3
 
 

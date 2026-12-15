@@ -266,8 +266,9 @@ def sample_loss_electron(key, mat, T, length, cut, mean, positron=False, K=K_POI
     T = jnp.asarray(T, dt)
     p = jnp.sqrt(T * (T + 2 * ME))
     tmax = T if positron else 0.5 * T
-    return _sample(key, consts(mat), p, length, jnp.minimum(jnp.asarray(cut, dt), tmax), jnp.asarray(ME, dt), K=K,
-                   mean=jnp.asarray(mean, dt), tmax=tmax, gaussian=False, **({"unroll": True} if unroll else {}))
+    return _sample(key, _consts_as(consts(mat), dt), p, length, jnp.minimum(jnp.asarray(cut, dt), tmax),
+                   jnp.asarray(ME, dt), K=K, mean=jnp.asarray(mean, dt), tmax=tmax, gaussian=False,
+                   **({"unroll": True} if unroll else {}))
 
 
 def sample_loss(key, mat, p, length, tcut, mass=MMU, K=K_POISSON, mean=None):
@@ -276,7 +277,9 @@ def sample_loss(key, mat, p, length, tcut, mass=MMU, K=K_POISSON, mean=None):
     key: jax.random key; mat: Material or MatConsts. jit-able (close over a Material, or pass MatConsts as arrays).
     mean: optional mean loss [MeV] replacing dE/dx(p) * length (the fluctuation width still uses p, length, tcut).
     """
-    return _sample(key, consts(mat), p, length, tcut, jnp.asarray(mass, dprec.float_of(p)), K=K, mean=mean)
+    dt = dprec.float_of(p)
+    return _sample(key, _consts_as(consts(mat), dt), p, length, jnp.asarray(tcut, dt), jnp.asarray(mass, dt), K=K,
+                   mean=mean)
 
 
 # --- round-batched sampler -------------------------------------------------------------------------------------------
@@ -285,7 +288,7 @@ def sample_loss(key, mat, p, length, tcut, mass=MMU, K=K_POISSON, mean=None):
 # operation, the small Poisson PMF/CDF recurrence is fully unrolled, and compare/count/reduce run over the round axis
 # (no K-trip loop per call). Gamma proposals are evaluated in parallel and the first accepted round wins (the draws of
 # _gamma_fixed); a scalar condition skips the Gamma work when no lane needs it. The ionisation terms are summed by a
-# parallel reduction in the compute dtype (_sample sums them in a float64 loop), so the result is paired with
+# parallel reduction in the compute dtype (_sample sums them in a sequential loop), so the result is paired with
 # sample_loss to rounding, not bit for bit (float64: rtol 2e-12, atol 2e-13 MeV). Temporary storage O(K x batch).
 
 def _round_keys(key, rounds):
@@ -409,7 +412,9 @@ def _sample_rounds(key, c, p, length, tcut, mass, K=K_POISSON, gamma_rounds=GAMM
 def sample_loss_rounds(key, mat, p, length, tcut, mass=MMU, K=K_POISSON, mean=None):
     """sample_loss with the random rounds batched (see the section comment): the same draws, paired to rounding. Same
     arguments; usable as transport_jax.slab_loss(sampler=) and StepTransport(sampler=)."""
-    return _sample_rounds(key, consts(mat), p, length, tcut, jnp.asarray(mass, dprec.float_of(p)), K=K, mean=mean)
+    dt = dprec.float_of(p)
+    return _sample_rounds(key, _consts_as(consts(mat), dt), p, length, jnp.asarray(tcut, dt), jnp.asarray(mass, dt),
+                          K=K, mean=mean)
 
 
 # --- delta electrons above a cut --------------------------------------------------------------------------------------

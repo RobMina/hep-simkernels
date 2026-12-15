@@ -62,14 +62,14 @@ pip install 'hep-simkernels[jax] @ git+https://github.com/RobMina/hep-simkernels
 ### hep-simlib pairing
 
 hep-simkernels requires hep-simlib by name and does not pin it, so a project that pins both (mu2e-fastsim, for
-example) keeps its own pair. The table gives, for each range of hep-simkernels `main`, the hep-simlib commit it needs
-(the oldest that works) and the one CI tests it with. A pull request that needs a newer hep-simlib moves the pin in
+example) keeps its own pair. The table gives, for each range of hep-simkernels `main`, the hep-simlib commit it was
+written against and the one CI tests it with. A pull request that needs a newer hep-simlib moves the pin in
 `.github/workflows/ci.yml` and adds a row here. The `simlib-main` CI job (not required) also runs the tests against
 hep-simlib `main`, so a hep-simlib change that breaks these kernels shows before a project moves its pins.
 
 | hep-simkernels `main` | needs hep-simlib | CI tests with | hep-simlib API used |
 |---|---|---|---|
-| `0f5cbf5` (0.1.0) to now | `b586835` (0.1.0) or later | `b586835` | `library.store` (checked load and save, sidecar manifests), `library.axes.Axis`, `library.registry` (`Registry`, `default_cache`, `release_tag`), `capture.tables` (tests) |
+| `0f5cbf5` (0.1.0) to now | hep-simlib 0.1.0 (`b586835`) | `b586835` (required jobs); hep-simlib `main` in `simlib-main` (not required) | `library.store` (checked load and save, sidecar manifests), `library.axes.Axis`, `library.registry` (`Registry`, `default_cache`, `release_tag`); `capture.tables` in `validation/g4slab` only |
 
 ## Settings
 
