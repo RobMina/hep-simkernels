@@ -431,7 +431,9 @@ def test_next_boundary(nav):
         lab, d = REF.next_boundary(x[i], u[i], 300.0)
         ok.append(lab == label[i] and abs(d - dist[i]) < 1e-8)
     assert np.mean(ok) > 0.99, np.mean(ok)
-    assert np.all((dist > 0) & (dist <= 300.0)) and np.mean(dist < 300.0) > 0.3
+    bad = ~((dist > 0) & (dist <= 300.0))
+    assert not bad.any(), (np.flatnonzero(bad), dist[bad] - 300.0)
+    assert np.mean(dist < 300.0) > 0.3
 
 
 def test_next_boundary_on_faces(nav):

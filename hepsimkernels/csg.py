@@ -626,7 +626,9 @@ class NestedNavigator(Navigator):
         to the first boundary of that volume's own region (its exit or a daughter's entry), at most smax (scalar or
         [N], mm). Surface roots nearer to x than push [mm] (scalar or [N]; default 16 ulps of max(1, |x|_inf)) count
         as at x, so a step that ends on a boundary does not stall there; a volume thinner than push along u can be
-        stepped over. For a stepping loop with transport.material_step: material_index[label] is the material."""
+        stepped over. A step shorter than 4 pushes takes the label of a 4-push chord, so a sub-ulp step off a face
+        still goes to the side u leads into. For a stepping loop with transport.material_step:
+        material_index[label] is the material."""
         x, u = points(x), points(u)
         if x.shape != u.shape:
             raise ValueError('position and direction shapes differ')
@@ -637,7 +639,7 @@ class NestedNavigator(Navigator):
         if push is None:
             push = 16 * np.finfo(float).eps * np.maximum(1.0, np.abs(x).max(axis=1))
         push = np.broadcast_to(np.asarray(push, float), (n,))
-        delta = u * smax[:, None]
+        delta = u * np.maximum(smax, 4 * push)[:, None]     # a step under 4 pushes is classified on 4 pushes
         length = np.linalg.norm(delta, axis=1)
         snap = push / np.where(length > 0, length, 1.0)
         V = len(self.volumes)
@@ -656,7 +658,7 @@ class NestedNavigator(Navigator):
         out = np.where(label > 0, leave[np.arange(n), np.maximum(cur, 0)], np.inf) if V else np.full(n, np.inf)
         if V:
             out = np.minimum(out, np.min(np.where(self.parent[None] == cur[:, None], enter, np.inf), axis=1))
-        return label, np.minimum(out, 1.0) * length
+        return label, np.minimum(np.minimum(out, 1.0) * length, smax)
 
 
 class NestedExact:

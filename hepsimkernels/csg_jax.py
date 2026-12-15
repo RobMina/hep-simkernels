@@ -397,7 +397,8 @@ class DeviceNestedNavigator:
     def next_boundary(self, x, u, smax, push=None):
         """(label [N], distance [N]) as csg.NestedNavigator.next_boundary: the volume a step from x along the unit
         directions u enters and the distance to its own region's first boundary, at most smax (mm, scalar or [N]);
-        roots nearer than push (default 16 ulps of max(1, |x|_inf) in the positions' dtype) count as at x."""
+        roots nearer than push (default 16 ulps of max(1, |x|_inf) in the positions' dtype) count as at x, and a
+        step shorter than 4 pushes takes the label of a 4-push chord."""
         dt = _float(x, u)
         x, u = jnp.asarray(x, dt), jnp.asarray(u, dt)
         n = x.shape[0]
@@ -405,7 +406,7 @@ class DeviceNestedNavigator:
         if push is None:
             push = 16 * jnp.finfo(dt).eps * jnp.maximum(1.0, jnp.max(jnp.abs(x), axis=1))
         push = jnp.broadcast_to(jnp.asarray(push, dt), (n,))
-        delta = u * smax[:, None]
+        delta = u * jnp.maximum(smax, 4 * push)[:, None]    # a step under 4 pushes is classified on 4 pushes
         length = jnp.linalg.norm(delta, axis=1)
         snap = push / jnp.where(length > 0, length, 1.0)
         inside, enter, leave = [], [], []
@@ -419,12 +420,12 @@ class DeviceNestedNavigator:
             leave.append(jnp.where(cand, first_out, 0.0))
         label = self._pick(inside, n)
         if not self.volumes:
-            return label, length
+            return label, smax
         cur = label - 1
         leave, enter = jnp.stack(leave, axis=1), jnp.stack(enter, axis=1)
         out = jnp.where(label > 0, jnp.take_along_axis(leave, jnp.maximum(cur, 0)[:, None], axis=1)[:, 0], _INF)
         out = jnp.minimum(out, jnp.min(jnp.where(self.parent[None] == cur[:, None], enter, _INF), axis=1))
-        return label, jnp.minimum(out, 1.0) * length
+        return label, jnp.minimum(jnp.minimum(out, 1.0) * length, smax)
 
 
 class NestedExactDevice:
