@@ -8,7 +8,10 @@
     gather per corner from the concatenated grids, so the cost does not grow with the number of maps. A FieldBank
     (and every subclass) is a JAX pytree whose leaves are its arrays, the field values and the scale included, so a
     jitted function can take the bank, or a bank with_grid / with_scale of traced arguments, without recompiling when
-    those values change, and differentiate through them.
+    those values change, and differentiate through them;
+  * ToroidalMap: field.ToroidalMap on the device (an axisymmetric azimuthal field from r B_phi on an (r, z) grid, as
+    in a magnetic horn), a FieldBank subclass that shares its pytree, with_grid and with_scale, so the horn current
+    can be a traced, differentiable argument.
 
 The kernels compute in the dtype of the grids and positions given to them; pass float32 grids for a float32 chain.
 """
@@ -21,7 +24,7 @@ import jax
 import jax.numpy as jnp
 
 from . import ehelix
-from .field import reflects_y
+from .field import axis_r2, reflects_y, toroidal_grid
 
 jax.config.update("jax_enable_x64", True)   # 64-bit indices and the float64 mode; floats follow the inputs
 
@@ -225,3 +228,68 @@ def _unflatten_bank(cls, aux, children):
 
 
 jax.tree_util.register_pytree_node(FieldBank, _flatten_bank, partial(_unflatten_bank, FieldBank))
+
+
+class ToroidalMap(FieldBank):
+    """field.ToroidalMap on the device: B = scale rb(r, z) phi_hat / r about the z axis, bilinear in (r, z), zero and
+    not covered outside the grid's closed box, zero on the axis (r^2 <= field.axis_r2 of the float, which keeps the
+    derivatives finite next to it).
+
+    z (nz,) uniform [mm], r (nr,) increasing from r[0] >= 0 [mm], rb (nz, nr) r B_phi [T mm] at scale 1 (checked by
+    field.toroidal_grid); scale: one factor; dtype: of the floating arrays (None: the JAX default in force).
+
+    It is a FieldBank subclass for the pytree, with_grid and with_scale, not a multi-map bank: its arrays are grid
+    (the (nz, nr) table rb), scale (0-d, dtype of grid), r, z0, dz and zhi = z[-1] (0-d), all leaves; max_field_unscaled_t
+    (field.toroidal_grid's bound, inf with field on the axis) is static data and max_field_t FieldBank's property.
+    with_grid takes a traced (nz, nr) table, with_scale a traced scale (the horn current), both differentiable."""
+
+    def __init__(self, z, r, rb, scale=1.0, dtype=None):
+        scale = float(scale)
+        if not np.isfinite(scale):
+            raise ValueError("field scale must be finite")
+        z, r, rb, bound = toroidal_grid(z, r, rb)
+        self.grid = jnp.asarray(rb, dtype)
+        dt = self.grid.dtype
+        self.r = jnp.asarray(r, dt)
+        self.z0 = jnp.asarray(z[0], dt)
+        self.dz = jnp.asarray(z[1] - z[0], dt)
+        self.zhi = jnp.asarray(z[-1], dt)
+        self.scale = jnp.asarray(scale, dt)
+        self.max_field_unscaled_t = float(bound)
+
+    @classmethod
+    def from_g4bl(cls, headers, scale=1.0, dtype=None):
+        raise TypeError("ToroidalMap is built from (z, r, rb), not from G4BL maps")
+
+    def with_grid(self, grid):
+        """FieldBank.with_grid with the coordinates (r, z0, dz, zhi) cast to the table's float too, so a float32
+        table in a float64 map evaluates in float32."""
+        out = super().with_grid(grid)
+        dt = getattr(grid, "dtype", None)
+        if dt is not None and jnp.issubdtype(dt, jnp.floating):
+            for k in ("r", "z0", "dz", "zhi"):
+                setattr(out, k, getattr(self, k).astype(dt))
+        return out
+
+    def evaluate(self, x):
+        """(B (N, 3) [T], covered (N,)) at positions x (N, 3) [mm]."""
+        nz, nr = self.grid.shape
+        dt = jnp.result_type(x, self.grid)
+        r2 = x[:, 0] ** 2 + x[:, 1] ** 2
+        on = r2 > axis_r2(dt)
+        r2s = jnp.where(on, r2, 1)
+        rr = jnp.where(on, jnp.sqrt(r2s), 0)
+        covered = (x[:, 2] >= self.z0) & (x[:, 2] <= self.zhi) & (rr >= self.r[0]) & (rr <= self.r[-1])
+        gmax = jnp.asarray(np.nextafter(np.asarray(nz - 1, dt), np.asarray(0, dt)), dt)
+        u = jnp.clip((x[:, 2] - self.z0) / self.dz, 0, gmax)
+        iz = jnp.minimum(jnp.floor(u).astype(jnp.int32), nz - 2)
+        fz = u - iz
+        ir = jnp.clip(jnp.searchsorted(self.r, rr, side="right") - 1, 0, nr - 2)
+        r0, r1 = self.r[ir], self.r[ir + 1]
+        fr = jnp.clip((rr - r0) / (r1 - r0), 0, 1)
+        g = self.grid
+        v = ((1 - fz) * ((1 - fr) * g[iz, ir] + fr * g[iz, ir + 1])
+             + fz * ((1 - fr) * g[iz + 1, ir] + fr * g[iz + 1, ir + 1]))
+        v = jnp.where(covered & on, v, 0) / r2s
+        b = jnp.stack([-x[:, 1] * v, x[:, 0] * v, jnp.zeros_like(v)], axis=1)
+        return self.scale * b, covered
