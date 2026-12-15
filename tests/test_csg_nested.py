@@ -20,6 +20,11 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from hepsimkernels import csg, eloss, transport as T                     # noqa: E402
+from hepsimkernels import precision as dprec                              # noqa: E402
+
+# device-vs-host tolerance [mm] of the comparisons that run in the device float (tests run in float64 by conftest; a
+# float32 run, HEPSIMK_DEVICE_FLOAT=float32, rounds chord ends to ulps of ~2.5e3 mm)
+DEV_ATOL, DEV_RTOL = (2e-3, 1e-5) if dprec.SINGLE else (1e-6, 1e-10)
 
 # ---------------------------------------------------------------- the nests
 
@@ -683,10 +688,10 @@ def test_nd_nest_step_transport(tmp_path):
     length = rng.uniform(0, 400, len(o))
     world, _ = WJ.pack(ps)
     ref = WJ.column(o, d, length, *world, len(order), moments=True)
-    got = dn.column_moments(o, d, length)
-    for r, g in zip(ref, got):
+    got = dn.column_moments(*(np.asarray(v, dprec.FLOAT) for v in (o, d, length)))    # in the device float, as WJ
+    for r, g, scale in zip(ref, got, (1.0, 400.0, 400.0**2) if dprec.SINGLE else (1.0, 1.0, 1.0)):
         g = np.asarray(g)[:, [dn.names.index(k) for k in order]]
-        np.testing.assert_allclose(g, np.asarray(r), rtol=1e-10, atol=1e-6)
+        np.testing.assert_allclose(g, np.asarray(r), rtol=DEV_RTOL, atol=DEV_ATOL * scale)
     lar = MA.Material("G4_lAr", 1.396, 188.0, {"Ar": 1.0})
     import example_materials as EM
     mats = {"Steel": EM.MILD_STEEL, "G10": EM.G10, "LAr": lar}
@@ -719,7 +724,8 @@ def test_navigator_jax_exact_model(gdml):
     step = x1 - x0
     x1 = x0 + step * np.minimum(1.0, 0.999 * reach / np.linalg.norm(step, axis=1))[:, None]
     np.testing.assert_array_equal(np.asarray(jax.jit(d.locate)(x0)), geom.locate(x0))
-    np.testing.assert_allclose(np.asarray(jax.jit(d.columns)(x0, x1)), geom.columns(x0, x1), rtol=1e-12, atol=1e-8)
+    tol = dict(rtol=DEV_RTOL, atol=DEV_ATOL) if dprec.SINGLE else dict(rtol=1e-12, atol=1e-8)
+    np.testing.assert_allclose(np.asarray(jax.jit(d.columns)(x0, x1)), geom.columns(x0, x1), **tol)
 
 
 FLOAT32_CHECK = r'''
