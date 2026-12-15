@@ -5,10 +5,14 @@
   * first_containing: a tuple of GridMaps where the first map whose half-open box contains a position gives its field
     (no coverage, no reflection: a lookup for callers that only need B);
   * FieldBank: field.FieldBank on the device (closed map boxes, the G4BL y reflection, coverage, one scale): one
-    gather per corner from the concatenated grids, so the cost does not grow with the number of maps.
+    gather per corner from the concatenated grids, so the cost does not grow with the number of maps. A FieldBank
+    (and every subclass) is a JAX pytree whose leaves are its arrays, the field values and the scale included, so a
+    jitted function can take the bank, or a bank with_grid / with_scale of traced arguments, without recompiling when
+    those values change, and differentiate through them.
 
 The kernels compute in the dtype of the grids and positions given to them; pass float32 grids for a float32 chain.
 """
+from functools import partial
 from typing import NamedTuple
 
 import numpy as np
@@ -72,20 +76,44 @@ def first_containing(maps, x, const=None):
     return out
 
 
+_ARRAY_FIELDS = ("lo", "sp", "hi", "n", "gmax", "base", "reflect", "grid", "scale")
+
+
+def _is_array(v):
+    return isinstance(v, (jax.Array, jax.core.Tracer, np.ndarray))
+
+
 class FieldBank:
     """field.FieldBank on the device: B and coverage with fixed first-containing precedence (closed map boxes) and
     the B_y flip of reflected maps below y = 0, times one scale.
 
     maps: list of (lo, spacing, n, grid (nx, ny, nz, 3), reflect_y), as field.FieldBank. The grids are concatenated
     into one device array (`grid`); with_grid gives the same bank reading a traced copy of it, so a jitted chain can
-    take the maps as an argument instead of compiling them in as constants. dtype: of the floating arrays; None takes
-    the JAX default in force at construction (a chain that sets its float through a JAX x64 scope builds the bank
-    inside that scope)."""
+    take the maps as an argument instead of compiling them in as constants; with_scale does the same for the scale.
+    dtype: of the floating arrays; None takes the JAX default in force at construction (a chain that sets its float
+    through a JAX x64 scope builds the bank inside that scope).
+
+    Attributes: lo, sp, hi (maps, 3) [mm] box corners and spacing; n (maps, 3) points per axis; gmax (maps, 3) the
+    largest cell coordinate; base (maps,) offset of each map in grid; reflect (maps,) the G4BL y reflection; grid
+    (points, 3) [T] the unscaled field values; scale: a 0-d array in the dtype of grid (so a float32 bank stays
+    float32); max_field_t [T]: a Python float, an upper bound of |B| at the construction scale (|scale| times
+    max_field_unscaled_t, the bound of the unscaled grids), for step-size limits on the host.
+
+    Pytree: FieldBank and every subclass (registered in __init_subclass__) flatten to their array attributes (the
+    children: lo, sp, hi, n, gmax, base, reflect, grid, scale, then any further array attribute a subclass adds, by
+    name) and keep the other attributes (max_field_t, max_field_unscaled_t, a subclass's own) as auxiliary data,
+    hashed and compared by value: two banks that differ only in their arrays share one compiled program, and a bank
+    passed to a jitted function is traced, not compiled in. A subclass's non-array attributes must therefore be
+    hashable (numbers, strings, tuples). Unflattening rebuilds the bank without calling __init__."""
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        jax.tree_util.register_pytree_node(cls, _flatten_bank, partial(_unflatten_bank, cls))
 
     def __init__(self, maps, scale=1.0, dtype=None):
         if not maps:
             raise ValueError("field bank needs at least one map")
-        self.scale = float(scale)
+        scale = float(scale)
         lo, sp, n, hi, base, refl, flats = [], [], [], [], [], [], []
         offset = 0
         for l, d, nn, g, r in maps:
@@ -102,7 +130,10 @@ class FieldBank:
         self.base = jnp.asarray(np.array(base))
         self.reflect = jnp.asarray(np.array(refl))
         self.grid = jnp.asarray(np.concatenate(flats), dtype)
-        self.max_field_t = float(abs(self.scale) * max(np.linalg.norm(np.max(np.abs(f), axis=0)) for f in flats))
+        self.scale = jnp.asarray(scale, self.grid.dtype)
+        bound = max(np.linalg.norm(np.max(np.abs(f), axis=0)) for f in flats)
+        self.max_field_unscaled_t = float(bound)
+        self.max_field_t = float(abs(scale) * bound)
 
     @classmethod
     def from_g4bl(cls, headers, scale=1.0, dtype=None):
@@ -114,6 +145,19 @@ class FieldBank:
         out = object.__new__(type(self))
         out.__dict__.update(self.__dict__)
         out.grid = grid
+        return out
+
+    def with_scale(self, scale):
+        """The same bank times `scale` (a number, a 0-d array or a traced argument of a jitted function) in place of
+        its own scale, cast to the bank's float (the dtype of grid: a float32 bank given a float64 scale stays
+        float32). max_field_t follows a concrete scale (|scale| x max_field_unscaled_t). A traced scale has no value
+        at trace time, so the copy keeps this bank's max_field_t (the bound at its own scale): a caller that sizes
+        steps from max_field_t inside a trace must bound the scale itself."""
+        out = object.__new__(type(self))
+        out.__dict__.update(self.__dict__)
+        out.scale = jnp.asarray(scale).astype(self.grid.dtype)
+        if not isinstance(scale, jax.core.Tracer):
+            out.max_field_t = float(abs(float(np.asarray(scale))) * self.max_field_unscaled_t)
         return out
 
     def evaluate(self, x):
@@ -141,3 +185,26 @@ class FieldBank:
 
     def __call__(self, x):
         return self.evaluate(x)[0]
+
+
+def _flatten_bank(bank):
+    """(children, aux) of a FieldBank: the array attributes in a fixed order; aux = (their names, the other attributes
+    as sorted (name, value) pairs)."""
+    d = bank.__dict__
+    keys = tuple(k for k in _ARRAY_FIELDS if k in d)
+    keys += tuple(sorted(k for k, v in d.items() if k not in _ARRAY_FIELDS and _is_array(v)))
+    static = tuple(sorted((k, v) for k, v in d.items() if k not in keys))
+    return tuple(d[k] for k in keys), (keys, static)
+
+
+def _unflatten_bank(cls, aux, children):
+    """The bank of class cls from _flatten_bank's output, without __init__ (the leaves may be tracers or JAX's
+    placeholders)."""
+    keys, static = aux
+    out = object.__new__(cls)
+    out.__dict__.update(static)
+    out.__dict__.update(zip(keys, children))
+    return out
+
+
+jax.tree_util.register_pytree_node(FieldBank, _flatten_bank, partial(_unflatten_bank, FieldBank))
