@@ -312,11 +312,47 @@ def test_bad_tree():
         csg.NestedNavigator([], [(None, np.eye(3), np.zeros(3), None, 0, "A")], {})
 
 
+def test_nest_is_not_flat_matter(nav):
+    """The flat device navigator cannot take a nest (it would count mothers and daughters twice)."""
+    with pytest.raises(AttributeError, match="DeviceNestedNavigator"):
+        nav.matter
+    pytest.importorskip("jax")
+    from hepsimkernels import csg_jax
+    with pytest.raises(AttributeError):
+        csg_jax.DeviceNavigator(nav)
+
+
+def test_exact_builder_names_and_void(gdml, tmp_path):
+    build = csg.nested_exact_builder()
+    with pytest.raises(ValueError, match="not placed"):
+        build(gdml, "Nowhere", None, None)
+    with pytest.raises(ValueError, match="material volume"):
+        csg.NestedExact(csg.NestedNavigator([], [], {}))
+    # the builder's void rule is the pieces' (gdml.VACUUM_MATERIALS, a case-sensitive expression): 'Air' is material
+    # there, and void under csg's default substrings
+    from hepsimkernels import gdml as GD
+    assert csg._is_void("G4_AIR", GD.VACUUM_MATERIALS) and not csg._is_void("Air", GD.VACUUM_MATERIALS)
+    assert csg._is_void("Air", csg.VOID_MATERIALS)
+    # copy indices: the exact volume and the keys use the leaf name without them
+    nest = [(n + ("_3" if n in ("Cryo", "Argon") else ""), *rest) for n, *rest in nd_nest()]
+    nest = [(n, m, sh, p, r, None if mo is None else mo + ("_3" if mo in ("Cryo", "Argon") else ""))
+            for n, m, sh, p, r, mo in nest]
+    path = write(tmp_path / "copy.gdml", nest)
+    from hepsimkernels import navigator as N
+    ex = csg.nested_exact_builder(copy=GD.COPY_INDICES)(path, "Cryo", None, None)
+    assert ex.keys == ["Argon|LAr", "Cage|G10", "Cryo|Steel"]
+    assert ex.locate_layer(CRYO_C)[0] == 1 + ex.keys.index("Argon|LAr")      # one point, as navigator.locate allows
+    geom = N.Navigator.from_gdml(path, mothers="Hall", exact_volume="Cryo", copy=GD.COPY_INDICES,
+                                 exact_builder=csg.nested_exact_builder(copy=GD.COPY_INDICES))
+    assert geom.labels[geom.locate(CRYO_C[None])[0]] == "Argon|LAr"
+
+
 # ---------------------------------------------------------------- census, chords and boundaries (float64, host)
 
 def test_point_census(nav):
     rng = np.random.default_rng(1)
-    x = np.r_[random_points(20000, 1), CRYO_C + [-300, -400, 800] + rng.uniform(-100, 100, (1000, 3))]
+    x = np.r_[random_points(20000, 1), CRYO_C + [-300, -400, 800] + rng.uniform(-100, 100, (1000, 3)),
+              rng.uniform([-3950, -3850, -3950], [3950, -3150, 3950], (500, 3))]        # the cell; the floor
     got, want = nav.locate(x), REF.locate(x)
     np.testing.assert_array_equal(got, want)
     counts = np.bincount(got, minlength=len(nav.labels))
@@ -402,11 +438,18 @@ def test_next_boundary_on_faces(nav):
     """A point on a face goes to the side its direction leads into; stepping never stalls."""
     x = np.array([CRYO_C + [920, 0, 0]] * 2 + [CRYO_C + [940, 0, 0]] * 2 + [VESSEL_C + [550, 0, 0]] * 2)
     u = np.array([[1, 0, 0], [-1, 0, 0]] * 3, float)
-    label, dist = nav.next_boundary(x, u, 1000.0)
+    label, dist = nav.next_boundary(x, u, 3000.0)
     want = [nav.labels.index(k) for k in ("Cage|G10", "Argon|LAr", "Gap|void", "Cage|G10", "Vessel|Alu",
                                           "Liner|Copper")]
     assert list(label) == want
     np.testing.assert_allclose(dist, [20, 1840, 30, 20, 50, 100], atol=1e-9)
+    # a step shorter than the push keeps its volume (only surface roots snap, never the step's end)
+    lab_short, d_short = nav.next_boundary(x, u, 1e-13)
+    np.testing.assert_array_equal(lab_short, label)
+    np.testing.assert_allclose(d_short, 1e-13, rtol=1e-12)
+    inner = CRYO_C[None] + [[0, 0, 0]]
+    lab, d = nav.next_boundary(inner, np.array([[1.0, 0, 0]]), 1e-14, push=1.0)
+    assert nav.labels[lab[0]] == "Argon|LAr" and abs(d[0] - 1e-14) < 1e-26
 
 
 def test_stepping_loop_with_material_step(nav):
@@ -670,7 +713,9 @@ def test_navigator_jax_exact_model(gdml):
                                  exact_builder=csg.nested_exact_builder())
     d = NJ.DeviceNavigator(geom, cell=200.0, reach=200.0, exact_device=csg_jax.NestedExactDevice)
     x0, x1 = random_chords(3000, 16, scale=40.0)
-    x1 = x0 + np.clip(x1 - x0, -100, 100)
+    reach = np.asarray(d.reach_at(x0))                        # a chord from x0 may be at most its leaf's reach long
+    step = x1 - x0
+    x1 = x0 + step * np.minimum(1.0, 0.999 * reach / np.linalg.norm(step, axis=1))[:, None]
     np.testing.assert_array_equal(np.asarray(jax.jit(d.locate)(x0)), geom.locate(x0))
     np.testing.assert_allclose(np.asarray(jax.jit(d.columns)(x0, x1)), geom.columns(x0, x1), rtol=1e-12, atol=1e-8)
 

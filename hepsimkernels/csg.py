@@ -39,6 +39,7 @@ experiment that calls it.
 """
 from dataclasses import dataclass, field
 from functools import cached_property
+import re
 import xml.etree.ElementTree as ET
 
 import numpy as np
@@ -426,15 +427,26 @@ class Navigator:
 
 # ---------------------------------------------------------------- nested material volumes (mother minus daughters)
 
-def read_gdml_nested(gdml_path, envelopes, void=VOID_MATERIALS):
+def _is_void(material, void):
+    """Whether a material name (pointer suffix stripped) is void: ``void`` is case-insensitive substrings (csg's rule)
+    or a regular expression string searched in the name (gdml.VACUUM_MATERIALS, the pieces' rule)."""
+    if isinstance(void, str):
+        return re.search(void, material) is not None
+    return any(s in material.lower() for s in void)
+
+
+def read_gdml_nested(gdml_path, envelopes, void=VOID_MATERIALS, copy=None):
     """read_gdml for nests of material volumes (a liquid inside a field cage inside a cryostat): a material volume
     under an envelope may hold material daughters, and every selected volume keeps its mother.
 
     Returns (names, envelope_parts, volumes, materials): names, envelope_parts and materials as read_gdml; volumes
     [(Solid, R, t, key, parent, name)] in placement order (a mother before its daughters), global frame as read_gdml.
     key: the material key, or None for a void volume inside a material one (it cuts its mother: no material there);
-    parent: the index of the mother in volumes, -1 when the mother is an envelope or a void volume outside any
-    material (such void volumes are transparent and not listed); name: the volume name without its pointer suffix.
+    parent: the index of the mother in volumes, -1 when the mother is a void envelope or a void volume outside any
+    material (such void volumes are transparent and not listed); name: the volume name without its pointer suffix
+    (and, with ``copy``, a regular expression as gdml.leaf's, without the copy indices it matches at the end; the
+    envelope names are matched on these names). void: case-insensitive substrings of void material names, or a
+    regular expression string searched in them (as gdml.subtree_pieces' ``vacuum``).
     An envelope of a non-void material is also a material volume (the top of its nest); a void one bounds the transport
     domain only. Solids, placements and refusals are those of read_gdml; a void volume inside material is read as a
     material solid (half-open radial shells, no torus)."""
@@ -445,28 +457,31 @@ def read_gdml_nested(gdml_path, envelopes, void=VOID_MATERIALS):
     wanted = set(envelopes)
     found, vacuum, volumes, materials, holds = [], [], [], {}, {}
 
+    def leaf(name):
+        return re.sub(copy, '', _strip(name)) if copy else _strip(name)
+
     def holds_envelope(name):
         if name not in holds:
-            holds[name] = name in vols and (_strip(name) in wanted or any(
+            holds[name] = name in vols and (leaf(name) in wanted or any(
                 holds_envelope(pv.find('volumeref').get('ref')) for pv in vols[name].findall('physvol')))
         return holds[name]
 
     def walk(name, R, t, selected=False, parent=-1):
         v = vols[name]
-        is_envelope = _strip(name) in wanted
+        is_envelope = leaf(name) in wanted
         selected |= is_envelope
         m = v.find('materialref').get('ref')
-        nonvac = not any(s in _strip(m).lower() for s in void)
+        nonvac = not _is_void(_strip(m), void)
         if selected:
             shape = solids[v.find('solidref').get('ref')]
             if is_envelope:
-                found.append(_strip(name))
+                found.append(leaf(name))
                 vacuum.append((Solid(shape, solids, True), R, t))
             if nonvac or parent >= 0:
                 key = _strip(m) if nonvac else None
                 if key is not None and key not in materials:
                     materials[key] = gdml_material(m, nodes)
-                volumes.append((Solid(shape, solids), R, t, key, parent, _strip(name)))
+                volumes.append((Solid(shape, solids), R, t, key, parent, leaf(name)))
                 parent = len(volumes) - 1
         for pv in v.findall('physvol'):
             ref = pv.find('volumeref')
@@ -485,15 +500,16 @@ def read_gdml_nested(gdml_path, envelopes, void=VOID_MATERIALS):
 def _intervals(s, R, t, x0, delta, snap=None):
     """(candidate [N], cuts [n, k+2], inside [n, k+1]) of the chords x0 + u delta, u in [0, 1], through the placed solid
     (s, R, t): the rows whose chord box meets the solid's box, their sorted surface roots clipped to [0, 1], and whether
-    each interval's midpoint is inside (Navigator.columns' arithmetic). snap [N]: roots below it are moved to 0."""
+    each interval's midpoint is inside (Navigator.columns' arithmetic). snap [N]: surface roots below it are moved to 0
+    (the chord's ends are kept)."""
     o, d = (x0-t) @ R, delta @ R
     lo, hi = s.bounds()
     candidate = np.all((np.maximum(o, o+d) >= lo-1e-9) & (np.minimum(o, o+d) <= hi+1e-9), axis=1)
     o, d = o[candidate], d[candidate]
-    cuts = np.clip(np.c_[np.zeros(len(o)), s.cuts(o, d), np.ones(len(o))], 0, 1)
-    if snap is not None:
-        cuts = np.where(cuts < snap[candidate, None], 0.0, cuts)
-    cuts = np.sort(cuts, axis=1)
+    roots = s.cuts(o, d)
+    if snap is not None:                     # surface roots only: the chord's end stays, however short the chord
+        roots = np.where(roots < snap[candidate, None], 0.0, roots)
+    cuts = np.sort(np.clip(np.c_[np.zeros(len(o)), roots, np.ones(len(o))], 0, 1), axis=1)
     mid = (cuts[:, 1:]+cuts[:, :-1]) / 2
     p = o[:, None, :]+mid[:, :, None]*d[:, None, :]
     return candidate, cuts, s.contains(p.reshape(-1, 3)).reshape(mid.shape)
@@ -528,15 +544,20 @@ class NestedNavigator(Navigator):
         for i, p in enumerate(parent):
             depth[i] = depth[p] + 1 if p >= 0 else 0
         self.parent, self.depth = parent, depth
-        self.matter = [(s, R, t, key) for s, R, t, key, *_ in self.volumes if key is not None]
         names = list(self.materials)
         self.labels = ['vacuum'] + [f'{v[5]}|{"void" if v[3] is None else v[3]}' for v in self.volumes]
         self.material_index = np.array([-1] + [-1 if v[3] is None else names.index(v[3]) for v in self.volumes],
                                        np.int64)
 
+    @property
+    def matter(self):
+        """Not available: a flat matter list would count a mother and its daughters twice (csg_jax.DeviceNavigator
+        reads it); the device twin of a nest is csg_jax.DeviceNestedNavigator."""
+        raise AttributeError('a NestedNavigator has volumes, not flat matter: use csg_jax.DeviceNestedNavigator')
+
     @classmethod
-    def from_gdml(cls, gdml_path, envelopes, void=VOID_MATERIALS):
-        names, vacuum, volumes, materials = read_gdml_nested(gdml_path, envelopes, void)
+    def from_gdml(cls, gdml_path, envelopes, void=VOID_MATERIALS, copy=None):
+        names, vacuum, volumes, materials = read_gdml_nested(gdml_path, envelopes, void, copy)
         nav = cls(vacuum, volumes, materials)
         nav.envelope_names = names
         return nav
@@ -642,14 +663,14 @@ class NestedExact:
     """A NestedNavigator as hepsimkernels.navigator's exact-solid model (navigator.Navigator.from_gdml(...,
     exact_volume=name, exact_builder=nested_exact_builder())): ``keys`` are the 'name|material' labels of its material
     volumes (sorted; a key shared by several volumes once), ``locate_layer`` and ``layer_columns`` its locate and
-    own-region lengths per key, ``box()`` the global boxes of its volumes. copy: a regular expression of copy indices
-    removed from the volume names in the keys (as gdml.leaf). Device twin: csg_jax.NestedExactDevice."""
+    own-region lengths per key, ``box()`` the global boxes of its volumes (the volume names are as the nest read them:
+    read_gdml_nested's ``copy``). It needs at least one material volume. Device twin: csg_jax.NestedExactDevice."""
 
-    def __init__(self, nested, copy=None):
-        import re
+    def __init__(self, nested):
         self.nested = nested
-        keyed = [None if v[3] is None else f'{re.sub(copy, "", v[5]) if copy else v[5]}|{v[3]}'
-                 for v in nested.volumes]
+        keyed = [None if v[3] is None else f'{v[5]}|{v[3]}' for v in nested.volumes]
+        if all(k is None for k in keyed):
+            raise ValueError('an exact nest needs at least one material volume')
         self.keys = sorted({k for k in keyed if k is not None})
         self.volume_key = np.array([-1 if k is None else self.keys.index(k) for k in keyed], np.int64)
         self.label_layer = np.r_[0, self.volume_key + 1].astype(np.int64)     # [L]: 1 + key index (0: none)
@@ -661,11 +682,11 @@ class NestedExact:
 
     def locate_layer(self, x):
         """[N] 1 + the key index of the volume at x (0: none, or a void volume)."""
-        return self.label_layer[self.nested.locate(x)]
+        return self.label_layer[self.nested.locate(np.atleast_2d(np.asarray(x, float)))]
 
     def layer_columns(self, x0, x1):
         """[N, len(keys)] own-region lengths [mm] per key along the chords x0 -> x1."""
-        own = self.nested.volume_columns(x0, x1)
+        own = self.nested.volume_columns(np.atleast_2d(np.asarray(x0, float)), np.atleast_2d(np.asarray(x1, float)))
         out = np.zeros((len(own), len(self.keys)))
         for i, k in enumerate(self.volume_key):
             if k >= 0:
@@ -673,11 +694,18 @@ class NestedExact:
         return out
 
 
-def nested_exact_builder(void=VOID_MATERIALS, copy=None):
-    """exact_builder for navigator.Navigator.from_gdml: the exact volume (every placement of it) and everything below
-    it, read whole by read_gdml_nested with the volume as the envelope (a void one bounds its nest, a material one is
-    its top), as a NestedExact. Give a ``void`` that agrees with the navigator's vacuum expression, and the navigator's
-    ``copy`` pattern."""
+def nested_exact_builder(void=None, copy=None):
+    """exact_builder for navigator.Navigator.from_gdml: the exact volume (every placement of it, also outside the
+    navigator's mothers and bbox) and everything below it, read whole by read_gdml_nested with the volume as the
+    envelope (a void one bounds its nest, a material one is its top), as a NestedExact. void: default
+    gdml.VACUUM_MATERIALS, the navigator's own vacuum rule (pass the navigator's ``vacuum`` if it has another);
+    copy: the navigator's ``copy`` pattern (the exact volume is matched by that leaf name). Raises when the volume is
+    not found or holds no material."""
+    from .gdml import VACUUM_MATERIALS
+
     def build(gdml_path, volume, mothers, bbox):
-        return NestedExact(NestedNavigator.from_gdml(gdml_path, (volume,), void), copy)
+        nested = NestedNavigator.from_gdml(gdml_path, (volume,), VACUUM_MATERIALS if void is None else void, copy)
+        if not nested.envelope_names:
+            raise ValueError(f'exact volume {volume} is not placed in {gdml_path}')
+        return NestedExact(nested)
     return build

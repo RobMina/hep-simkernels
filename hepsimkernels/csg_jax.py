@@ -267,13 +267,14 @@ class DeviceNavigator:
 def chord_intervals(s, o, d, snap=None):
     """The intervals of generic_length for the chords o + u d, u in [0, 1], through one solid (local frame): (start
     c [N, k], end nxt [N, k], valid [N, k], inside [N, k]); each distinct root opens an interval that ends at the next
-    larger root, classified by its midpoint. snap [N]: roots below it are moved to 0 (as csg.NestedNavigator.
-    next_boundary)."""
+    larger root, classified by its midpoint. snap [N]: surface roots below it are moved to 0, the chord's ends are kept
+    (as csg.NestedNavigator.next_boundary)."""
     n = o.shape[0]
     dt = o.dtype
-    c = jnp.clip(jnp.concatenate([jnp.zeros((n, 1), dt), cuts(s, o, d), jnp.ones((n, 1), dt)], axis=1), 0, 1)
-    if snap is not None:
-        c = jnp.where(c < snap[:, None], 0.0, c)
+    roots = cuts(s, o, d)
+    if snap is not None:                     # surface roots only: the chord's end stays, however short the chord
+        roots = jnp.where(roots < snap[:, None], 0.0, roots)
+    c = jnp.clip(jnp.concatenate([jnp.zeros((n, 1), dt), roots, jnp.ones((n, 1), dt)], axis=1), 0, 1)
     k = c.shape[1]
     ci, cj = c[:, :, None], c[:, None, :]
     nxt = jnp.min(jnp.where(cj > ci, cj, 2.0), axis=2)
