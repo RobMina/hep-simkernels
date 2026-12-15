@@ -67,7 +67,9 @@ def test_cephes_erf_pair():
     u = jnp.concatenate([jnp.linspace(0.0, 1.0, 100_001), jnp.geomspace(1e-300, 0.2, 2001)])
     a, b = S.ndtri(u), jax.scipy.special.ndtri(u)
     fin = jnp.isfinite(b)
-    assert _eq(jnp.isfinite(a), fin) and float(jnp.max(jnp.abs(a - b)[fin] / jnp.abs(b)[fin])) < 1e-15
+    # ndtri(0.5) = 0 exactly (JAX 0.6.2): guard the relative difference like the erf checks above
+    rel = jnp.abs(a - b)[fin] / jnp.maximum(jnp.abs(b)[fin], 1e-300)
+    assert _eq(jnp.isfinite(a), fin) and float(jnp.max(rel)) < 1e-15
 
 
 def _inputs(n, seed=3):
