@@ -1,22 +1,23 @@
 # Livermore photoelectric data for argon (Z = 18): test fixture
 
-The five argon files of the Livermore photoelectric data set `livermore/phot_epics2014` (EPICS2014) of Geant4's
-low-energy electromagnetic data G4EMLOW 8.8, the data release of Geant4 11.4.0, copied byte for byte. They are what
+The five argon files of the Livermore photoelectric data set `epics2017/phot` (EPICS2017) of Geant4's low-energy
+electromagnetic data G4EMLOW 8.8, the data release of Geant4 11.4.0, copied byte for byte. They are what
 `hepsimkernels.photoelectric.load` reads for Z = 18; the photoelectric tests use them when `$G4LEDATA` is not set.
-The library itself ships no photoelectric data: at run time it reads `$G4LEDATA/livermore/phot_epics2014` or a
-directory it is given.
+The library itself ships no photoelectric data: at run time it reads `$G4LEDATA/epics2017/phot` or a directory it
+is given.
 
-G4LivermorePhotoElectricModel (Geant4 11.3.2 and 11.4.0) reads this directory when the EM parameter
-LivermoreDataDir is "livermore"; with its default ("epics_2017") it reads `epics2017/phot`, files of the same names
-and format.
+This is the directory G4LivermorePhotoElectricModel (Geant4 11.3.2 and 11.4.0) reads by default: its EM parameter
+LivermoreDataDir defaults to "epics_2017" (G4EmLowEParameters.cc line 84), which selects `epics2017/phot` with
+linear interpolation of `pe-cs`; the value "livermore" selects `livermore/phot_epics2014` (same file names and
+format) with a cubic spline on `pe-cs`.
 
 | File | Bytes | SHA-256 |
 |---|---|---|
-| pe-cs-18.dat | 626 | efbdf261e56365cf1d95652018b23ce3aa9c52fc3eda8a437ea9d4bda82c83f0 |
-| pe-high-18.dat | 572 | 53401c8d92868b3587baf3608b10fc46aa34af688ba607286789cb39a39df6fd |
-| pe-low-18.dat | 546 | 07bfa449788a6956639df177199411fa8767620491711d3c33c4c556e3f2583b |
-| pe-le-cs-18.dat | 6925 | 9ef93d74ae300021495f3b96408031366acabb4ea70cdddfd725e6489a1c34a0 |
-| pe-ss-cs-18.dat | 11181 | 8e2410214bc9af57d66143b4d6ac9997c370d899cb40378de22f63d447efc139 |
+| pe-cs-18.dat | 7048 | e949d7a0bd22166b2dc9fd6aa49926dc7bfead5ee773619c5c84ead8ae6bfd1d |
+| pe-high-18.dat | 811 | e38417f8b664c9edee54e2ae6d49c9df6fa5b777d2e6c0c64ceceff1584ef7c0 |
+| pe-low-18.dat | 825 | 74b78f3aea00effcf5e1e5a07a03f50742e384bab01a0536a9f89020384e4132 |
+| pe-le-cs-18.dat | 29192 | b858a71d73a2667eb8247ec24557defe0cda115ef076b1897b36d7d9431dc15a |
+| pe-ss-cs-18.dat | 40969 | 5520f271121ef38513e6378c4150926adc5c8ff4ee8f0777675bdd2d0a3a141b |
 
 Contents (formats as read by G4LivermorePhotoElectricModel::ReadData and G4PhysicsVector::Retrieve; energies in MeV):
 `pe-cs-18.dat` and `pe-le-cs-18.dat`, the total cross section times E^3 (barn MeV^3) above and below the K-shell

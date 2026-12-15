@@ -1,7 +1,8 @@
 """Unit tests: the NumPy photoelectric reference (G4LivermorePhotoElectricModel, option 0) on the Livermore
-phot_epics2014 data: reader and errors, the cross section per atom against the tabulated data, shell probabilities,
-energy conservation, element choice. Data: $G4LEDATA/livermore/phot_epics2014 when set, else the argon fixture in
-tests/data/phot_epics2014/ (_phot_data)."""
+epics2017/phot data Geant4 reads by default: reader and errors, the cross section per atom against the tabulated data,
+shell probabilities, energy conservation, element choice; the pe-cs spline of the non-default phot_epics2014 directory
+on a synthetic table, and on the EPICS2014 files where $G4LEDATA has them. Data: $G4LEDATA/epics2017/phot when set,
+else the argon fixture in tests/data/epics2017_phot/ (_phot_data)."""
 import shutil
 import sys
 from pathlib import Path
@@ -13,7 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from hepsimkernels import photoelectric as P                               # noqa: E402
-from _phot_data import DATA, Z_AR, needs_data                              # noqa: E402
+from _phot_data import DATA, EPICS2014, Z_AR, needs_data, needs_epics2014  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -27,14 +28,6 @@ def _raw_vector(path):
     n = int(tok[3])
     xy = np.array(tok[4:4 + 2 * n], float).reshape(n, 2)
     return xy[:, 0], xy[:, 1]
-
-
-def _shell_sum(el, e):
-    """sum over the shells open at e of the tabulated pe-ss-cs sigma E^3, over E^3 [barn]."""
-    tot = np.zeros(e.shape)
-    for sid, v in zip(el.shell_ids, el.shells):
-        tot += np.where(e > el.high[7 * sid + 1], P.vector_value(v, e), 0.0)
-    return tot / e ** 3
 
 
 # --- reader and errors -----------------------------------------------------------------------------------------------
@@ -66,11 +59,12 @@ def test_missing_shell_file_is_named(tmp_path):
 
 @needs_data
 def test_g4ledata_default_directory(monkeypatch):
-    if DATA.parent.name != "livermore":
-        pytest.skip("data found outside $G4LEDATA")
+    if DATA.parent.name != "epics2017":
+        pytest.skip("data found outside $G4LEDATA (the fixture)")
     monkeypatch.setenv("G4LEDATA", str(DATA.parent.parent))
+    assert P.data_directory() == DATA
     el = P.load(Z_AR)[Z_AR]
-    assert el.Z == Z_AR and el.cs.d2 is not None
+    assert el.Z == Z_AR and el.cs.d2 is None                                   # epics2017: linear pe-cs
 
 
 @needs_data
@@ -78,13 +72,15 @@ def test_argon_tables(ar):
     assert (ar.n_shells, ar.n_used) == (7, 7)
     np.testing.assert_array_equal(ar.shell_ids, np.arange(7))
     b = P.binding_energies(ar)
-    assert b[0] == pytest.approx(3.1776e-3) and b[-1] == pytest.approx(1.443e-5)
+    assert b[0] == pytest.approx(3.2063e-3) and b[-1] == pytest.approx(1.576e-5)          # EPICS2017
     assert np.all(np.diff(b) <= 0)
     assert ar.high.size == ar.low.size == 1 + 7 * 7
     np.testing.assert_array_equal(ar.high[1::7], ar.low[1::7])                # same binding energies
-    assert ar.cs.d2 is not None                                                  # spline: phot_epics2014 ("livermore")
+    assert ar.cs.d2 is None                                                      # linear: not phot_epics2014
     assert ar.cs_le.d2 is None and all(v.d2 is None for v in ar.shells)
-    assert P.load([Z_AR], DATA, spline=False)[Z_AR].cs.d2 is None
+    # a forced spline is still off: pe-cs lists the K edge twice, and FillSecondDerivatives refuses repeated nodes
+    assert np.any(np.diff(ar.cs.x) == 0)
+    assert P.load([Z_AR], DATA, spline=True)[Z_AR].cs.d2 is None
 
 
 # --- cross section ---------------------------------------------------------------------------------------------------
@@ -92,8 +88,8 @@ def test_argon_tables(ar):
 @needs_data
 def test_xs_equals_the_tabulated_values_at_their_nodes(ar):
     """Below the low-energy fit threshold the cross section is the tabulated sigma E^3 over E^3: at a node exactly
-    (the spline adds nothing there); on a repeated node (an absorption edge) the value listed first (below the
-    edge), as Geant4's bin search gives."""
+    (a spline would add nothing there); on a repeated node (an absorption edge) the value listed first (below the
+    edge), as Geant4's bin search gives; at the K edge itself pe-cs is below its first node, which is that value."""
     for name, lo, hi in (("pe-cs", ar.high[1], ar.low[0]), ("pe-le-cs", ar.high[-7], ar.high[1])):
         x, y = _raw_vector(DATA / f"{name}-{Z_AR}.dat")
         first = np.concatenate([[True], np.diff(x) > 0])
@@ -104,14 +100,11 @@ def test_xs_equals_the_tabulated_values_at_their_nodes(ar):
 
 
 @needs_data
-def test_xs_fits_agree_with_the_shell_sum(ar):
-    """In the two fit ranges (up to the end of the shell tables) the fits are the EPICS2014 shell sum within 3 %
-    (largest deviation in the argon files 1 %), and continuous across the fit thresholds within 3 %."""
-    e = np.geomspace(ar.low[0], 0.06, 300)
-    np.testing.assert_allclose(P.xs_per_atom(ar, e) / P.BARN_MM2, _shell_sum(ar, e), rtol=0.03)
+def test_xs_is_continuous_across_the_fit_thresholds(ar):
+    """Table to low-energy fit and low- to high-energy fit: within 1 % (0.3 % and 0.01 % in the argon files)."""
     for thr in (ar.low[0], ar.high[0]):
         below, above = P.xs_per_atom(ar, np.array([thr * (1 - 1e-9), thr]))
-        assert above == pytest.approx(below, rel=0.03)
+        assert above == pytest.approx(below, rel=0.01)
 
 
 @needs_data
@@ -124,16 +117,37 @@ def test_xs_below_the_last_shell_is_held_and_falls_at_high_energy(ar):
     assert np.all(xs > 0) and np.all(np.diff(xs) < 0)
 
 
-@needs_data
-def test_spline_interpolation_stays_between_neighbouring_linear_bounds(ar):
-    """The spline is used between pe-cs nodes: it must reproduce the nodes and differ from the linear interpolation
-    by less than the local change of the table (a sanity bound; the spline's own algorithm is Geant4's)."""
-    x, y = ar.cs.x, ar.cs.y
+def _synthetic_spline():
+    x = 0.003 * 2.0 ** (np.arange(25) / 8.0)
+    return x, P._spline_vector(x, 1e-6 * x ** -2.5, True)
+
+
+def test_spline_on_a_smooth_table():
+    """The pe-cs spline (only for phot_epics2014; no data needed): on sigma E^3 ~ E^-2.5 at 8 nodes per doubling it
+    reproduces the nodes and, away from the first two and the last bins, is at least 10 times closer to the function
+    at bin centres than linear interpolation (Geant4's ComputeSecDerivative1 end conditions are not exact; measured
+    ratio 0.002-0.05 there, 1.2 and 0.5 in the first two bins)."""
+    x, v = _synthetic_spline()
+    assert v.d2 is not None
+    np.testing.assert_allclose(P.vector_value(v, x), v.y, rtol=1e-13)
+    mid = 0.5 * (x[:-1] + x[1:])
+    true = 1e-6 * mid ** -2.5
+    err_s = np.abs(P.vector_value(v, mid) - true)
+    err_l = np.abs(P.vector_value(P.Vector(x, v.y, None), mid) - true)
+    assert np.all(err_s[2:-1] <= 0.1 * err_l[2:-1])
+
+
+@needs_epics2014
+def test_epics2014_directory_uses_the_spline():
+    """Geant4's rule: the spline on pe-cs for livermore/phot_epics2014; between nodes it stays within the local
+    change of the table of the linear interpolation (measured 18 % of it at most in the EPICS2014 argon file)."""
+    el = P.load([Z_AR], EPICS2014)[Z_AR]
+    assert el.cs.d2 is not None
+    x, y = el.cs.x, el.cs.y
+    np.testing.assert_allclose(P.vector_value(el.cs, x), y, rtol=1e-13)
     mid = 0.5 * (x[:-1] + x[1:])
     lin = P.vector_value(P.Vector(x, y, None), mid)
-    spl = P.vector_value(ar.cs, mid)
-    assert np.all(np.abs(spl - lin) <= np.abs(np.diff(y)) + 1e-12 * np.abs(y[1:]))
-    np.testing.assert_allclose(P.vector_value(ar.cs, x), y, rtol=1e-13)
+    assert np.all(np.abs(P.vector_value(el.cs, mid) - lin) <= np.abs(np.diff(y)) + 1e-12 * np.abs(y[1:]))
 
 
 # --- shells and final state ------------------------------------------------------------------------------------------

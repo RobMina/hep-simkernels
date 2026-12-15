@@ -1,7 +1,8 @@
 """Unit tests: the JAX twin of photoelectric against the NumPy reference: cross section, shell choice and final state
 given the same draws in float64 (to rounding) and float32 (tolerances from the float32 epsilon and the arithmetic),
 energy conservation, the photoelectron's angular distribution against the Sauter-Gavrila density (KS), shell
-frequencies, vmap. Data as in test_photoelectric ($G4LEDATA, else the argon fixture in tests/data)."""
+frequencies, vmap, the pe-cs spline path. Data as in test_photoelectric ($G4LEDATA/epics2017/phot, else the argon
+fixture in tests/data/epics2017_phot)."""
 import sys
 from pathlib import Path
 
@@ -20,9 +21,8 @@ jax.config.update("jax_enable_x64", True)                                  # as 
 from hepsimkernels import photoelectric as P                               # noqa: E402
 from hepsimkernels import photoelectric_jax as PJ                          # noqa: E402
 from hepsimkernels.eloss import ME                                         # noqa: E402
-from _phot_data import DATA, Z_AR, needs_data                              # noqa: E402
+from _phot_data import DATA, EPICS2014, Z_AR, needs_data, needs_epics2014  # noqa: E402
 
-pytestmark = needs_data
 EPS32 = float(np.finfo(np.float32).eps)
 EPS64 = float(np.finfo(np.float64).eps)
 OTHER_Z = (1, 6, 8, 26, 82)                                                 # also checked where the data has them
@@ -64,6 +64,7 @@ def _fit_cond(el, e):
 
 # --- cross section ---------------------------------------------------------------------------------------------------
 
+@needs_data
 def test_xs_matches_the_reference_float64(els, tab):
     el = els[Z_AR]
     e = _energies(el)
@@ -72,6 +73,7 @@ def test_xs_matches_the_reference_float64(els, tab):
     np.testing.assert_allclose(np.asarray(got), P.xs_per_atom(el, e), rtol=1e-13)
 
 
+@needs_data
 def test_xs_float32_within_its_rounding(els, tab):
     """Per lane: 64 eps32 times the fit's condition number (the evaluation's own rounding), plus the change of the
     reference over an energy shift of 8 eps32 (the table nodes and branch thresholds rounded to float32 act as
@@ -89,6 +91,7 @@ def test_xs_float32_within_its_rounding(els, tab):
 
 # --- shell choice ----------------------------------------------------------------------------------------------------
 
+@needs_data
 def test_select_shell_matches_the_reference(els, tab):
     el = els[Z_AR]
     rng = np.random.default_rng(3)
@@ -107,6 +110,7 @@ def test_select_shell_matches_the_reference(els, tab):
     assert np.sum(got32 != ref32) <= allowed
 
 
+@needs_data
 @pytest.mark.parametrize("e0", [2e-4, 2e-3, 5e-3, 0.02, 1.0])
 def test_sampled_shells_follow_the_probabilities(els, tab, e0):
     el = els[Z_AR]
@@ -155,6 +159,7 @@ def _dir_tol(t, rt, eps):
     return 64 * eps + extra
 
 
+@needs_data
 def test_final_state_matches_the_reference_float64(els, tab):
     n = 20000
     e, d, us, usg, uphi = _draws(11, n)
@@ -171,6 +176,7 @@ def test_final_state_matches_the_reference_float64(els, tab):
     assert np.all(np.abs(got["dir_e"] - ref["dir_e"]) <= _dir_tol(ref["omc_e"], rtol, EPS64)[:, None])
 
 
+@needs_data
 def test_final_state_float32_within_its_rounding(els, tab):
     """Lanes whose discrete choices (shell, accepted round) agree: ke within eps32 (E + binding) (the binding energy
     is rounded to float32), edep within eps32 E, 1 - cos theta within 64 eps32 relative (about 30 roundings in
@@ -196,6 +202,7 @@ def test_final_state_float32_within_its_rounding(els, tab):
     assert np.all(np.abs(got["dir_e"] - ref["dir_e"])[s] <= _dir_tol(t, rt, EPS32)[s][:, None])
 
 
+@needs_data
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_energy_is_conserved(els, tab, dtype):
     n = 20000
@@ -235,6 +242,7 @@ def _sauter_cdf(e_gamma):
     return lambda x: np.interp(x, t, c / c[-1])
 
 
+@needs_data
 @pytest.mark.parametrize("e0", [0.005, 0.1, 1.0, 20.0])
 def test_angular_distribution_is_sauter_gavrila(tab, e0):
     n = 20000
@@ -246,6 +254,7 @@ def test_angular_distribution_is_sauter_gavrila(tab, e0):
     assert stats.kstest(ref, cdf).pvalue > 1e-3
 
 
+@needs_data
 def test_electron_follows_the_photon_above_100_mev(tab):
     n = 100
     out = PJ.sample(jax.random.PRNGKey(0), tab, jnp.full(n, 150.0, jnp.float64), jnp.zeros(n, jnp.int64))
@@ -255,6 +264,7 @@ def test_electron_follows_the_photon_above_100_mev(tab):
 
 # --- vmap, mixtures, other elements ----------------------------------------------------------------------------------
 
+@needs_data
 def test_vmap_and_jit_match_the_unbatched_call(tab):
     nb, n = 3, 500
     rng = np.random.default_rng(9)
@@ -277,6 +287,7 @@ def _available(zs):
     return [z for z in zs if all((DATA / f"{k}-{z}.dat").is_file() for k in ("pe-cs", "pe-high", "pe-low"))]
 
 
+@needs_data
 def test_select_element_matches_the_reference():
     zs = [Z_AR] + _available(OTHER_Z)[:2]
     if len(zs) == 1:
@@ -299,6 +310,7 @@ def test_select_element_matches_the_reference():
                                P.xs_per_volume(els, e, zs, na), rtol=1e-13)
 
 
+@needs_data
 @pytest.mark.parametrize("z", OTHER_Z)
 def test_other_elements_where_the_data_has_them(z):
     if not _available([z]):
@@ -317,3 +329,35 @@ def test_other_elements_where_the_data_has_them(z):
         P.select_shell(el, e, u))
     out = PJ.sample(jax.random.PRNGKey(z), tab, jnp.asarray(e, jnp.float64), zero)
     np.testing.assert_allclose(np.asarray(out["ke_e"] + out["edep"]), e, rtol=2 * EPS64)
+
+
+def test_spline_vector_matches_the_reference():
+    """The pe-cs spline path (the non-default phot_epics2014 directory) on a synthetic table, no data needed: float64
+    to rounding; float32 within 64 eps32 of the value plus the reference's change over an energy shift of 8 eps32
+    (the nodes rounded to float32)."""
+    x = 0.003 * 2.0 ** (np.arange(25) / 8.0)
+    v = P._spline_vector(x, 1e-6 * x ** -2.5, True)
+    assert v.d2 is not None
+    high = np.array([10.0, x[0], 1.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    el = P.Element(1, 1, 1, high, high.copy(), v, None, np.zeros(0, np.int64), ())
+    tab = PJ.table([el])
+    e = np.concatenate([x, np.geomspace(x[0] * 0.9, x[-1] * 1.1, 2001)])
+    vec = jnp.full(e.size, int(tab.cs_vec[0]), jnp.int64)
+    got = np.asarray(PJ.vector_value(tab, vec, jnp.asarray(e, jnp.float64)))
+    np.testing.assert_allclose(got, P.vector_value(v, e), rtol=1e-13)
+    e32 = e.astype(np.float32).astype(np.float64)
+    ref = P.vector_value(v, e32)
+    got = np.asarray(PJ.vector_value(tab, vec, jnp.asarray(e32, jnp.float32)), np.float64)
+    shift = np.maximum(np.abs(P.vector_value(v, e32 * (1 + 8 * EPS32)) - ref),
+                       np.abs(P.vector_value(v, e32 * (1 - 8 * EPS32)) - ref))
+    assert np.all(np.abs(got - ref) <= 64 * EPS32 * np.abs(ref) + shift)
+
+
+@needs_epics2014
+def test_epics2014_xs_matches_the_reference():
+    els = P.load([Z_AR], EPICS2014)
+    assert els[Z_AR].cs.d2 is not None
+    tab = PJ.table(els)
+    e = _energies(els[Z_AR])
+    got = PJ.xs_per_atom(tab, jnp.asarray(e, jnp.float64), jnp.zeros(e.size, jnp.int64))
+    np.testing.assert_allclose(np.asarray(got), P.xs_per_atom(els[Z_AR], e), rtol=1e-13)

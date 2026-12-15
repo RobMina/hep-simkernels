@@ -12,9 +12,10 @@ only initialisation and memory handling) and the classes it uses:
   at and above the high-energy threshold (first number of pe-high) the fit sigma = sum_k a_k / E^k (k = 1..6) of the
   last row of pe-high; from the low-energy threshold (first number of pe-low) the same fit from pe-low; below that the
   tabulated sigma E^3 divided by E^3, from pe-cs at and above the K-shell binding energy and from pe-le-cs below it.
-  The tables are G4PhysicsFreeVector::Value (linear, or cubic spline where enabled, G4PhysicsVector::Interpolation and
-  ComputeSecDerivative1); the bin of an energy on a repeated node (an absorption edge listed twice) is the one below,
-  as Geant4's bin search gives (std::lower_bound in BinaryBin, the first matching bin in LogBin).
+  The tables are G4PhysicsFreeVector::Value (linear, or cubic spline where enabled: G4PhysicsVector::Interpolation,
+  ComputeSecDerivative1 from musecondaries.g4_spline_second_derivatives); the bin of an energy on a repeated node (an
+  absorption edge listed twice) is the one below, as Geant4's bin search gives (std::lower_bound in BinaryBin, the
+  first matching bin in LogBin).
 * SampleSecondaries, shell selection (`select_shell`): in the two fit ranges a uniform times the last row's fit, and
   the first shell open to the photon (E > binding energy) whose cumulative fit row reaches it (the last shell used if
   none does); in the tabulated range a uniform times the total, from which the open shells' tabulated pe-ss-cs values
@@ -38,19 +39,22 @@ Not transcribed: the G4_WATER special case below 13.6 eV (Sandia parametrisation
 tabulation of the cross section above 200 keV (G4PhotoElectricEffect sets SetMinKinEnergyPrim(200 keV), so
 G4VEmProcess interpolates a table of the model's values there; the functions here evaluate the model itself).
 
-Data: a Livermore photoelectric directory (`data_directory`: the argument, else $G4LEDATA/livermore/phot_epics2014,
-e.g. G4EMLOW 8.8). File formats, from the reader code (ReadData, G4PhysicsVector::Retrieve):
+Data: a Livermore photoelectric directory (`data_directory`): the argument, else $G4LEDATA/epics2017/phot, the
+directory Geant4 11.3.2 and 11.4.0 read by default. G4LivermorePhotoElectricModel::FindDirectoryPath (11.3.2 lines
+478-493) takes <G4LEDATA>/livermore/phot_epics2014/ when G4EmParameters::LivermoreDataDir() is "livermore" and
+<G4LEDATA>/epics2017/phot/ otherwise, and the default is "epics_2017" (G4EmLowEParameters.cc line 84, the same in
+both releases; no physics list changes it). The reader and the file names are the same for both directories; ReadData
+enables the cubic spline on pe-cs only with "livermore" (lines 515-517, 535-537): `load(..., spline=None)` follows that
+rule from the directory's name (spline for a directory named phot_epics2014, `EPICS2014_SUBDIR`, the non-default
+option; linear otherwise). The spline is also off, as in G4PhysicsVector::FillSecondDerivatives, for a vector with a
+repeated node, which the epics2017 pe-cs has at the K edge. File formats, from the reader code (ReadData,
+G4PhysicsVector::Retrieve):
 * pe-cs-Z.dat, pe-le-cs-Z.dat: "Emin Emax n", "n", then n pairs "E value": E in MeV, value sigma E^3 in barn MeV^3
   (pe-le-cs only for elements with more than one shell);
 * pe-high-Z.dat, pe-low-Z.dat: "n_shells n_used E_threshold", then n_shells rows of 7: the shell's binding energy
   [MeV] and a_1..a_6 [barn MeV^k] of the fit of the cross section summed over shells 0..row;
 * pe-ss-cs-Z.dat (only for n_used > 1): n_used blocks "Emin Emax n shell_id", then n pairs "E value" (one shell's
   sigma E^3 in barn MeV^3, no spline).
-Which directory Geant4 reads: G4LivermorePhotoElectricModel::FindDirectoryPath takes livermore/phot_epics2014 when
-G4EmParameters::LivermoreDataDir() is "livermore" and epics2017/phot otherwise; the default in 11.3.2 and 11.4.0 is
-"epics_2017" (G4EmLowEParameters::Initialise). The reader and file names are the same for both; the model enables the
-cubic spline on pe-cs only with "livermore". `load(..., spline=None)` follows that rule from the directory name
-(spline for a directory named phot_epics2014, linear otherwise).
 
 Uniforms are in [0, 1) (Geant4's G4UniformRand excludes 0; a 0 here can only matter on a measure-zero set).
 """
@@ -69,7 +73,8 @@ N_SHELL_LIMIT = 100              # nShellLimit (default; SetLimitNumberOfShells 
 SG_EMIN = 1.0e-6                 # G4SauterGavrilaAngularDistribution: emin = 1 eV
 SG_EMAX = 100.0                  # emax = 100 MeV: above, the electron goes along the photon
 SG_ROUNDS = 64                   # default rejection rounds of the explicit-uniform sampler (see sauter_gavrila_omc)
-DEFAULT_SUBDIR = ("livermore", "phot_epics2014")
+DEFAULT_SUBDIR = ("epics2017", "phot")          # Geant4's default (LivermoreDataDir "epics_2017")
+EPICS2014_SUBDIR = ("livermore", "phot_epics2014")   # LivermoreDataDir "livermore": spline on pe-cs
 
 
 class Vector(NamedTuple):
@@ -98,12 +103,12 @@ class Element(NamedTuple):
 # --- reading ---------------------------------------------------------------------------------------------------------
 
 def data_directory(directory=None):
-    """The photoelectric data directory: `directory`, else $G4LEDATA/livermore/phot_epics2014."""
+    """The photoelectric data directory: `directory`, else $G4LEDATA/epics2017/phot (Geant4's default)."""
     if directory is None:
         root = os.environ.get("G4LEDATA")
         if not root:
             raise FileNotFoundError("no photoelectric data directory: pass one, or set G4LEDATA (the directory "
-                                    "holding livermore/phot_epics2014)")
+                                    "holding epics2017/phot)")
         directory = Path(root).joinpath(*DEFAULT_SUBDIR)
     directory = Path(directory)
     if not directory.is_dir():
@@ -169,43 +174,11 @@ def _read_shells(path, n_used):
     return np.array(ids, dtype=np.int64), tuple(vecs)
 
 
-def sec_derivative_base(x, y):
-    """G4PhysicsVector::ComputeSecDerivative1 ("not-a-knot", G4SplineType::Base), as written (line for line,
-    including its use of secDerivative[n - 3] in the last decomposition step)."""
-    x = np.asarray(x, float)
-    y = np.asarray(y, float)
-    n = x.size - 1
-    d2 = np.zeros(x.size)
-    u = np.zeros(n)
-    u[1] = (y[2] - y[1]) / (x[2] - x[1]) - (y[1] - y[0]) / (x[1] - x[0])
-    u[1] = 6.0 * u[1] * (x[2] - x[1]) / ((x[2] - x[0]) * (x[2] - x[0]))
-    d2[1] = (2.0 * x[1] - x[0] - x[2]) / (2.0 * x[2] - x[0] - x[1])
-    for i in range(2, n - 1):
-        sig = (x[i] - x[i - 1]) / (x[i + 1] - x[i - 1])
-        p = sig * d2[i - 1] + 2.0
-        d2[i] = (sig - 1.0) / p
-        u[i] = (y[i + 1] - y[i]) / (x[i + 1] - x[i]) - (y[i] - y[i - 1]) / (x[i] - x[i - 1])
-        u[i] = 6.0 * u[i] / (x[i + 1] - x[i - 1]) - sig * u[i - 1] / p
-    sig = (x[n - 1] - x[n - 2]) / (x[n] - x[n - 2])
-    p = sig * d2[n - 3] + 2.0
-    u[n - 1] = (y[n] - y[n - 1]) / (x[n] - x[n - 1]) - (y[n - 1] - y[n - 2]) / (x[n - 1] - x[n - 2])
-    u[n - 1] = 6.0 * sig * u[n - 1] / (x[n] - x[n - 2]) - (2.0 * sig - 1.0) * u[n - 2] / p
-    p = (1.0 + sig) + (2.0 * sig - 1.0) * d2[n - 2]
-    d2[n - 1] = u[n - 1] / p
-    for k in range(n - 2, 1, -1):
-        d2[k] *= d2[k + 1] - u[k] * (x[k + 1] - x[k - 1]) / (x[k + 1] - x[k])
-    d2[n] = (d2[n - 1] - (1.0 - sig) * d2[n - 2]) / sig
-    sig = 1.0 - (x[2] - x[1]) / (x[2] - x[0])
-    d2[1] *= d2[2] - u[1] / (1.0 - sig)
-    d2[0] = (d2[1] - sig * d2[2]) / (1.0 - sig)
-    return d2
-
-
 def _spline_vector(x, y, spline):
     """G4PhysicsFreeVector(spline) + FillSecondDerivatives(): the spline needs at least 5 nodes and strictly
     increasing energies, else it is disabled."""
     if spline and x.size >= 5 and np.all(np.diff(x) > 0):
-        return Vector(x, y, sec_derivative_base(x, y))
+        return Vector(x, y, S.g4_spline_second_derivatives(x, y))
     return Vector(x, y, None)
 
 
@@ -254,7 +227,7 @@ def load(zs, directory=None, spline=None):
     whose files are missing raises FileNotFoundError naming them."""
     d = data_directory(directory)
     if spline is None:
-        spline = d.name == DEFAULT_SUBDIR[-1]
+        spline = d.name == EPICS2014_SUBDIR[-1]
     return {int(Z): read_element(d, Z, bool(spline)) for Z in dict.fromkeys(int(z) for z in np.atleast_1d(zs))}
 
 

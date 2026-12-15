@@ -4,8 +4,8 @@ energy is deposited locally), in fixed-shape lanes, float32 or float64.
 
 The same algorithms as the NumPy reference, step for step (see its docstring for the Geant4 source of each):
   * `table` packs the reference's elements (photoelectric.load) into flat device arrays: the fit parameters per
-    element, padded to the largest shell count, and every data vector (pe-cs with its spline second derivatives,
-    pe-le-cs, the pe-ss-cs shells) concatenated, with each vector's start and length;
+    element, padded to the largest shell count, and every data vector (pe-cs, with spline second derivatives where
+    enabled; pe-le-cs; the pe-ss-cs shells) concatenated, with each vector's start and length;
   * `xs_per_atom`, `select_shell`, `select_element` evaluate the fits and vectors per lane; a vector's bin is a
     fixed-iteration binary search for std::lower_bound (the bin np.searchsorted(side="left") gives the reference);
   * `sample` / `sample_from_uniforms` give the final state; the Sauter-Gavrila rejection loop runs until every lane
