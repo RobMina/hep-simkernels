@@ -48,13 +48,18 @@ def test_total_loss_is_energy_over_x0(mat):
 
 
 def test_lpm_suppresses_soft_photons_more_at_higher_energy():
-    k = np.geomspace(1.0, 5e4, 50)                              # up to y = 0.5 at 100 GeV
-    s1 = R.kdsdk(W, k, 1e5) / R.kdsdk(W, k, 1e5, lpm=False)     # 100 GeV in W: E^2 / E_LPM ~ 4 GeV
+    """In W at 100 GeV (E^2 / E_LPM ~ 4 GeV) the dielectric cutoff k_p ~ 16 MeV masks LPM below a few k_p, so the
+    suppression is deepest near k ~ 20-30 MeV; at 1 TeV it is deeper (k_p ~ 160 MeV). Where both effects vanish the LPM
+    form is exact complete screening and the no-LPM form the Tsai fit just below it (as in Geant4): ratios may exceed 1
+    by ~4e-7."""
+    k = np.geomspace(1.0, 5e4, 80)                              # up to y = 0.5 at 100 GeV
+    s1 = R.kdsdk(W, k, 1e5) / R.kdsdk(W, k, 1e5, lpm=False)
     s2 = R.kdsdk(W, k, 1e6) / R.kdsdk(W, k, 1e6, lpm=False)
-    assert np.all(s1 <= 1 + 1e-12) and np.all(s2 <= 1 + 1e-12)
-    assert s1[0] < 0.5 and s2[0] < s1[0] and abs(s1[-1] - 1) < 0.05
+    assert np.all(s1 <= 1 + 1e-5) and np.all(s2 <= 1 + 1e-5)
+    assert s1.min() < 0.5 and s2.min() < s1.min() and abs(s1[-1] - 1) < 0.05
+    hard = k >= 1e3                                             # k >> k_p in both materials
     sl = R.kdsdk(LAR, k, 1e5) / R.kdsdk(LAR, k, 1e5, lpm=False)  # larger X0: weaker suppression
-    assert np.all(sl >= s1 - 1e-12)
+    assert np.all(sl[hard] >= s1[hard] - 1e-5)
     assert R.material_consts(W, lpm=False)[2] == np.inf
 
 
@@ -107,11 +112,14 @@ def test_element_shares_follow_the_partial_cross_sections():
 
 
 def test_ebrem_dispatch_keeps_the_seltzer_berger_draws():
-    """Tracks at or below 1 GeV draw exactly as before when no track is above (no extra random numbers)."""
+    """Tracks at or below 1 GeV draw as before: with no track above 1 GeV the lpm flag changes nothing, and the
+    Seltzer-Berger tracks of a mixed call draw first, exactly as in a call with only them."""
     T = np.full(1000, 500.0)
     a = B.sample_k(np.random.default_rng(1), W, T, KCUT)
     b = B.sample_k(np.random.default_rng(1), W, T, KCUT, lpm=False)
     assert np.array_equal(a, b)
+    mixed = B.sample_k(np.random.default_rng(1), W, np.r_[T, np.full(10, 1e5)], KCUT)
+    assert np.array_equal(mixed[:1000], a)
     k, z = B.sample_k(np.random.default_rng(2), W, np.r_[T[:10], np.full(10, 1e5)], KCUT, return_z=True)
     assert np.all(k[10:] > KCUT) and np.all(z == 74)
 

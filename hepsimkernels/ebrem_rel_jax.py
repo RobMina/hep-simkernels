@@ -5,7 +5,8 @@ Same model as the NumPy reference, evaluated on the device:
     G(s), phi(s) from the same 0.01-step table (passed as operands);
   * the restricted loss and the cross sections by the model's Gauss-Legendre rule, with fixed loops of DEDX_SUBS and
     XSEC_SUBS sub-intervals masked to the model's own count (int(20 k_max / E) + 3 <= 23; int(0.45 ln(T / k_cut)) + 4,
-    enough up to T / k_cut = e^44);
+    enough up to T / k_cut = e^44, which `table` checks for its cuts up to T = 100 TeV, Geant4's default maximum; a
+    smaller explicit k_cut is the caller's to keep in range);
   * the element by its share of the cross section; the photon energy by the model's rejection in a device loop until
     every lane accepts (at most K_ROUNDS rounds; the acceptance is lowest where LPM suppresses most of the proposals);
   * the photon angle: G4Generator2BS by its rejection loop until every lane accepts (at most ANGLE_ROUNDS), or
@@ -36,6 +37,7 @@ DEDX_SUBS = 23
 XSEC_SUBS = 24
 K_ROUNDS = 20_000
 ANGLE_ROUNDS = 1_000
+_KCUT_MIN = 1e8 * float(np.exp(-44.0))   # T / k_cut <= e^44 at 100 TeV (XSEC_SUBS)
 _SQRT2 = float(np.sqrt(2.0))      # a Python float: weak-typed in float32 kernels
 _GL_X = tuple(float(x) for x in R._XGL)
 _GL_W = tuple(float(w) for w in R._WGL)
@@ -60,6 +62,8 @@ def table(mats, kcut, positron=False, lpm=True):
     """RelTable of materials mats with photon cuts kcut [MeV] (a number or one per material). The process-table deltas
     use the Seltzer-Berger loss and cross section at 1 GeV (positron: with the positron factor)."""
     kcuts = np.broadcast_to(np.asarray(kcut, float), (len(mats),))
+    if np.any(kcuts < _KCUT_MIN):
+        raise ValueError(f"kcut must be at least {_KCUT_MIN:.3g} MeV (XSEC_SUBS sub-intervals up to T = 100 TeV)")
     nel = max(len(m.fractions) for m in mats)
     el_n, el_z = np.zeros((len(mats), nel)), np.ones((len(mats), nel))
     el_par = np.tile(np.array([R.element_data(1)[k] for k in R.ELPAR]), (len(mats), nel, 1))
@@ -111,7 +115,8 @@ def _fy(tab, par, complete, k, etot, dcorr, on, e_lpm):
     phi1m2 = 2.0 / (3.0 + 19.5 * gam + 18.0 * g2)
     psi1 = 24.34 - 2.0 * jnp.log1p(13.111641 * e2) + 2.8 * jnp.exp(-8.0 * eps) + 1.2 * jnp.exp(-29.2 * eps)
     psi1m2 = 2.0 / (3.0 + 120.0 * eps + 1200.0 * e2)
-    scr = dum0 * ((0.25 * phi1 - fz) + (0.25 * psi1 - 2.0 * logz / 3.0) * invz) + 0.125 * onemy * (phi1m2 + psi1m2 * invz)
+    scr = (dum0 * ((0.25 * phi1 - fz) + (0.25 * psi1 - 2.0 * logz / 3.0) * invz)
+           + 0.125 * onemy * (phi1m2 + psi1m2 * invz))
     nolpm = jnp.where(complete, dum0 * zf1 + onemy * zf2, scr)
     # with LPM (ComputeLPMfunctions); y / ((1 - y) E) = k / ((E - k) E)
     sp = jnp.sqrt(0.125 * e_lpm * dum1)
@@ -128,7 +133,8 @@ def _fy(tab, par, complete, k, etot, dcorr, on, e_lpm):
 
 
 def _lanes(tab, imat, T):
-    """Per-lane material quantities: (etot, dcorr, LPM on, e_lpm, el_n [nel, n], el_z, el_par [nel, n, 10], complete)."""
+    """Per-lane material quantities: (etot, dcorr, LPM on, e_lpm, el_n [nel, n], el_z, el_par [nel, n, 10],
+    complete)."""
     etot = T + ME
     dens = tab.dens[imat]
     on = etot > tab.lpm_thr[imat]
@@ -154,8 +160,15 @@ def kdsdk(tab, imat, k, T, per_element=False):
     return rows if per_element else rows.sum(axis=0)
 
 
+def _check_smooth(kcut, smooth):
+    if smooth and kcut is not None:
+        raise ValueError("smooth=True uses the table's cut: pass kcut=None or build a table with this cut")
+
+
 def dedx_restricted(tab, imat, T, kcut=None, smooth=False):
-    """ComputeDEDXPerVolume [MeV/mm] below kcut (default: the material's cut in the table); zero below T_LOW."""
+    """ComputeDEDXPerVolume [MeV/mm] below kcut (default: the material's cut in the table); zero below T_LOW. smooth:
+    the process-table factor, which is computed at the table's cut, so it refuses another kcut."""
+    _check_smooth(kcut, smooth)
     tab, imat, T, dt = _prep(tab, imat, T)
     kc = tab.kcut[imat] if kcut is None else jnp.asarray(kcut, dt)
     etot, dcorr, on, elpm, n, z, par, comp = _lanes(tab, imat, T)
@@ -166,7 +179,7 @@ def dedx_restricted(tab, imat, T, kcut=None, smooth=False):
 
     def body(sub, acc):
         for x, w in zip(_GL_X, _GL_W):
-            k = (sub + x) * delta * etot
+            k = (sub.astype(dt) + x) * delta * etot
             f = _fy(tab, par, comp, k[None], etot[None], dcorr[None], on[None], elpm[None]) / (1.0 + dcorr / (k * k))
             acc = acc + jnp.where((sub < nsub)[None], w * f, 0.0)
         return acc
@@ -186,7 +199,7 @@ def _xsec_from(tab, par, comp, T, tmin, etot, dcorr, on, elpm, dt):
 
     def body(sub, acc):
         for x, w in zip(_GL_X, _GL_W):
-            k = jnp.exp(amin + (sub + x) * delta) * etot
+            k = jnp.exp(amin + (sub.astype(dt) + x) * delta) * etot
             f = _fy(tab, par, comp, k[None], etot[None], dcorr[None], on[None], elpm[None]) / (1.0 + dcorr / (k * k))
             acc = acc + jnp.where((sub < nsub)[None], w * f, 0.0)
         return acc
@@ -215,7 +228,9 @@ def partial_xsec(tab, imat, T, kcut=None, kmax=None):
 
 
 def xsec_per_mm(tab, imat, T, kcut=None, kmax=None, smooth=False):
-    """CrossSectionPerVolume [mm-1]; smooth: the process-table factor (table's cut only)."""
+    """CrossSectionPerVolume [mm-1]; smooth: the process-table factor, computed at the table's cut (refuses another
+    kcut)."""
+    _check_smooth(kcut, smooth)
     out = partial_xsec(tab, imat, T, kcut, kmax).sum(axis=0)
     if smooth:
         tab, imat, T, _ = _prep(tab, imat, T)
@@ -272,7 +287,7 @@ def angle_2bs(key, T, k, z):
     def rej(y):
         y2 = (1 + y) ** 2
         x = 4 * y * ratio / y2
-        return 4 * x - ratio1 - (ratio2 - x) * jnp.log(fz / y2)
+        return 4 * x - ratio1 - (ratio2 - x) * (jnp.log(fz) - 2 * jnp.log1p(y))   # fz / y2 underflows in float32
 
     gmax = jnp.maximum(rej(jnp.zeros_like(T)), rej(ymax))
 

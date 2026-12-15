@@ -75,8 +75,8 @@ def test_jax_sampler_matches_numpy(imat, T, dtype):
         assert abs(np.mean(np.asarray(out["z"]) == 1) - np.mean(z_ref == 1)) < 5 * np.sqrt(0.25 * 2 / n)
     omc_ref = R.angle_2bs(np.random.default_rng(11), np.full(n, T), k_ref, z_ref)[1]
     omc = np.asarray(out["omc_gamma"], float)
-    assert np.all(omc > 0)
-    assert sst.ks_2samp(np.log(omc), np.log(omc_ref)).pvalue > 1e-3
+    assert np.all(omc >= 0)                  # float32: a uniform draw at its minimum gives 1 - cos = 0 (p ~ 1e-7)
+    assert sst.ks_2samp(np.log(np.maximum(omc, 1e-30)), np.log(omc_ref)).pvalue > 1e-3
     assert np.allclose(np.linalg.norm(np.asarray(out["dir_parent"], float), axis=1), 1, atol=1e-5)
 
 
@@ -88,16 +88,27 @@ def test_jax_tsai_angle_matches_numpy(dtype):
                                  jnp.full(n, 74.0, dtype), "tsai")
     assert not bool(jnp.any(op))
     omc_ref = tsai_angle(np.random.default_rng(2), np.full(n, T))[1]
-    assert sst.ks_2samp(np.log(np.asarray(omc, float)), np.log(omc_ref)).pvalue > 1e-3
+    assert sst.ks_2samp(np.log(np.maximum(np.asarray(omc, float), 1e-30)), np.log(omc_ref)).pvalue > 1e-3
+
+
+@pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32], ids=["f64", "f32"])
+def test_2bs_angle_accepts_up_to_100_tev_in_hydrogen(dtype):
+    """Z = 1 at 100 TeV: the 2BS rejection must not underflow (fz / (1 + y)^2 is below FLT_MIN there)."""
+    n = 4096
+    _, omc, op = RJ.photon_angle(jax.random.key(3), jnp.full(n, 1e8, dtype), jnp.full(n, 1e6, dtype),
+                                 jnp.full(n, 1.0, dtype), "2bs")
+    assert not bool(jnp.any(op)) and bool(jnp.all(jnp.isfinite(omc)))
 
 
 def _float64_ops(fn, *args):
+    """Primitives of fn's jaxpr (nested jaxprs included) that produce a float64 value. Narrowing the float64 table to
+    float32 is allowed; float64 arithmetic always produces float64 (a mixed operation promotes through a widening cast,
+    which is counted)."""
     bad = []
 
     def walk(j):
         for eqn in j.eqns:
-            if any(getattr(getattr(v, "aval", None), "dtype", None) == np.float64
-                   for v in list(eqn.invars) + list(eqn.outvars)):
+            if any(getattr(getattr(v, "aval", None), "dtype", None) == np.float64 for v in eqn.outvars):
                 bad.append(str(eqn.primitive))
             for v in eqn.params.values():
                 for x in (v if isinstance(v, (tuple, list)) else (v,)):

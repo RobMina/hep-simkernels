@@ -21,7 +21,7 @@ G4Generator2BS photon angle, option 0 the model's default G4ModifiedTsai. The mo
 Photon angles: G4Generator2BS (ebrem.sample_cos_theta's algorithm, here with 1 - cos returned as well) or
 G4ModifiedTsai (gammasec.tsai_angle, on the primary's kinetic energy). The parent leaves along p d - k d_gamma.
 
-Process level (ebrem.dedx_restricted, ebrem.xsec_per_mm with T above T_MAX, and dedx_option4 / xsec_option4 here):
+Process level (ebrem.dedx_restricted, ebrem.xsec_per_mm with T above T_MAX, and dedx_process / xsec_process here):
 Geant4 fills one table per process from both models and scales the upper model by (1 + delta / T) with
 delta = (lower(T_MAX) / upper(T_MAX) - 1) T_MAX, so the process is continuous at 1 GeV (G4EmModelManager). The
 model-level functions here leave that factor out; `smooth=True` applies it.
@@ -309,14 +309,14 @@ def _smooth_factor(mat, T, kcut, what, lpm, positron=False):
     return 1.0 + delta / T
 
 
-def dedx_option4(mat, T, kcut, positron=False, lpm=True):
+def dedx_process(mat, T, kcut, positron=False, lpm=True):
     """The eBrem process's restricted loss [MeV/mm] (G4SeltzerBergerModel to 1 GeV, this model with the table factor
     above)."""
     from . import ebrem
     return ebrem.dedx_restricted(mat, T, kcut, positron, lpm=lpm)
 
 
-def xsec_option4(mat, T, kcut, positron=False, lpm=True):
+def xsec_process(mat, T, kcut, positron=False, lpm=True):
     """The eBrem process's cross section [mm-1] above kcut (both models, table factor above 1 GeV)."""
     from . import ebrem
     return ebrem.xsec_per_mm(mat, T, kcut, positron, lpm=lpm)

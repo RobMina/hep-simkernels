@@ -12,7 +12,10 @@ list, runs zero events so the tables exist, then calls the eBrem process's `eBre
 
 Cases: liquid argon, iron and tungsten (NIST materials) at 2, 10, 100, 1000 and 10000 GeV kinetic energy, in three
 configurations: `FTFP_BERT_EMZ` (EM option 4: G4Generator2BS angles), `FTFP_BERT` (option 0: G4ModifiedTsai) and
-`FTFP_BERT_EMZ` with LPM off.
+`FTFP_BERT_EMZ` with LPM off. The LPM flag is set after the physics list is built (its EM constructor resets the EM
+parameters to their defaults) and the flag Geant4 actually used is what `summary.json` records. The materials are single
+elements: `SampleSecondaries` picks the target atom with the couple's own element selectors, not ones at the 1 MeV cut,
+which would matter only for compounds.
 
 Arms (`compare.py`): Geant4 half B against half A (the null, samples only), the NumPy reference `ebrem_rel` / `ebrem`
 (float64), and the JAX twin `ebrem_rel_jax` in float64 and float32, each with 400k draws per case and the material

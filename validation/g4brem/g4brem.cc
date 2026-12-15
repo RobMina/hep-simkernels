@@ -15,6 +15,7 @@
 #include <iomanip>
 #include <iostream>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -100,17 +101,24 @@ int main(int argc, char** argv) {
   for (int i = 8; i < argc; ++i) gMaterials.emplace_back(argv[i]);
 
   CLHEP::HepRandom::setTheSeed(seed);
-  G4EmParameters::Instance()->SetLPM(lpm);
   auto* rm = new G4RunManager;
   rm->SetUserInitialization(new Detector);
   G4PhysListFactory factory;
   auto* pl = factory.GetReferencePhysList(list);
   if (!pl) return 3;
+  // The EM constructors built just above call G4EmParameters::SetDefaults(), which turns LPM back on: set it here,
+  // after them and before initialisation, where the models read it (G4eBremsstrahlungRelModel::Initialise).
+  G4EmParameters::Instance()->SetLPM(lpm);
   pl->SetDefaultCutValue(1 * mm);
   rm->SetUserInitialization(pl);
   rm->SetUserAction(new Gun);
   rm->Initialize();
   rm->BeamOn(0);
+  const bool lpmUsed = G4EmParameters::Instance()->LPM();
+  if (lpmUsed != lpm) {
+    std::cerr << "LPM flag not applied\n";
+    return 8;
+  }
 
   auto* proc = dynamic_cast<G4VEnergyLossProcess*>(G4ProcessTable::GetProcessTable()->FindProcess("eBrem", "e-"));
   if (!proc) return 4;
@@ -124,7 +132,7 @@ int main(int argc, char** argv) {
 
   std::ostringstream js;
   js << std::setprecision(12) << "{\"geant4\": \"" << G4Version << "\", \"physics_list\": \"" << list
-     << "\", \"lpm\": " << (lpm ? "true" : "false") << ", \"nsample\": " << nsample << ", \"seed\": " << seed
+     << "\", \"lpm\": " << (lpmUsed ? "true" : "false") << ", \"nsample\": " << nsample << ", \"seed\": " << seed
      << ", \"kcut_MeV\": " << kcut / MeV << ", \"angular_generator\": \""
      << (model->GetAngularDistribution() ? model->GetAngularDistribution()->GetName() : "none")
      << "\", \"model_low_limit_MeV\": " << model->LowEnergyLimit() / MeV << ", \"materials\": {";
