@@ -17,9 +17,10 @@ libstdc++'s std::sort order, segmented scans, connected components and a host-op
     scans          segmented: segmented inclusive scans (associative_scan) for any associative combination
     graph          closure, components: connected components of small dense graphs by matrix squaring
     audit          host_operations, check_device_only: no host callbacks, infeed or outfeed in a traced program
+    pulses         pulse_sum: superposed tabulated pulses on lanes at query times (XLA form or a Pallas kernel)
 
 The GPU command-buffer settings per workflow are hepsimkernels.devloops (next to hepsimkernels.determinism).
 Submodules are imported on use. shapes, capacity, compile_cache, budget and audit need no JAX; hoist, csr and rng
-import it on first use (rng's keyed streams only with xp=jax.numpy); lanes, sums, stdsort, scans and graph import it
-at load.
+import it on first use (rng's keyed streams only with xp=jax.numpy); lanes, sums, stdsort, scans, graph and pulses
+import it at load.
 """

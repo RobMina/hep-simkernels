@@ -1,0 +1,206 @@
+"""Superposed tabulated pulses on lanes: each lane's pulses summed at its query times, as one Pallas (Triton) kernel
+per block of lanes or as the XLA form.
+
+A lane holds up to `cap` pulses (slots), in start-time order. Pulse i starts at t_i; its template is interpolated
+between rows k_i and k_i + 1 of a float32 table [rows, bins] with weights a_i and b_i, and it carries an echo of the
+same template delayed by d_i and scaled by s_i:
+
+    v_i(q) = a_i (T[k_i, x] + s_i T[k_i, y]) + b_i (T[k_i + 1, x] + s_i T[k_i + 1, y])
+
+with x the template bin of q - t_i and y that of q - t_i - d_i (bin width 1 / rate, the template's zero at bins / 2).
+Pulse i counts at query q when its slot is valid, q > t_i - lookback and (optionally) i >= first. The lane value is
+scale * sum_i v_i(q).
+
+Bins are formed as the drift-chamber electronics this comes from forms them:
+
+  * explicit queries q [lanes, Q]: x = int32(clip(float32((q - t) * rate + bins / 2), 0, bins - 1)), and y the same
+    with float32(d * rate) subtracted from that float32 value;
+  * lattice queries (lattice=m, an integer bin stride): the query j of a lane sits m * (j + offset) bins after the
+    lane's origin, x = int32(clip(floor((origin - t) * rate + bins / 2) + m * (j + offset), 0, bins - 1)) and y with
+    floor((origin - t) * rate + bins / 2 - d * rate). The validity cut still uses q.
+
+The products are float32 (table, weights and echo scale are float32); the sum and the scale are in `dtype` (the float
+type of t by default). The kernel adds the pulses in slot order and XLA in its own reduction order. With a float64
+sum of float32 products the two agree bit for bit as long as a lane's partial sums stay exact in float64, which holds
+when its products span less than about 2^29 in magnitude; a template whose tail decays further (as the benchmark's
+does) makes them agree to float64 rounding instead. With a float32 sum they agree to float32 rounding.
+
+The kernel loops each block of lanes from its smallest `first` to its last pulse that starts before the block's last
+query, so it costs the live pulses only, not the padded slots; it needs no ordering of the slots for correctness.
+
+impl: "xla" (the reference, any backend), "pallas" (the Triton kernel, NVIDIA CUDA only) or "interpret" (the kernel
+under the Pallas interpreter, for tests on CPU). default_impl() reads <PREFIX>_PULSE_KERNEL: xla (the default),
+pallas, or auto (pallas on a CUDA backend where a probe kernel compiles, xla elsewhere); provenance() records it.
+"""
+import jax
+import jax.numpy as jnp
+from jax import lax
+
+from .. import settings
+
+IMPLS = ("xla", "pallas", "interpret")
+LANE_BUDGET = 4096        # block lanes x padded queries per program (the accumulator size)
+_PALLAS = {}
+
+
+def cuda_backend():
+    """True when the default JAX device is an NVIDIA GPU under CUDA (the only platform the Triton kernel targets)."""
+    try:
+        d = jax.devices()[0]
+        return d.platform == "gpu" and "cuda" in str(getattr(d.client, "platform_version", "")).lower()
+    except Exception:
+        return False
+
+
+def pallas_available():
+    """Whether a small pulse sum compiles and runs as a Triton kernel on this device (checked once; the failure is
+    kept for provenance)."""
+    if "ok" not in _PALLAS:
+        try:
+            t = jnp.array([[0.0, 5.0]] * 4, jnp.float32)
+            one = jnp.ones((4, 2), jnp.float32)
+            z = jnp.zeros((4, 2), jnp.int32)
+            q = jnp.array([[1.0, 10.0]] * 4, jnp.float32)
+            table = jnp.arange(16, dtype=jnp.float32).reshape(2, 8)
+            args = (t, one, z, one, one, one, jnp.ones((4, 2), bool), q, jnp.ones(4, jnp.float32), table)
+            kw = dict(rate=1.0, bins=8, lookback=1.0)
+            a = pulse_sum(*args, impl="pallas", **kw)
+            b = pulse_sum(*args, impl="xla", **kw)
+            _PALLAS["ok"] = bool(jnp.all(a == b))
+            _PALLAS["error"] = None if _PALLAS["ok"] else "probe kernel gave other values than the XLA form"
+        except Exception as e:      # noqa: BLE001 (any lowering or compile failure means: use the XLA path)
+            _PALLAS["ok"], _PALLAS["error"] = False, f"{type(e).__name__}: {str(e)[:200]}"
+    return _PALLAS["ok"]
+
+
+def default_impl():
+    """Implementation for callers that do not force one: <PREFIX>_PULSE_KERNEL=xla (default), pallas, or auto."""
+    v = (settings.get("PULSE_KERNEL", "xla") or "").strip().lower() or "xla"
+    if v == "auto":
+        return "pallas" if cuda_backend() and pallas_available() else "xla"
+    if v not in ("xla", "pallas"):
+        raise ValueError(f"{settings.name('PULSE_KERNEL')} must be xla, pallas or auto, not {v!r}")
+    return v
+
+
+def provenance():
+    """Pulse-sum implementation record: the setting, the resolved implementation, whether the backend is CUDA and, if
+    the kernel was probed, why it is unavailable."""
+    return {"setting": settings.get("PULSE_KERNEL", "xla"), "impl": default_impl(), "cuda": cuda_backend(),
+            "pallas_error": _PALLAS.get("error")}
+
+
+def pulse_sum(t, d, k, a, b, s, valid, q, scale, table, *, rate, bins, lookback, first=None, lattice=None,
+              origin=None, offset=0, dtype=None, impl=None):
+    """Lane values [lanes, Q] of the superposed pulses (module doc).
+
+    t, d [lanes, cap] (float), k [lanes, cap] (int, template row; k + 1 must be a row too), a, b, s [lanes, cap]
+    (float32), valid [lanes, cap] (bool), q [lanes, Q] (float), scale [lanes], table [rows, bins] (float32); rate,
+    bins, lookback: Python numbers. first [lanes] (int) or None; lattice: an integer bin stride or None; origin
+    [lanes] (lattice queries; default q[:, 0]); offset: int (may be traced). dtype: the sum's float type (default
+    t.dtype). impl: None (default_impl()), "xla", "pallas" or "interpret"."""
+    impl = default_impl() if impl is None else impl
+    if impl not in IMPLS:
+        raise ValueError(f"pulse_sum impl must be one of {IMPLS}, not {impl!r}")
+    dtype = t.dtype if dtype is None else jnp.dtype(dtype)
+    if impl == "xla":
+        return _xla(t, d, k, a, b, s, valid, q, scale, table, rate, bins, lookback, first, lattice, origin, offset,
+                    dtype)
+    return _kernel_call(t, d, k, a, b, s, valid, q, scale, table, rate, bins, lookback, first, lattice, origin,
+                        offset, dtype, impl == "interpret")
+
+
+def _xla(t, d, k, a, b, s, valid, q, scale, T, rate, bins, lookback, first, lattice, origin, offset, dtype):
+    if lattice is None:
+        u = ((q[:, None, :] - t[:, :, None]) * rate + bins / 2.).astype(jnp.float32)
+        ix = jnp.clip(u, 0, bins - 1).astype(jnp.int32)
+        ir = jnp.clip(u - (d * rate).astype(jnp.float32)[:, :, None], 0, bins - 1).astype(jnp.int32)
+    else:
+        origin = q[:, 0] if origin is None else origin
+        u = (origin[:, None] - t) * rate + bins / 2.
+        stride = (jnp.arange(q.shape[1]) + offset) * lattice
+        ix = jnp.clip(jnp.floor(u)[:, :, None] + stride, 0, bins - 1).astype(jnp.int32)
+        ir = jnp.clip(jnp.floor(u - d * rate)[:, :, None] + stride, 0, bins - 1).astype(jnp.int32)
+    kk = k[:, :, None]
+    v = a[:, :, None] * (T[kk, ix] + s[:, :, None] * T[kk, ir]) + b[:, :, None] * (T[kk + 1, ix] + s[:, :, None] * T[kk + 1, ir])
+    ok = valid[:, :, None] & (t[:, :, None] - lookback < q[:, None, :])
+    if first is not None:
+        ok &= (jnp.arange(t.shape[1])[None, :] >= first[:, None])[:, :, None]
+    v = jnp.sum(jnp.where(ok, v, 0).astype(dtype), axis=1)
+    v *= scale[:, None]
+    return v
+
+
+def _pow2(n):
+    return 1 << max(int(n) - 1, 0).bit_length()
+
+
+def _kernel_call(t, d, k, a, b, s, valid, q, scale, table, rate, bins, lookback, first, lattice, origin, offset,
+                 dtype, interpret):
+    from jax.experimental import pallas as pl
+    n, cap = t.shape
+    nq = q.shape[1]
+    qp, cp = _pow2(nq), _pow2(cap)
+    block = max(16, min(128, LANE_BUDGET // qp))
+    npad = -(-max(n, 1) // block) * block
+    lo = jnp.zeros(n, jnp.int32) if first is None else jnp.maximum(first, 0).astype(jnp.int32)
+    slot = jnp.arange(cap, dtype=jnp.int32)[None, :]
+    live = valid & (t - lookback < jnp.max(q, axis=1)[:, None])
+    hi = jnp.max(jnp.where(live, slot + 1, 0), axis=1).astype(jnp.int32)
+
+    def slots(x, v=0):       # [lanes, cap] -> [cap_pad, lanes_pad]
+        return jnp.pad(x, ((0, npad - n), (0, cp - cap)), constant_values=v).T
+
+    def lanes(x, v=0):
+        return jnp.pad(x, (0, npad - n), constant_values=v)
+
+    qq = jnp.pad(q, ((0, npad - n), (0, qp - nq))).T
+    org = q[:, 0] if origin is None else origin
+    ops = [lanes(lo), lanes(hi), slots(t), slots(d), slots(k.astype(jnp.int32)), slots(a), slots(b), slots(s),
+           slots(valid.astype(jnp.int32)), qq, lanes(org.astype(t.dtype)), lanes(scale.astype(dtype)),
+           jnp.full((block,), offset, jnp.int32), table.reshape(-1)]
+    l1 = pl.BlockSpec((block,), lambda i: (i,))
+    c2 = pl.BlockSpec((cp, block), lambda i: (0, i))
+    q2 = pl.BlockSpec((qp, block), lambda i: (0, i))
+    specs = [l1, l1, c2, c2, c2, c2, c2, c2, c2, q2, l1, l1, pl.BlockSpec((block,), lambda i: (0,)),
+             pl.BlockSpec((table.size,), lambda i: (0,))]
+    body = _make_kernel(rate, bins, lookback, lattice, qp, dtype)   # as given: the XLA form's promotions
+    out = pl.pallas_call(body, grid=(npad // block,), in_specs=specs, out_specs=q2,
+                         out_shape=jax.ShapeDtypeStruct((qp, npad), dtype), interpret=interpret)(*ops)
+    return out[:nq, :n].T
+
+
+def _make_kernel(rate, bins, lookback, lattice, qp, dtype):
+    nb = int(bins)
+    def kernel(lo_ref, hi_ref, t_ref, d_ref, k_ref, a_ref, b_ref, s_ref, v_ref, q_ref, org_ref, sc_ref, off_ref,
+               tab_ref, o_ref):
+        lo, hi = lo_ref[...], hi_ref[...]
+        q = q_ref[...]                                   # [qp, block]
+        if lattice is not None:
+            j = lax.broadcasted_iota(jnp.int32, q.shape, 0)
+            stride = (j + off_ref[...][None, :]) * lattice
+            org = org_ref[...]
+
+        def body(i, acc):
+            ti, di = t_ref[i, :], d_ref[i, :]
+            if lattice is None:
+                u = ((q - ti[None, :]) * rate + bins / 2.).astype(jnp.float32)
+                ix = jnp.clip(u, 0, bins - 1).astype(jnp.int32)
+                ir = jnp.clip(u - (di * rate).astype(jnp.float32)[None, :], 0, bins - 1).astype(jnp.int32)
+            else:
+                u = (org - ti) * rate + bins / 2.
+                ix = jnp.clip(jnp.floor(u)[None, :] + stride, 0, bins - 1).astype(jnp.int32)
+                ir = jnp.clip(jnp.floor(u - di * rate)[None, :] + stride, 0, bins - 1).astype(jnp.int32)
+            row = (k_ref[i, :] * nb)[None, :]
+            si, ai, bi = s_ref[i, :][None, :], a_ref[i, :][None, :], b_ref[i, :][None, :]
+            g = lambda idx: tab_ref[idx]
+            v = ai * (g(row + ix) + si * g(row + ir)) + bi * (g(row + nb + ix) + si * g(row + nb + ir))
+            use = (v_ref[i, :] != 0) & (i >= lo) & (i < hi)
+            ok = use[None, :] & (ti[None, :] - lookback < q)
+            return acc + jnp.where(ok, v, 0).astype(dtype)
+
+        start = jnp.min(lo)
+        stop = jnp.maximum(jnp.max(hi), start)
+        acc = lax.fori_loop(start, stop, body, jnp.zeros(q.shape, dtype))
+        o_ref[...] = acc * sc_ref[...][None, :]
+    return kernel
