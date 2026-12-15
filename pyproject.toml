@@ -15,7 +15,9 @@ requires-python = ">=3.10"
 dependencies = ["numpy", "hep-simlib"]
 
 [project.optional-dependencies]
-jax = ["jax"]
+# JAX floor: the oldest release CI tests (the floor job, ci/requirements-floor.txt); the twins need jax, NumPy alone runs
+# the references.
+jax = ["jax>=0.6.2"]
 test = ["pytest", "scipy", "hep-simbench @ git+https://github.com/RobMina/hep-simbench.git@5d3eab140474f29301269df19bebec0cd387a261"]
 
 [tool.setuptools.packages.find]

@@ -7,6 +7,12 @@ y = 0). Positions outside every map are reported as not covered (B = 0 there), s
 vacuum. Inside a map the interpolation is trilinear with half-open cells (ehelix.grid_field); the closed upper faces
 of a map are interpolated in the last cell. The whole bank is multiplied by one scale factor.
 
+ToroidalMap is the axisymmetric case (a magnetic horn): a purely azimuthal field B = B_phi(r, z) phi_hat stored as
+r B_phi on an (r, z) grid. r B_phi is smooth (constant between conductors, zero on the axis), so its bilinear
+interpolation divided by r keeps the 1/r shape of the field between conductors exact. Positions outside the grid are
+not covered (B = 0 there); the whole map is multiplied by one scale (the current relative to the map's current, its
+sign the polarity).
+
 Units: positions in mm, fields in T. Experiment configuration (which maps, their order, the scale) is the caller's.
 """
 from pathlib import Path
@@ -16,6 +22,7 @@ import numpy as np
 from . import ehelix
 
 REFLECT_Y = "extendY flip=By"      # G4BL header token of a map stored for y >= 0 with B_y odd in y
+MU0_2PI = 2e-4                     # mu0 / (2 pi) [T mm / A]: r B_phi of a line current I is MU0_2PI I
 
 
 def reflects_y(header_path):
@@ -134,3 +141,113 @@ class FieldBank:
         """The device twin (field_jax.FieldBank) of the same maps and scale, floats in dtype (None: JAX default)."""
         from . import field_jax
         return field_jax.FieldBank(self.raw, self.scale, dtype)
+
+
+def axis_r2(dtype):
+    """r^2 [mm^2] at or below which a ToroidalMap takes a position as on the axis (B = 0): sqrt of the smallest
+    normal number of dtype (about 1e-19 in float32, 1e-154 in float64), so that the 1 / r^2 of the field and of its
+    derivatives stays finite (B there is the map's value at r < 3e-10 mm, of no physical consequence)."""
+    return float(np.sqrt(np.finfo(dtype).tiny))
+
+
+def toroidal_grid(z, r, rb):
+    """Checked (z (nz,), r (nr,), rb (nz, nr)) of a ToroidalMap as float64 arrays and the bound of |B| [T] of the
+    unscaled map. z: uniform, increasing [mm]; r: strictly increasing, r[0] >= 0 [mm]; rb: r B_phi [T mm], finite.
+
+    The bilinear interpolant of rb divided by r is, on each cell, monotone in r at fixed z and linear in z at fixed r,
+    so |B| on the cell is largest at one of its corners: the bound is the largest |rb| / r over the nodes with r > 0
+    (times 1 + 1e-12, the float64 rounding; a float32 evaluation can exceed it by about 1e-7 relative). A node on the axis (r = 0) with rb != 0 makes B unbounded near the axis (inf)."""
+    z, r, rb = np.asarray(z, float), np.asarray(r, float), np.asarray(rb, float)
+    if z.ndim != 1 or r.ndim != 1 or z.size < 2 or r.size < 2 or rb.shape != (z.size, r.size):
+        raise ValueError("toroidal map needs z (nz >= 2,), r (nr >= 2,) and rb (nz, nr)")
+    if not (np.all(np.isfinite(z)) and np.all(np.isfinite(r)) and np.all(np.isfinite(rb))):
+        raise ValueError("toroidal map must be finite")
+    dz = np.diff(z)
+    if np.any(dz <= 0) or np.ptp(dz) > 1e-9 * abs(dz[0]) * z.size:
+        raise ValueError("toroidal map z grid must be uniform and increasing")
+    if r[0] < 0 or np.any(np.diff(r) <= 0):
+        raise ValueError("toroidal map r grid must be strictly increasing from r >= 0")
+    on_axis = r == 0
+    if np.any(rb[:, on_axis] != 0):
+        bound = np.inf
+    else:
+        bound = float(np.max(np.abs(rb[:, ~on_axis]) / r[~on_axis], initial=0.0)) * (1 + 1e-12)
+    return z, r, rb, bound
+
+
+def ideal_toroid(z_lo, z_hi, r_in, r_out, current_a, dz=10.0, dr=0.5, r_max=None):
+    """(z, r, rb) of an ideal horn for tests and examples: rb = MU0_2PI current_a at the nodes with r_in < r < r_out and
+    z_lo < z < z_hi, zero at the others (no conductor thickness); grid steps dz, dr [mm] from r = 0 to r_max (default
+    2 r_out) and 5 dz past each end. The interpolated field is exactly B_phi = MU0_2PI current_a / r in the cells
+    whose nodes are all inside (r_in + dr <= r <= r_out - dr and z_lo + dz <= z <= z_hi - dz with the bounds on
+    nodes) and ramps over one cell at each conductor and end."""
+    r_max = 2 * r_out if r_max is None else r_max
+    z = z_lo - 5 * dz + dz * np.arange(int(round((z_hi - z_lo) / dz)) + 11)
+    r = dr * np.arange(int(round(r_max / dr)) + 1)
+    inside = (z[:, None] > z_lo) & (z[:, None] < z_hi) & (r[None] > r_in) & (r[None] < r_out)
+    return z, r, np.where(inside, MU0_2PI * current_a, 0.0)
+
+
+class ToroidalMap:
+    """Axisymmetric azimuthal field from r B_phi on an (r, z) grid (see the module docstring); the axis is z.
+
+    z (nz,): uniform grid [mm]; r (nr,): increasing radii [mm], r[0] >= 0 (r[0] = 0 covers the axis); rb (nz, nr):
+    r B_phi [T mm] at scale 1; scale: one factor (e.g. the current over the map's current). Inside the closed box
+    z[0] <= z <= z[-1], r[0] <= r <= r[-1] the value is bilinear in (r, z) with half-open cells (closed upper faces
+    in the last cell) and B = scale rb(r, z) phi_hat / r, zero on the axis (r^2 <= axis_r2); outside, B = 0 and not
+    covered.
+
+    Attributes: z, r, rb, scale, max_field_unscaled_t (toroidal_grid's bound of the unscaled map) and max_field_t
+    (|scale| times it, inf for a map with field on the axis)."""
+
+    def __init__(self, z, r, rb, scale=1.0):
+        if not np.isfinite(scale):
+            raise ValueError("field scale must be finite")
+        self.z, self.r, self.rb, self.max_field_unscaled_t = toroidal_grid(z, r, rb)
+        self.scale = float(scale)
+        self.max_field_t = (np.inf if not np.isfinite(self.max_field_unscaled_t)
+                            else abs(self.scale) * self.max_field_unscaled_t)
+        self._dz = self.z[1] - self.z[0]
+        self._gmax_z = np.nextafter(float(self.z.size - 1), 0)
+
+    def evaluate(self, x):
+        """(B (N, 3) [T], covered (N,)) at positions x (N, 3) [mm]."""
+        x = np.asarray(x, dtype=float)
+        if x.ndim != 2 or x.shape[1] != 3 or not np.all(np.isfinite(x)):
+            raise ValueError("positions must be finite N by 3")
+        r2 = x[:, 0] ** 2 + x[:, 1] ** 2
+        on = r2 > axis_r2(np.float64)
+        rr = np.sqrt(r2)
+        covered = (x[:, 2] >= self.z[0]) & (x[:, 2] <= self.z[-1]) & (rr >= self.r[0]) & (rr <= self.r[-1])
+        u = np.clip((x[:, 2] - self.z[0]) / self._dz, 0, self._gmax_z)
+        iz = np.minimum(np.floor(u).astype(int), self.z.size - 2)
+        fz = u - iz
+        ir = np.clip(np.searchsorted(self.r, rr, side="right") - 1, 0, self.r.size - 2)
+        r0, r1 = self.r[ir], self.r[ir + 1]
+        fr = np.clip((rr - r0) / (r1 - r0), 0, 1)
+        rb = self.rb
+        v = ((1 - fz) * ((1 - fr) * rb[iz, ir] + fr * rb[iz, ir + 1])
+             + fz * ((1 - fr) * rb[iz + 1, ir] + fr * rb[iz + 1, ir + 1]))
+        v = np.where(covered & on, v, 0.0) / np.where(on, r2, 1.0)
+        b = np.stack([-x[:, 1] * v, x[:, 0] * v, np.zeros_like(v)], axis=1)
+        return self.scale * b, covered
+
+    def safety(self, x):
+        """Lower bound [mm] of the distance to uncovered space (zero outside the map): the clearance to the end planes
+        and to the radial limits (r[0] only when it is above the axis)."""
+        x = np.asarray(x, dtype=float)
+        if x.ndim != 2 or x.shape[1] != 3 or not np.all(np.isfinite(x)):
+            raise ValueError("positions must be finite N by 3")
+        rr = np.hypot(x[:, 0], x[:, 1])
+        c = np.minimum(np.minimum(x[:, 2] - self.z[0], self.z[-1] - x[:, 2]), self.r[-1] - rr)
+        if self.r[0] > 0:
+            c = np.minimum(c, rr - self.r[0])
+        return np.nextafter(np.maximum(c, 0.0), 0.0)
+
+    def __call__(self, x):
+        return self.evaluate(x)[0]
+
+    def device(self, dtype=None):
+        """The device twin (field_jax.ToroidalMap) of the same map and scale, floats in dtype (None: JAX default)."""
+        from . import field_jax
+        return field_jax.ToroidalMap(self.z, self.r, self.rb, self.scale, dtype)
