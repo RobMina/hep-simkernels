@@ -19,14 +19,17 @@ Bins are formed as the drift-chamber electronics this comes from forms them:
     lane's origin, x = int32(clip(floor((origin - t) * rate + bins / 2) + m * (j + offset), 0, bins - 1)) and y with
     floor((origin - t) * rate + bins / 2 - d * rate). The validity cut still uses q.
 
-The products are float32 (table, weights and echo scale are float32); the sum and the scale are in `dtype` (the float
-type of t by default). The kernel adds the pulses in slot order and XLA in its own reduction order. With a float64
+The products are float32 (table, weights and echo scale are float32); the sum is in `dtype` (the float type of t by
+default) and the result in the promoted type of `dtype` and the scale's type, as jnp promotes `sum * scale`; origin
+and queries promote with t as written above. The kernel adds the pulses in slot order and XLA in its own reduction order. With a float64
 sum of float32 products the two agree bit for bit as long as a lane's partial sums stay exact in float64, which holds
 when its products span less than about 2^29 in magnitude; a template whose tail decays further (as the benchmark's
 does) makes them agree to float64 rounding instead. With a float32 sum they agree to float32 rounding.
 
-The kernel loops each block of lanes from its smallest `first` to its last pulse that starts before the block's last
-query, so it costs the live pulses only, not the padded slots; it needs no ordering of the slots for correctness.
+The kernel loops each block of lanes from its smallest `first` to its last valid pulse with t - lookback before the
+lane's last (non-NaN) query, so it costs the live pulses only, not the padded slots; it needs no ordering of the
+slots for correctness. It reads the table rows of every slot in that range, so it maps the row of an invalid slot to
+row 0 and clamps every row to [0, rows - 2]: invalid slots may hold any k.
 
 impl: "xla" (the reference, any backend), "pallas" (the Triton kernel, NVIDIA CUDA only) or "interpret" (the kernel
 under the Pallas interpreter, for tests on CPU). default_impl() reads <PREFIX>_PULSE_KERNEL: xla (the default),
@@ -57,6 +60,16 @@ def pallas_available():
     kept for provenance)."""
     if "ok" not in _PALLAS:
         try:
+            with jax.ensure_compile_time_eval():     # a probe first reached inside a jit trace still runs eagerly
+                return _probe()
+        except jax.errors.ConcretizationTypeError:
+            return False                            # traced after all: not cached, the next eager call probes
+    return _PALLAS["ok"]
+
+
+def _probe():
+    if "ok" not in _PALLAS:
+        try:
             t = jnp.array([[0.0, 5.0]] * 4, jnp.float32)
             one = jnp.ones((4, 2), jnp.float32)
             z = jnp.zeros((4, 2), jnp.int32)
@@ -68,6 +81,8 @@ def pallas_available():
             b = pulse_sum(*args, impl="xla", **kw)
             _PALLAS["ok"] = bool(jnp.all(a == b))
             _PALLAS["error"] = None if _PALLAS["ok"] else "probe kernel gave other values than the XLA form"
+        except jax.errors.ConcretizationTypeError:
+            raise                   # a trace, not the device: never cached as unavailable
         except Exception as e:      # noqa: BLE001 (any lowering or compile failure means: use the XLA path)
             _PALLAS["ok"], _PALLAS["error"] = False, f"{type(e).__name__}: {str(e)[:200]}"
     return _PALLAS["ok"]
@@ -103,6 +118,8 @@ def pulse_sum(t, d, k, a, b, s, valid, q, scale, table, *, rate, bins, lookback,
     if impl not in IMPLS:
         raise ValueError(f"pulse_sum impl must be one of {IMPLS}, not {impl!r}")
     dtype = t.dtype if dtype is None else jnp.dtype(dtype)
+    if t.shape[1] == 0 or q.shape[1] == 0:
+        return jnp.zeros((t.shape[0], q.shape[1]), jnp.result_type(dtype, scale.dtype))
     if impl == "xla":
         return _xla(t, d, k, a, b, s, valid, q, scale, table, rate, bins, lookback, first, lattice, origin, offset,
                     dtype)
@@ -145,7 +162,7 @@ def _kernel_call(t, d, k, a, b, s, valid, q, scale, table, rate, bins, lookback,
     npad = -(-max(n, 1) // block) * block
     lo = jnp.zeros(n, jnp.int32) if first is None else jnp.maximum(first, 0).astype(jnp.int32)
     slot = jnp.arange(cap, dtype=jnp.int32)[None, :]
-    live = valid & (t - lookback < jnp.max(q, axis=1)[:, None])
+    live = valid & (t - lookback < jnp.nanmax(q, axis=1)[:, None])
     hi = jnp.max(jnp.where(live, slot + 1, 0), axis=1).astype(jnp.int32)
 
     def slots(x, v=0):       # [lanes, cap] -> [cap_pad, lanes_pad]
@@ -156,21 +173,23 @@ def _kernel_call(t, d, k, a, b, s, valid, q, scale, table, rate, bins, lookback,
 
     qq = jnp.pad(q, ((0, npad - n), (0, qp - nq))).T
     org = q[:, 0] if origin is None else origin
-    ops = [lanes(lo), lanes(hi), slots(t), slots(d), slots(k.astype(jnp.int32)), slots(a), slots(b), slots(s),
-           slots(valid.astype(jnp.int32)), qq, lanes(org.astype(t.dtype)), lanes(scale.astype(dtype)),
+    row = jnp.clip(jnp.where(valid, k, 0), 0, table.shape[0] - 2).astype(jnp.int32)   # in-table reads only
+    out_dtype = jnp.result_type(dtype, scale.dtype)
+    ops = [lanes(lo), lanes(hi), slots(t), slots(d), slots(row), slots(a), slots(b), slots(s),
+           slots(valid.astype(jnp.int32)), qq, lanes(org), lanes(scale),
            jnp.full((block,), offset, jnp.int32), table.reshape(-1)]
     l1 = pl.BlockSpec((block,), lambda i: (i,))
     c2 = pl.BlockSpec((cp, block), lambda i: (0, i))
     q2 = pl.BlockSpec((qp, block), lambda i: (0, i))
     specs = [l1, l1, c2, c2, c2, c2, c2, c2, c2, q2, l1, l1, pl.BlockSpec((block,), lambda i: (0,)),
              pl.BlockSpec((table.size,), lambda i: (0,))]
-    body = _make_kernel(rate, bins, lookback, lattice, qp, dtype)   # as given: the XLA form's promotions
+    body = _make_kernel(rate, bins, lookback, lattice, qp, dtype, out_dtype)   # as given: the XLA form's promotions
     out = pl.pallas_call(body, grid=(npad // block,), in_specs=specs, out_specs=q2,
-                         out_shape=jax.ShapeDtypeStruct((qp, npad), dtype), interpret=interpret)(*ops)
+                         out_shape=jax.ShapeDtypeStruct((qp, npad), out_dtype), interpret=interpret)(*ops)
     return out[:nq, :n].T
 
 
-def _make_kernel(rate, bins, lookback, lattice, qp, dtype):
+def _make_kernel(rate, bins, lookback, lattice, qp, dtype, out_dtype):
     nb = int(bins)
     def kernel(lo_ref, hi_ref, t_ref, d_ref, k_ref, a_ref, b_ref, s_ref, v_ref, q_ref, org_ref, sc_ref, off_ref,
                tab_ref, o_ref):
@@ -202,5 +221,5 @@ def _make_kernel(rate, bins, lookback, lattice, qp, dtype):
         start = jnp.min(lo)
         stop = jnp.maximum(jnp.max(hi), start)
         acc = lax.fori_loop(start, stop, body, jnp.zeros(q.shape, dtype))
-        o_ref[...] = acc * sc_ref[...][None, :]
+        o_ref[...] = (acc * sc_ref[...][None, :]).astype(o_ref.dtype)
     return kernel

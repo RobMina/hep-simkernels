@@ -13,7 +13,8 @@ registers. `bench.py` times both on synthetic lanes and checks that they agree.
 | `sparse_lattice` | 8, 64 | 8 | lattice (stride 5 bins), first slot 0-2 |
 
 Templates: 24 rows of 4096 bins of a unipolar pulse whose rise and decay vary by row. Each form is compiled once and
-timed warm (median of 21 calls, `block_until_ready`), on 65536 lanes unless `--lanes` says otherwise.
+timed warm (median of 21 calls, `block_until_ready`), on 65536 lanes unless `--lanes` says otherwise (the MIG pilot
+records used `--lanes 16384`).
 
 ```
 python validation/pulse_sum/bench.py float64 --out record_<device>_float64.json
@@ -30,7 +31,7 @@ python validation/pulse_sum/bench.py float32 --out record_<device>_float32.json
 
 Amendment after the first (pilot) record, before any other: the float64 row first asked for every lane value to be
 identical. That holds only while a lane's float32 products span less than about 2^29, so that their float64 partial
-sums are exact; these templates decay to far smaller values in their tails, and 4-14 % of lane values then differ in
+sums are exact; these templates decay to far smaller values in their tails, and 4-12 % of lane values then differ in
 the last bits (1e-16 of the peak). The row now bounds the difference at float64 rounding.
 
 ## Result (pilot record, `record_mig_float64.json`, `record_mig_float32.json`)

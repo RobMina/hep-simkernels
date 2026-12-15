@@ -1,7 +1,8 @@
 """device.pulses: the Pallas pulse-sum kernel (under the interpreter on CPU, as the Triton kernel on a CUDA GPU) equal
-to the XLA form, bit for bit with a float64 sum and to rounding with a float32 sum, for explicit and lattice queries,
-a first slot, a validity mask that is not a prefix, and lane, slot and query counts that are not powers of two; and
-the implementation setting."""
+to the XLA form (interpreted, bit for bit with a float64 sum; on the GPU to float64 rounding; to float32 rounding with
+a float32 sum), for explicit and lattice queries, a first slot, a validity mask that is not a prefix, any row in
+invalid slots, a sample rate that is not a power of two, mixed input dtypes, empty and single-slot or single-query
+shapes; and the implementation setting."""
 import sys
 from pathlib import Path
 
@@ -35,17 +36,27 @@ def _lanes(dtype, n=200, cap=11, nq=5, seed=3, prefix=True):
                 table=J(rng.normal(0, 1, (ROWS, BINS)), jnp.float32)), rng
 
 
-def _run(impl, x, **kw):
+def _run(impl, x, rate=RATE, **kw):
     return np.asarray(P.pulse_sum(x["t"], x["d"], x["k"], x["a"], x["b"], x["s"], x["valid"], x["q"], x["scale"],
-                                  x["table"], rate=RATE, bins=BINS, lookback=LOOKBACK, impl=impl, **kw))
+                                  x["table"], rate=rate, bins=BINS, lookback=LOOKBACK, impl=impl, **kw))
 
 
-def _check(dtype, a, b):
+def _check(dtype, a, b, exact=True):
+    """a against the XLA result b: float64 bit for bit (interpreted kernel) or to float64 rounding (GPU: the sum order
+    differs, and products spanning more than 2^29 are not summed exactly); float32 to float32 rounding."""
     assert a.shape == b.shape and a.dtype == b.dtype
-    if dtype == jnp.float64:
+    peak = max(1.0, float(np.abs(b).max())) if b.size else 1.0
+    if dtype == jnp.float64 and exact:
         np.testing.assert_array_equal(a, b)
     else:
-        np.testing.assert_allclose(a, b, rtol=0, atol=1e-4 * max(1.0, float(np.abs(b).max())))
+        np.testing.assert_allclose(a, b, rtol=0, atol=(1e-14 if dtype == jnp.float64 else 1e-4) * peak)
+
+
+def _sentinels(x, rng):
+    """Invalid slots hold rows outside the table (-1, rows - 1, a large row): the kernel must not read them."""
+    bad = jnp.asarray(rng.choice([-1, ROWS - 1, 10 ** 6], size=x["k"].shape))
+    x["k"] = jnp.where(x["valid"], x["k"], bad)
+    return x
 
 
 @pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
@@ -74,6 +85,48 @@ def test_interpreted_kernel_matches_xla_lattice(dtype, offset):
     _check(dtype, _run("interpret", x, **kw), _run("xla", x, **kw))
 
 
+@pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
+def test_interpreted_kernel_matches_xla_rate_sentinels(dtype):
+    x, rng = _lanes(dtype, prefix=False)
+    x = _sentinels(x, rng)
+    _check(dtype, _run("interpret", x, rate=0.37), _run("xla", x, rate=0.37))
+
+
+def test_mixed_dtypes():
+    """float32 times with a float64 scale and origin, and a float64 sum of float32 times: the result dtype and values
+    follow the XLA form's promotions."""
+    x, rng = _lanes(jnp.float32, nq=6)
+    x["scale"] = x["scale"].astype(jnp.float64)
+    a, b = _run("interpret", x), _run("xla", x)
+    assert b.dtype == np.float64
+    _check(jnp.float32, a, b)
+    _check(jnp.float64, _run("interpret", x, dtype=jnp.float64), _run("xla", x, dtype=jnp.float64))
+    origin = x["q"][:, 0].astype(jnp.float64) + 0.3
+    kw = dict(lattice=3, origin=origin)
+    _check(jnp.float32, _run("interpret", x, **kw), _run("xla", x, **kw))
+    kw = dict(lattice=3)          # default origin q[:, 0]
+    _check(jnp.float32, _run("interpret", x, **kw), _run("xla", x, **kw))
+
+
+@pytest.mark.parametrize("n,cap,nq", [(0, 11, 5), (40, 1, 5), (40, 11, 1), (40, 0, 5), (40, 11, 0)])
+def test_small_and_empty_shapes(n, cap, nq):
+    x, _ = _lanes(jnp.float64, n=max(n, 1), cap=max(cap, 1), nq=max(nq, 1))
+    x = {k: (v[:n] if v.ndim and k != "table" else v) for k, v in x.items()}
+    for key in ("t", "d", "k", "a", "b", "s", "valid"):
+        x[key] = x[key][:, :cap]
+    x["q"] = x["q"][:, :nq]
+    a, b = _run("interpret", x), _run("xla", x)
+    assert a.shape == b.shape == (n, nq)
+    _check(jnp.float64, a, b)
+
+
+def test_nan_query_keeps_the_other_queries():
+    x, _ = _lanes(jnp.float64)
+    x["q"] = x["q"].at[:, -1].set(jnp.nan)
+    a, b = _run("interpret", x), _run("xla", x)
+    _check(jnp.float64, a[:, :-1], b[:, :-1])
+
+
 def test_empty_lanes_give_zero():
     x, _ = _lanes(jnp.float64)
     x["valid"] = jnp.zeros_like(x["valid"])
@@ -98,9 +151,12 @@ def test_setting(monkeypatch):
 @pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
 def test_triton_kernel_matches_xla(dtype):
     assert P.pallas_available(), P.provenance()
-    x, rng = _lanes(dtype, n=3000, cap=37, nq=9)
-    _check(dtype, _run("pallas", x), _run("xla", x))
+    x, rng = _lanes(dtype, n=3000, cap=37, nq=9, prefix=False)
+    x = _sentinels(x, rng)
+    _check(dtype, _run("pallas", x), _run("xla", x), exact=False)
+    _check(dtype, _run("pallas", x, rate=0.37), _run("xla", x, rate=0.37), exact=False)   # bins: no fused rounding
     origin = x["q"][:, 0]
     x["q"] = origin[:, None] + jnp.arange(9) * 8 / RATE
     kw = dict(lattice=8, origin=origin, first=jnp.asarray(rng.integers(0, 4, 3000)))
-    _check(dtype, _run("pallas", x, **kw), _run("xla", x, **kw))
+    _check(dtype, _run("pallas", x, **kw), _run("xla", x, **kw), exact=False)
+    _check(dtype, _run("pallas", x, rate=0.37, **kw), _run("xla", x, rate=0.37, **kw), exact=False)
