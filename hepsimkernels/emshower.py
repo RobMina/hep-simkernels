@@ -13,11 +13,14 @@ the `x0` and `rm` lengths the caller passes (any unit, the same for both).
   R_C, tail radius R_T and core fraction p functions of tau = t / t_max, ln E and Z. Each component's fraction
   inside radius r is r^2 / (r^2 + R^2) (radial_containment), so its quantile q sits at R sqrt(q / (1 - q)).
 * shower_profile: the profile integrated over n_long equal depth bins to a depth that holds the shower (by default
-  (a + 3.5 sqrt(a) + 2) / b, the tail beyond it added to the last bin; with `containment` eps, the (1 - eps)
-  quantile and the kept part renormalised), with the lateral parameters at each bin's centre. Options: an on-axis
-  head of E_c per X0 over the first `head_x0` X0 of non-photon showers (the primary's own ionisation before the
-  shower develops, at most half the energy, counted as core) and scale factors of the two radii and the core
-  fraction; all neutral at their defaults.
+  (a + 3.5 sqrt(a) + 2) / b, the tail beyond it added to the last bin; with `containment` eps, the smaller of
+  that and the (1 - eps) quantile (Wilson-Hilferty), the kept part renormalised), with the lateral parameters at
+  each bin's centre. Options: a head of E_c per X0 over the first `head_x0` X0 of non-photon showers (the
+  primary's own ionisation before the shower develops, at most half the energy; counted as core, so spread with
+  R_core rather than placed on the axis) and scale factors of the two radii and the core fraction; all neutral at
+  their defaults. The lateral tau = t / t_max uses this module's (PDG) t_max, which is later than Grindhammer and
+  Peters' own fitted maximum, and is not limited to their fitted range: at low E / E_c the deepest bins reach large
+  tau, where the tail radius grows to tens of R_M; cap it with `r_cap` where that matters.
 * radial_quadrature: radii and weights of a fixed radial quadrature of each bin (equal-probability midpoints of
   each component), for a mean deposit at fixed shape.
 * profile_points: points drawn from a profile at given uniforms (depth from the binned longitudinal CDF, core or
@@ -36,9 +39,13 @@ continued fraction, so the runtime needs no SciPy) and jax.scipy.special.gammain
 Gradients (device twin): the profile, the points at fixed uniforms and the pieces are differentiable in the energy,
 E_c, b, Z, the t_max shift (scalar or per shower: a per-shower fluctuation of the maximum goes there), the head
 length, the scale factors, x0, rm, the vertex and axis, the piece length, dE/dx and tilt scale. Kinks: the floors
-E / E_c >= 1.0001 and a >= 1.2, the clip of p to [0, 1], the larger of the two end depths, the core/tail and bin
-choices of a point (piecewise constant in the uniforms' cut), and the piece count (piecewise linear in energy).
-The isotropic choice of a piece has no gradient in its fraction.
+E / E_c >= 1.0001 and a >= 1.2, the clip of p to [0, 1], the larger of the two end depths (and, with
+`containment`, the smaller of the default end and the quantile), the core/tail and bin choices of a point
+(piecewise constant in the uniforms' cut), and the piece count (piecewise linear in energy). The transverse frame
+(basis) changes its helper vector where |d_z| crosses 0.9, so off-axis positions and piece directions at fixed
+uniforms jump there as the axis turns (no frame is smooth over the whole sphere). The isotropic choice of a piece
+has no gradient in its fraction. Per-shower arguments: energy, photon, b, z, tmax_shift, head_x0 and the three
+scales may each be a scalar or an array [...] of the showers' shape.
 
 Not a Geant4 model and not validated against Geant4 here: a mean parametrisation for fast, differentiable deposits.
 """
@@ -175,7 +182,8 @@ def _profile(xp, gammainc, energy, ec, z, n_long, photon, b, shift, containment,
         t_q = a * (1.0 - 1.0 / (9.0 * a) + zq / (3.0 * xp.sqrt(a))) ** 3 / b
         t_end = xp.minimum(t_end, xp.maximum(t_q, 1.5 * th))
     edges = t_end[..., None] * xp.linspace(0.0, 1.0, int(n_long) + 1, dtype=dt)
-    G = gammainc(a[..., None], b * edges[..., 1:])                      # [..., nl]; P(a, 0) = 0
+    x_edge = _per_shower(xp, b) * edges[..., 1:]
+    G = gammainc(xp.broadcast_to(a[..., None], x_edge.shape), x_edge)    # [..., nl]; P(a, 0) = 0
     if containment > 0.0:
         G = G / xp.maximum(G[..., -1:], 1e-30)
     G = xp.concatenate([xp.zeros_like(G[..., :1]), G[..., :-1], xp.ones_like(G[..., :1])], axis=-1)
@@ -189,9 +197,9 @@ def _profile(xp, gammainc, energy, ec, z, n_long, photon, b, shift, containment,
     dH = xp.clip(xp.minimum(edges[..., 1:], th_b) - edges[..., :-1], 0.0, None) / th_b
     dF = (1.0 - fh) * dG + fh * dH
     t_mid = 0.5 * (edges[..., 1:] + edges[..., :-1])
-    r_core, r_tail, p_core = _lateral(xp, t_mid, tmax[..., None], energy[..., None], z)
-    r_core, r_tail = r_core * core_scale, r_tail * tail_scale
-    p_core = xp.clip(p_core * core_frac_scale, 0.0, 1.0)
+    r_core, r_tail, p_core = _lateral(xp, t_mid, tmax[..., None], energy[..., None], _per_shower(xp, z))
+    r_core, r_tail = r_core * _per_shower(xp, core_scale), r_tail * _per_shower(xp, tail_scale)
+    p_core = xp.clip(p_core * _per_shower(xp, core_frac_scale), 0.0, 1.0)
     pos = dF > 0
     p_core = xp.where(pos, ((1.0 - fh) * dG * p_core + fh * dH) / xp.where(pos, dF, 1.0), p_core)  # head is core
     return Profile(energy, a, tmax, edges, dF, r_core, r_tail, p_core)
@@ -339,9 +347,10 @@ def radial_quantile(q):
 def shower_profile(energy, ec, z, *, n_long, photon=False, b=B_DEFAULT, tmax_shift=0.0, containment=0.0,
                    head_x0=0.0, core_scale=1.0, tail_scale=1.0, core_frac_scale=1.0):
     """Profile of each shower: energy [...] (MeV; kinetic for e+-, total for photons), the medium's critical energy
-    ec (MeV) and effective Z, n_long equal depth bins. photon: bool [...] or scalar. tmax_shift: X0, scalar or
-    [...]. containment: 0 (the default end depth, tail in the last bin) or eps in (0, 0.5) (end at the (1 - eps)
-    quantile, renormalised). head_x0 (X0), core_scale, tail_scale, core_frac_scale: see the module docstring."""
+    ec (MeV) and effective Z, n_long equal depth bins. photon, b, z, tmax_shift (X0), head_x0 and the scales:
+    scalars or arrays [...]. containment: 0 (the default end depth, tail in the last bin) or eps in (0, 0.5) (end at
+    the smaller of that and the (1 - eps) quantile, renormalised). head_x0 (X0), core_scale, tail_scale,
+    core_frac_scale: see the module docstring."""
     energy, ec, z, b, shift, head_x0, cs, ts, cf = _f64(energy, ec, z, b, tmax_shift, head_x0, core_scale,
                                                          tail_scale, core_frac_scale)
     return _profile(np, _gammainc_np, energy, ec, z, n_long, np.asarray(photon, bool), b, shift, containment,

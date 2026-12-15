@@ -7,7 +7,7 @@ Precision: each function computes in the dtype of its floating inputs (precision
 float32, the device float inside a dprec.jit kernel, else float64). Against the NumPy reference: float64 agrees to
 rounding (the two incomplete gamma functions differ by a few ulp), float32 to float32 rounding; a point whose depth
 uniform falls within rounding of a bin edge's cumulative fraction may land in the neighbouring bin (another core and
-tail radius) in float32. Everything is differentiable at fixed uniforms (emshower: gradients and kinks).
+tail radius) in float32. Differentiable at fixed uniforms except at the kinks emshower lists (gradients and kinks).
 """
 import jax
 import jax.numpy as jnp
@@ -82,6 +82,7 @@ def radial_quadrature(prof, n_rad):
 def profile_points(prof, u_depth, u_core, u_radius, u_phi, *, q_max=1.0, r_cap=None):
     """emshower.profile_points, in the profile's dtype."""
     f = prof.dF.dtype
+    q_max, r_cap = _cast(f, q_max, r_cap)
     return _profile_points(jnp, prof, *_cast(f, u_depth, u_core, u_radius, u_phi), q_max, r_cap)
 
 
@@ -104,7 +105,7 @@ def track_length_pieces(prof, energy, vertex, axis, x0, rm, u, *, length, dedx, 
         raise ValueError("u must hold six uniform arrays")
     f = prof.dF.dtype
     u = _cast(f, *u)
-    energy, vertex, axis, x0, rm, length, dedx, theta0, iso_frac, u_iso = _cast(
-        f, energy, vertex, axis, x0, rm, length, dedx, theta0, iso_frac, u_iso)
+    energy, vertex, axis, x0, rm, length, dedx, theta0, iso_frac, u_iso, q_max, r_cap, min_length, max_length = _cast(
+        f, energy, vertex, axis, x0, rm, length, dedx, theta0, iso_frac, u_iso, q_max, r_cap, min_length, max_length)
     return _pieces(jnp, prof, energy, vertex, axis, x0, rm, u, length, dedx, theta0, iso_frac, u_iso, q_max, r_cap,
                    min_length, max_length)

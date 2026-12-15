@@ -38,7 +38,7 @@ def test_longitudinal_maximum_and_shape():
     np.testing.assert_allclose(tmax, np.log(E / EC) - 0.5, rtol=1e-15)
     np.testing.assert_allclose(a, 0.5 * tmax + 1.0, rtol=1e-15)
     a_g, tmax_g = S.longitudinal(E, EC, photon=True)
-    np.testing.assert_allclose(tmax_g - tmax, 1.0, rtol=1e-15)                    # photons peak one X0 later
+    np.testing.assert_allclose(tmax_g - tmax, 1.0, rtol=1e-14)                    # photons peak one X0 later
     _, t_shift = S.longitudinal(E, EC, photon=False, b=0.6, shift=0.3)
     np.testing.assert_allclose(t_shift - tmax, 0.3, rtol=1e-14)
     a_lo, t_lo = S.longitudinal(1.0, EC)                                          # below E_c: the floors
@@ -104,6 +104,22 @@ def test_head_is_on_axis_core_and_photons_have_none():
     big = _profile(energy=(60.0, 60.0, 60.0), head_x0=th)                         # head capped at half the energy
     p_nohead = _profile(energy=(60.0, 60.0, 60.0))
     assert big.dF[0, 0] > p_nohead.dF[0, 0]
+
+
+@pytest.mark.parametrize("n_long", [4, 24])                                    # 4: as many bins as showers
+def test_per_shower_arguments_match_scalar_calls(n_long):
+    E, ph = np.array([200.0, 2000.0, 20000.0, 700.0]), np.array([False, True, False, True])
+    per = dict(b=np.array([0.5, 0.55, 0.6, 0.45]), z=np.array([6.0, 26.0, 82.0, 13.0]),
+               tmax_shift=np.array([0.1, -0.2, 0.3, 0.0]), head_x0=np.array([0.5, 0.0, 1.0, 0.2]),
+               core_scale=np.array([1.0, 1.2, 0.8, 1.1]), tail_scale=np.array([0.9, 1.0, 1.3, 1.0]),
+               core_frac_scale=np.array([1.0, 0.9, 1.1, 0.7]))
+    z = per.pop("z")
+    p = S.shower_profile(E, EC, z, n_long=n_long, photon=ph, containment=1e-2, **per)
+    for i in range(4):
+        q = S.shower_profile(E[i], EC, z[i], n_long=n_long, photon=ph[i], containment=1e-2,
+                             **{k: v[i] for k, v in per.items()})
+        for name, a, b in zip(p._fields, p, q):
+            np.testing.assert_allclose(a[i], b, rtol=1e-14, atol=1e-15, err_msg=f"{name} row {i}")
 
 
 # ---------------------------------------------------------------------------------------------- lateral

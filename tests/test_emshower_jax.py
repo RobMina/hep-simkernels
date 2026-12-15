@@ -106,7 +106,8 @@ def test_points_and_pieces_twin(dtype):
     for name in ("start", "end", "energy", "depth"):
         r, d = getattr(r_pc, name), np.asarray(getattr(d_pc, name))
         assert d.dtype == dtype, name
-        np.testing.assert_allclose(d[ok], r[ok], rtol=rtol, atol=atol * 50, err_msg=name)   # positions ~ 100s
+        scale = max(1.0, float(np.max(np.abs(r))))                                     # positions reach 1000s
+        np.testing.assert_allclose(d[ok], r[ok], rtol=rtol, atol=atol * scale, err_msg=name)
     np.testing.assert_allclose(np.asarray(d_pc.energy).sum(-1), energy, rtol=10 * rtol)
 
 
