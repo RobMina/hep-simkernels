@@ -1,0 +1,82 @@
+"""Unit tests: the JAX twin of emsc against the NumPy reference: the boundary u_c, the soft and hard cross sections
+(float64, to rounding), the soft and hard samplers (KS), deflections from u in float32, a compound material."""
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+jax = pytest.importorskip("jax")
+from scipy import stats                                                    # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+import jax.numpy as jnp                                                    # noqa: E402
+
+jax.config.update("jax_enable_x64", True)
+from hepsimkernels import emsc as E                                        # noqa: E402
+from hepsimkernels import emsc_jax as EJ                                   # noqa: E402
+from hepsimkernels import materials as M                                   # noqa: E402
+
+MATS = [M.ALUMINIUM, M.COPPER, M.POLYSTYRENE]
+TCUT = 0.2
+T = np.geomspace(1e-3, 1e3, 61)
+
+
+@pytest.fixture(scope="module")
+def tab():
+    return EJ.table(MATS, TCUT)
+
+
+def _lanes(i, positron, t=T):
+    return jnp.full(t.size, i), jnp.full(t.size, positron), jnp.asarray(t, jnp.float64)
+
+
+@pytest.mark.parametrize("positron", [False, True])
+@pytest.mark.parametrize("i", range(len(MATS)))
+def test_tables_match_the_reference(tab, i, positron):
+    m, p, t = _lanes(i, positron)
+    uc = np.asarray(EJ.u_cut(tab, m, p, t))
+    np.testing.assert_allclose(uc, E.u_cut(MATS[i], T, TCUT, positron), rtol=1e-9)
+    uc2 = np.asarray(EJ.u_cut(tab, m, p, t, max_hard_path=0.5))
+    np.testing.assert_allclose(uc2, E.u_cut(MATS[i], T, TCUT, positron, max_hard_path=0.5), rtol=1e-9)
+    s1 = np.asarray(EJ.soft_transport_xsec(tab, m, p, t, jnp.asarray(uc)))
+    np.testing.assert_allclose(s1, E.soft_transport_xsec(MATS[i], T, uc, TCUT, positron), rtol=1e-9)
+    h = np.asarray(EJ.hard_xsec(tab, m, p, t, jnp.asarray(uc)))
+    np.testing.assert_allclose(h, E.hard_xsec(MATS[i], T, uc, TCUT, positron), rtol=1e-9)
+
+
+@pytest.mark.parametrize("positron", [False, True])
+@pytest.mark.parametrize("i,t0", [(0, 1.0), (1, 30.0), (2, 300.0)])
+def test_samplers_match_the_reference(tab, i, t0, positron):
+    n = 20000
+    tt = np.full(n, t0)
+    uc = E.u_cut(MATS[i], tt, TCUT, positron)
+    m, p, tj = _lanes(i, positron, tt)
+    rng = np.random.default_rng(5)
+    soft_ref = E.sample_soft(rng, MATS[i], tt, 2.0, uc, TCUT, positron)
+    soft = np.asarray(EJ.sample_soft(jax.random.PRNGKey(1), tab, m, p, tj, jnp.full(n, 2.0), jnp.asarray(uc)))
+    assert stats.ks_2samp(soft, soft_ref).pvalue > 1e-3
+    u_ref, acc_ref = E.sample_hard(rng, MATS[i], tt, uc, TCUT, positron)
+    u, acc = (np.asarray(x) for x in EJ.sample_hard(jax.random.PRNGKey(2), tab, m, p, tj, jnp.asarray(uc)))
+    assert abs(acc.mean() - acc_ref.mean()) < 5 * np.sqrt(acc_ref.mean() * (1 - acc_ref.mean()) * 2 / n) + 1e-3
+    assert stats.ks_2samp(np.log(u[acc]), np.log(u_ref[acc_ref])).pvalue > 1e-3
+
+
+def test_deflect_keeps_small_angles_in_float32():
+    d = jnp.tile(jnp.array([0.0, 0.0, 1.0], jnp.float32), (1000, 1))
+    u = jnp.full(1000, 1e-9, jnp.float32)                    # theta ~ 4.5e-5 rad: cos rounds to 1 in float32
+    out = EJ.deflect(jax.random.PRNGKey(0), d, u)
+    assert out.dtype == jnp.float32
+    sin = np.hypot(np.asarray(out)[:, 0], np.asarray(out)[:, 1])
+    np.testing.assert_allclose(sin, np.sqrt(1e-9 * (2 - 1e-9)), rtol=1e-3)
+
+
+def test_float32_lanes(tab):
+    t32 = EJ.table(MATS, TCUT, dtype=np.float32)
+    m, p, t = jnp.full(T.size, 2), jnp.zeros(T.size, bool), jnp.asarray(T, jnp.float32)
+    uc = EJ.u_cut(t32, m, p, t)
+    s1 = EJ.soft_transport_xsec(t32, m, p, t, uc)
+    assert uc.dtype == jnp.float32 and s1.dtype == jnp.float32
+    np.testing.assert_allclose(np.asarray(s1), E.soft_transport_xsec(M.POLYSTYRENE, T, np.asarray(uc, float), TCUT),
+                               rtol=2e-4)
