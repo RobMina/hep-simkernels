@@ -45,6 +45,33 @@ element of `materials.ELEMENTS`, both muon signs) is a release asset that `munuc
 a cache (`$HEPSIMK_LIBRARY_CACHE`, else hep-simlib's) and checks against the sha256 in
 `hepsimkernels/data/munuclear_registry.json`.
 
+## Install and requirements
+
+hep-simlib is not on PyPI, so install it first, at the commit the table below gives, then this package:
+
+```bash
+pip install 'hep-simlib @ git+https://github.com/RobMina/hep-simlib.git@b5868350f789f49dfc174110e72d55a40758de67'
+pip install 'hep-simkernels[jax] @ git+https://github.com/RobMina/hep-simkernels.git@<commit>'
+```
+
+- Python 3.10 or later; NumPy alone runs the references.
+- JAX 0.6.2 or later for the device twins (`pip install 'hep-simkernels[jax]'`). CI tests the floor (jax 0.6.2,
+  NumPy 2.2.6, SciPy 1.15.3 on Python 3.10, `ci/requirements-floor.txt`) and the versions in `ci/requirements.txt`
+  (Python 3.12 and later). The device-versus-NumPy tests compare to 1e-13, so CI pins the JAX it tests: another
+  release can move a few of them by rounding.
+
+### hep-simlib pairing
+
+hep-simkernels requires hep-simlib by name and does not pin it, so a project that pins both (mu2e-fastsim, for
+example) keeps its own pair. The table gives, for each range of hep-simkernels `main`, the hep-simlib commit it was
+written against and the one CI tests it with. A pull request that needs a newer hep-simlib moves the pin in
+`.github/workflows/ci.yml` and adds a row here. The `simlib-main` CI job (not required) also runs the tests against
+hep-simlib `main`, so a hep-simlib change that breaks these kernels shows before a project moves its pins.
+
+| hep-simkernels `main` | needs hep-simlib | CI tests with | hep-simlib API used |
+|---|---|---|---|
+| `0f5cbf5` (0.1.0) to now | hep-simlib 0.1.0 (`b586835`) | `b586835` (required jobs); hep-simlib `main` in `simlib-main` (not required) | `library.store` (checked load and save, sidecar manifests), `library.axes.Axis`, `library.registry` (`Registry`, `default_cache`, `release_tag`); `capture.tables` in `validation/g4slab` only |
+
 ## Settings
 
 Environment variables are `<PREFIX>_<KEY>`, with the prefix from `HEPSIMKERNELS_ENV_PREFIX` (default `HEPSIMK`):

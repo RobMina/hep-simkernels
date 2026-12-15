@@ -5,6 +5,7 @@ outputs unchanged by the electron options (SHA-256 of a fixed grid, float64 and 
 here; the 200k-event parity per case is a slow test and a script): loss, exit angle, fates and yields against eslab.
 """
 import hashlib
+import platform
 import sys
 from pathlib import Path
 
@@ -32,7 +33,10 @@ CUTS = {"G4_Al": (0.03411, 0.00099), "G4_W": (0.0814923, 0.00770222)}
 # equal the old float64 outputs rounded to float32 over this whole grid), so the hash below is of the same samples.
 MUON_SHA256 = {"float64": {"5a43f3ec712cf4a397270126c9aad3c900e60b16de04546cdcf2d898d9ab6ff2",    # arm64
                            "31ac62093ec331e1c5058b8b1612b4812ea02ec683dca0654f0d11d0842c6e99"},   # x86-64
-               "float32": {"4915c2e46046d85676b1f63354fe26cbba12d1c4884ef8063238a5701be97496"}}
+               "float32": {"713ef57df5ae535eb33fa8135deeee8fb2af97760aae751bf01cb39a07d27527"}}
+# float32 (2026-12): eloss_jax now computes float32 inputs in float32 throughout (material constants included), so the
+# float32 samples moved by rounding; test_eloss_jax_float32 checks them against float64 statistically. The earlier
+# float32 value was 4915c2e4...; the new one was recorded on x86-64 (float32 math kernels may differ by CPU).
 
 
 def _muon_hashes():
@@ -55,7 +59,10 @@ def test_muon_sampler_is_bit_identical_to_before_the_electron_options():
     if jax.__version__ != "0.11.2" or jax.default_backend() != "cpu":
         pytest.skip("reference hashes recorded with JAX 0.11.2 on CPU")
     h = _muon_hashes()
-    assert h["float32"] in MUON_SHA256["float32"]
+    if platform.machine() in ("x86_64", "AMD64"):
+        assert h["float32"] in MUON_SHA256["float32"]
+    elif h["float32"] not in MUON_SHA256["float32"]:
+        pytest.skip(f"no float32 reference for this CPU: {h['float32']}")
     if h["float64"] not in MUON_SHA256["float64"]:
         pytest.skip(f"no float64 reference for this CPU: {h['float64']}")
 
