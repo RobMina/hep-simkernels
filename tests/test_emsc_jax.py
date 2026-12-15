@@ -85,3 +85,12 @@ def test_float32_lanes(tab, positron):
     np.testing.assert_allclose(np.asarray(s1), ref, rtol=2e-4)
     np.testing.assert_allclose(np.asarray(h), E.hard_xsec(M.POLYSTYRENE, T, np.asarray(uc, float), TCUT, positron),
                                rtol=2e-4)
+
+
+def test_g_has_no_float32_cancellation():
+    # ln(1 + x) - x / (1 + x) cancels near the old series cutoff x = 1e-3 (CI saw 1.6e-3 relative on the cross sections)
+    x = np.geomspace(1e-6, 1e3, 2001)
+    g32 = np.asarray(EJ._g(jnp.asarray(x, jnp.float32)), np.float64)
+    g64 = np.asarray(EJ._g(jnp.asarray(x, jnp.float64)))
+    np.testing.assert_allclose(g64, E._g(x), rtol=1e-12)
+    np.testing.assert_allclose(g32, E._g(x), rtol=2e-6)

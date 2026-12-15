@@ -114,10 +114,23 @@ def u_electron(T, tcut, positron):
 
 
 def _g(x):
-    small = x < 1e-3
-    xs = jnp.where(small, x, 0.0)
+    """ln(1 + x) - x / (1 + x) (emsc._g). In float32 the difference cancels: near x = 1e-3 its terms are ~2000 times
+    the result, so a few ulp of log1p become 1e-4 to 1e-3 relative (CPU-dependent). There it is the series
+    sum_{n>=2} y^n / n in y = x / (1 + x), all terms positive, for y < 1/4 (13 terms, truncation < 2e-9 relative);
+    above, the difference loses at most ~8 ulp. Float64 keeps emsc._g's form."""
+    if x.dtype == jnp.float64:
+        small = x < 1e-3
+        xs = jnp.where(small, x, 0.0)
+        xl = jnp.where(small, 1.0, x)
+        return jnp.where(small, xs * xs * (0.5 - xs * (2.0 / 3.0 - 0.75 * xs)), jnp.log1p(xl) - xl / (1 + xl))
+    y = x / (1 + x)
+    small = y < 0.25
+    ys = jnp.where(small, y, 0.0)
+    acc = jnp.full_like(ys, 1.0 / 14)
+    for n in range(13, 1, -1):
+        acc = 1.0 / n + ys * acc
     xl = jnp.where(small, 1.0, x)
-    return jnp.where(small, xs * xs * (0.5 - xs * (2.0 / 3.0 - 0.75 * xs)), jnp.log1p(xl) - xl / (1 + xl))
+    return jnp.where(small, ys * ys * acc, jnp.log1p(xl) - xl / (1 + xl))
 
 
 def _parts(tab, m, pos, T):
