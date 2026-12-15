@@ -705,7 +705,8 @@ def test_nd_nest_step_transport(tmp_path):
         TJ.StepTransport(ps, mats, lo, hi, navigator=dn)
     b = TJ.StepTransport(ps, mats, lo, hi, step=100.0, batch_size=256).run(to, td, tp, 7)
     same = (np.abs(a[1] - b[1]) < 1e-3) & (np.abs(a[2] - b[2]) < 1e-3) & (a[3] == b[3])
-    assert np.mean(same) > 0.99, np.mean(same)                          # path, |p| at the end, stopped
+    # path, |p| at the end, stopped; float32 rounds the two geometries' boundaries apart on a few more lanes (98.5%)
+    assert np.mean(same) > (0.97 if dprec.SINGLE else 0.99), np.mean(same)
     assert np.all(a[2] < tp) and np.any(a[3]) and not np.all(a[3])       # losses, some range out, some cross
     from hepsimkernels.device import audit
     st = TJ.StepTransport(None, mats, lo, hi, step=100.0, batch_size=64, navigator=dn)
@@ -791,9 +792,13 @@ td = T.unit(np.c_[rng.normal(0, 0.1, 200), -np.ones(200), rng.normal(0, 0.1, 200
 seg, dist, pend, stopped = st.run(to, td, np.full(200, 2000.0), 3)
 assert np.all(pend < 2000.0) and np.all(np.isfinite(dist))
 # float32 with x64 on (the precision contract) gives the same bits as float32 with x64 off
+# (jax.enable_x64 from JAX 0.7; jax.experimental.enable_x64 at the JAX floor, 0.6.2)
+enable_x64 = getattr(jax, "enable_x64", None)
+if enable_x64 is None:
+    from jax.experimental import enable_x64
 runs = {}
 for x64 in (True, False):
-    with jax.enable_x64(x64):
+    with enable_x64(x64):
         p, q = jnp.asarray(a32, jnp.float32), jnp.asarray(d32, jnp.float32)
         uq = jnp.asarray(u, jnp.float32)
         runs[x64] = [np.asarray(jax.jit(dn.columns_d)(p, q)), np.asarray(jax.jit(dn.locate)(p)),

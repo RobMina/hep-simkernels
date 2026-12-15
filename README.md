@@ -16,6 +16,7 @@ NumPy (the reference) and, where it runs on a device, in JAX with float32 and fl
 | `musecondaries`, `musecondaries_jax` | a muon's hard secondaries above a cut: delta rays, bremsstrahlung photons, e+e- pairs (rates, energies, angles), decay in flight | G4MuBetheBlochModel, G4MuBremsstrahlungModel, G4MuPairProductionModel (its sampling tables), G4ModifiedMephi, G4MuonDecayChannel |
 | `munuclear`, `munuclear_jax` | a muon's photonuclear interaction: rate, energy transfer and angle, and the e+-/gamma of the hadronic vertex (direct and from vertex decays) above a cut, from a pooled Geant4 library per element and muon sign | G4KokoulinMuonNuclearXS, G4MuonVDNuclearModel (Bertini / FTFP final states, ShieldingM) |
 | `variance_reduction`, `variance_reduction_jax` | variance reduction for a muon's hard secondaries: process-copy splitting (with a max-energy rule), forced interactions through a weighted reservoir over a region crossing, forced decays in a proper-time window (streams `main` and `forced_decay`), family and stripped-event weights, momentum-window copies; a NumPy muon carrier that checks the schemes give the same expectation | G4 process names (muIoni, muBrems, muPairProd, Decay, muonNuclear); the copy and family-split rules are experiment-neutral arguments |
+| `weighting` | weighted Monte Carlo for fixed-shape, differentiable transport (one code for NumPy and JAX): an interaction point forced into a ray along a piecewise-constant hazard (truncated exponential, weight 1 - exp(-tau)), a process choice with a stop-gradient proposal, systematic resampling of weighted slots; the discrete choices are made on stop-gradient values and the weights carry unbiased gradients | - |
 | `gammasec`, `gammasec_jax` | high-energy photon conversion (with LPM above 100 GeV) and Compton scattering | G4PairProductionRelModel, G4ModifiedTsai, G4KleinNishinaCompton |
 | `gammasec`, `gammasec_jax` (`model="option4"`) | photon conversion with the full 5D final state (pair energies, lepton angles, nuclear or atomic-electron recoil), EM option 4 | G4BetheHeitler5DModel (on the G4PairProductionRelModel cross sections) |
 | `eslab`, `eslab_jax`, `slab_jax` | electron propagation through slabs (and a Pallas GPU kernel of the slab stepper); e+- loss over a known length without transport inside (`electron_length_loss`, NumPy and device) | the processes above, stepped |
@@ -28,11 +29,12 @@ NumPy (the reference) and, where it runs on a device, in JAX with float32 and fl
 | `csg`, `csg_jax` | exact analytic CSG navigation of GDML solids (tubes and phi sectors, constant-radius cones, boxes, xtru, booleans; tori as envelopes): envelope membership and safety, exact straight-chord material lengths split at every surface root; nested material volumes (mother minus daughters: innermost volume at a point, own-region lengths and moments, next boundary along a step, an exact model for `navigator`, a column source for `transport_jax.StepTransport`); the GDML materials with their own isotope Z, A | - |
 | `slabcompare`, `muslabcompare`, `worldcensus` | validation helpers: electron/positron slab against a Geant4 sample (couple-table cuts, fast arm, two-sample chi2 report), muons through one slab (world and kink arms, exit observables), census of the GDML volumes the world loaders keep | - |
 | `ehelix`, `ehelix_jax` | helix and RK4 stepping in constant or mapped fields (also RK4 in z with flight time); the transverse circle about an axis and the closed-form uniform-Bz helix to a z plane (NumPy + device); G4BL-format field maps; device twins: exact helix and z-plane crossing, RK4 with field coverage and an increment mode for float32 chains, vacuum propagation to a plane and to the first of N annular planes | - |
-| `field`, `field_jax` | ordered multi-map field bank (first containing map, G4BL `extendY flip=By` reflection, coverage, one scale) in NumPy with its device twin, and the safety distance to uncovered space (NumPy); device trilinear lookup of one map | - |
+| `field`, `field_jax` | ordered multi-map field bank (first containing map, G4BL `extendY flip=By` reflection, coverage, one scale) in NumPy with its device twin, and the safety distance to uncovered space (NumPy); device trilinear lookup of one map; the device bank is a JAX pytree whose grid and scale can be traced arguments (`with_grid`, `with_scale`); axisymmetric toroidal map (a magnetic horn: r B_phi bilinear on an (r, z) grid, coverage, safety, a 1 / r bound of |B|) in NumPy with its device twin, the same pytree with a traced, differentiable current scale | - |
 | `msc_jax` | device twins of the multiple-scattering pieces a stepper keeps in its own loop: one-shot Highland width, single-scattering tail threshold and nuclear tail, small-mean Poisson, correlated kink core and direction turn; a whole crossing binned in bands scattered at once onto a plane (band moments, correlated kink, plane projection); a thin layer crossed in one go (sliced Urban loss, one Highland kick) | - (scattering from `transport`, `eloss`) |
-| `decays`, `decays_jax` | decay kinematics: mass and lifetime tables by PDG code, proper lifetimes, isotropic directions, boosts, two-body decays and three-body decays uniform in phase space (default; a `legacy_m12sq` option keeps an older, non-flat sampling) at rest, pi -> mu nu in flight, table-driven decays of parents in flight (channels and branching ratios are data) | G4PhaseSpaceDecayChannel (two- and three-body); no matrix elements, so not G4KL3DecayChannel (K_l3) or polarised muon decay |
+| `decays`, `decays_jax` | decay kinematics: mass and lifetime tables by PDG code, proper lifetimes, isotropic directions, boosts, two-body decays and three-body decays uniform in phase space (default; a `legacy_m12sq` option keeps an older, non-flat sampling) at rest, pi -> mu nu in flight, table-driven decays of parents in flight (channels and branching ratios are data); the device twin has all of them, with fixed-shape daughter slots and a fixed number of three-body accept-reject rounds (a lane that runs out is flagged) | G4PhaseSpaceDecayChannel (two- and three-body); no matrix elements, so not G4KL3DecayChannel (K_l3) or polarised muon decay |
 | `fitmaterial`, `fitmaterial_jax` | deterministic material effects for track fits: most-probable or Moyal-mean ionization loss with density and shell corrections, electron radiative loss, their variances, scattering-angle variance (Lynch-Dahl), radiation fraction; MatEnv-format element and material lists (read from the experiment's files, none bundled) | KinKal MatEnv / DetMaterial (electron radiative loss of KinKal v3.10.0, or the earlier form with `erad_model="legacy"`); not a Geant4 model |
 | `xcom`, `xcom_jax` | photon mass attenuation from NIST XCOM element files (log-log, no value inside absorption-edge gaps or off the grid) and the uncollided survival weight | NIST XCOM v3.1 data |
+| `emshower`, `emshower_jax` | parametric electromagnetic shower in a homogeneous medium: the mean longitudinal (gamma) and two-component radial profile, binned in depth with containment, head and scale options; a radial quadrature; points drawn from the profile by inverse CDFs and track-length pieces carrying part of the energy, differentiable at fixed uniforms (one code for NumPy and JAX; incomplete gamma function without SciPy on the host) | - (Longo-Sestili longitudinal profile with the PDG t_max; the Grindhammer-Peters homogeneous radial profile that GFlash uses; not validated against Geant4 here) |
 | `photon_source_jax` | bounded per-parent buffer of the bremsstrahlung births of `eslab_jax` lanes crossing slabs, with overflow and cap flags (a source diagnostic, not photon transport) | the `eslab` processes, stepped |
 | `geometry.annulus_exit`, `geometry.annulus_exit_jax` | straight-ray exit from inside a finite annular slab (first outward face, rim or hole) | - |
 | `materials` | NIST materials with density-effect and fluctuation parameters; `register()` for an experiment's own | G4NistMaterialBuilder, G4DensityEffectData, G4IonisParamMat |
@@ -60,6 +62,33 @@ cryostat):
   every chord, so it suits nests of up to some tens of volumes where thin walls or curved edges matter. Give it to
   `transport_jax.StepTransport(None, mats, lo, hi, navigator=...)`, or place it inside a large pieces world as
   `navigator`'s exact model (`csg.nested_exact_builder`, device `csg_jax.NestedExactDevice`).
+
+## Install and requirements
+
+hep-simlib is not on PyPI, so install it first, at the commit the table below gives, then this package:
+
+```bash
+pip install 'hep-simlib @ git+https://github.com/RobMina/hep-simlib.git@b5868350f789f49dfc174110e72d55a40758de67'
+pip install 'hep-simkernels[jax] @ git+https://github.com/RobMina/hep-simkernels.git@<commit>'
+```
+
+- Python 3.10 or later; NumPy alone runs the references.
+- JAX 0.6.2 or later for the device twins (`pip install 'hep-simkernels[jax]'`). CI tests the floor (jax 0.6.2,
+  NumPy 2.2.6, SciPy 1.15.3 on Python 3.10, `ci/requirements-floor.txt`) and the versions in `ci/requirements.txt`
+  (Python 3.12 and later). The device-versus-NumPy tests compare to 1e-13, so CI pins the JAX it tests: another
+  release can move a few of them by rounding.
+
+### hep-simlib pairing
+
+hep-simkernels requires hep-simlib by name and does not pin it, so a project that pins both (mu2e-fastsim, for
+example) keeps its own pair. The table gives, for each range of hep-simkernels `main`, the hep-simlib commit it was
+written against and the one CI tests it with. A pull request that needs a newer hep-simlib moves the pin in
+`.github/workflows/ci.yml` and adds a row here. The `simlib-main` CI job (not required) also runs the tests against
+hep-simlib `main`, so a hep-simlib change that breaks these kernels shows before a project moves its pins.
+
+| hep-simkernels `main` | needs hep-simlib | CI tests with | hep-simlib API used |
+|---|---|---|---|
+| `0f5cbf5` (0.1.0) to now | hep-simlib 0.1.0 (`b586835`) | `b586835` (required jobs); hep-simlib `main` in `simlib-main` (not required) | `library.store` (checked load and save, sidecar manifests), `library.axes.Axis`, `library.registry` (`Registry`, `default_cache`, `release_tag`); `capture.tables` in `validation/g4slab` only |
 
 ## Settings
 
