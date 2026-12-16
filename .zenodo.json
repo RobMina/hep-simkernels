@@ -2,7 +2,7 @@
   "title": "hep-simkernels: Geant4-matched particle-matter kernels for fast simulation",
   "upload_type": "software",
   "version": "0.1.0",
-  "description": "hep-simkernels re-implements named Geant4 11.3.2 electromagnetic models for fast simulation: muon energy loss with fluctuations, electron ionisation, multiple scattering, Seltzer-Berger bremsstrahlung, positron annihilation, muon radiative losses, slab propagation and straight-line transport through GDML geometry. Each kernel has a NumPy reference and, where it runs on a device, a JAX twin in float32 and float64; NIST materials and experiment hooks keep the package experiment-neutral. Compact copies of the Geant4 Seltzer-Berger and Mott data travel with it under the Geant4 Software License.",
+  "description": "hep-simkernels re-implements named Geant4 11.3.2 electromagnetic models for fast simulation: muon energy loss with fluctuations, electron ionisation, multiple scattering, Seltzer-Berger bremsstrahlung, positron annihilation, photoelectric absorption, muon radiative losses, slab propagation and straight-line transport through GDML geometry. Each kernel has a NumPy reference and, where it runs on a device, a JAX twin in float32 and float64; NIST materials and experiment hooks keep the package experiment-neutral. Compact copies of the Geant4 Seltzer-Berger and Mott data travel with it under the Geant4 Software License.",
   "creators": [
     {
       "name": "Mina, Rob",
@@ -34,5 +34,5 @@
     "Allison, J. et al., \"Geant4 developments and applications\", IEEE Transactions on Nuclear Science 53 (2006) 270, doi:10.1109/TNS.2006.869826",
     "Allison, J. et al., \"Recent developments in Geant4\", Nuclear Instruments and Methods in Physics Research Section A 835 (2016) 186, doi:10.1016/j.nima.2016.06.125"
   ],
-  "notes": "Bundles compact copies of G4EMLOW 8.6.1 brem_SB and the G4MottData coefficients of Geant4 11.3.2, distributed under the Geant4 Software License (https://geant4.web.cern.ch/license); see NOTICE."
+  "notes": "Bundles compact copies of G4EMLOW 8.6.1 brem_SB and the G4MottData coefficients of Geant4 11.3.2, and as a test fixture argon's G4EMLOW 8.8 epics2017/phot files, distributed under the Geant4 Software License (https://geant4.web.cern.ch/license); see NOTICE."
 }
