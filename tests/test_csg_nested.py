@@ -692,7 +692,8 @@ def nd_lane_report(i, a, b, nv, dn, world):
     for k in range(len(ln)):
         diffs = [f"{m} nav {nav[k, j]:.5f} pieces {pcs[k, j]:.5f} f64 {float(ref[m][k]):.5f}"
                  for j, m in enumerate(dn.names) if max(abs(nav[k, j] - ref[m][k]), abs(pcs[k, j] - ref[m][k])) > 1e-3]
-        apart = np.max(np.abs(np.asarray(sb[0][k], float) - x0[k]) / np.spacing(np.maximum(np.abs(x0[k]), 1.0).astype(np.float32)))
+        ulps = np.spacing(np.maximum(np.abs(x0[k]), 1.0).astype(np.float32))
+        apart = np.max(np.abs(np.asarray(sb[0][k], float) - x0[k]) / ulps)
         lines.append(f"  seg {k}: x {np.round(x0[k], 3).tolist()} u {np.round(u[k], 4).tolist()} len {ln[k]:.4f} "
                      f"|p| nav {float(sa[3][k])!r} pieces {float(sb[3][k])!r} starts {apart:.3g} ulp apart"
                      + ("; " + ", ".join(diffs) if diffs else ""))
