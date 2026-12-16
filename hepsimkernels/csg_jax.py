@@ -53,6 +53,13 @@ def _ratio(num, den):
     return jnp.where(ok, num / jnp.where(ok, den, 1.0), _INF)
 
 
+def _norm(v):
+    """[N] |v| of [N, 3] rows (jnp.linalg.norm's value), with a zero (not NaN) tangent at v = 0."""
+    sq = jnp.sum(v * v, axis=1)
+    pos = sq > 0
+    return jnp.where(pos, jnp.sqrt(jnp.where(pos, sq, 1.0)), 0.0)
+
+
 def _mm(a, b):
     """a @ b with a contracted 3-vector axis, written elementwise so that XLA fuses it with its neighbours (a
     (N,3)@(3,3) matmul is a separate library call per use, which dominates the per-step latency)."""
@@ -109,7 +116,8 @@ def cuts(s, o, d):
     b = jnp.sum(o[:, :2] * d[:, :2], axis=1)
     for r in (s.rmin, s.rmax):
         disc = b * b - a * (jnp.sum(o[:, :2] ** 2, axis=1) - r * r)
-        root = jnp.sqrt(jnp.maximum(disc, 0))
+        pos = disc > 0                       # sqrt(0) has no finite derivative: a zero one (no NaN in reverse mode)
+        root = jnp.where(pos, jnp.sqrt(jnp.where(pos, disc, 1.0)), 0.0)
         out += [jnp.where(disc >= 0, _ratio(-b + sg * root, a), _INF) for sg in (-1, 1)]
     if s.width < FULL_PHI:
         for phi in (s.phi, s.phi + s.width):
@@ -222,7 +230,7 @@ class DeviceNavigator:
         summation of a lane's solids into one material column may round differently."""
         dt = _float(x0, delta)
         x0, delta = jnp.asarray(x0, dt), jnp.asarray(delta, dt)
-        length = jnp.linalg.norm(delta, axis=1)
+        length = _norm(delta)
         out = jnp.zeros((x0.shape[0], len(self.names)), dt)
         if self.tubes is not None:
             out = out + self._tube_columns(x0, delta, length)
@@ -315,7 +323,8 @@ class DeviceNestedNavigator:
     resizing a box moves no other volume: the caller keeps the nest free of overlaps (Geant4's rule, which the
     mother-minus-daughter labelling assumes). Lengths and distances are piecewise linear in the parameters: the
     gradient is exact between the kinks (a chord end, an edge or corner of a solid crossing a chord end); on a kink
-    it is one side's value or, at an exact tie, the mean of the two.
+    it is one side's value or, at an exact tie, the mean of the two. Zero-length chords and chords along a tube's
+    axis get zero, not NaN, derivatives where the length or a root has none.
 
     Every volume, plain tubes included, goes through the interval search of generic_length: k surface roots cost (N, k,
     k) per lane and volume, on every lane (lanes whose chord box misses a volume's box get zero there). Right for nests
@@ -397,7 +406,7 @@ class DeviceNestedNavigator:
         dt = _float(x0, delta)
         x0, delta = jnp.asarray(x0, dt), jnp.asarray(delta, dt)
         n = x0.shape[0]
-        length = jnp.linalg.norm(delta, axis=1)
+        length = _norm(delta)
         per = [[] for _ in range(3 if moments else 1)]
         for s, o, d, cand, box in self._local(x0, delta, params):
             c, nxt, valid, mask = chord_intervals(s, o, d, box=box)
@@ -459,7 +468,7 @@ class DeviceNestedNavigator:
             push = 16 * jnp.finfo(dt).eps * jnp.maximum(1.0, jnp.max(jnp.abs(x), axis=1))
         push = jnp.broadcast_to(jnp.asarray(push, dt), (n,))
         delta = u * jnp.maximum(smax, jnp.maximum(4 * push, _c(CLASSIFY_MM, dt)))[:, None]  # short steps: longer chord
-        length = jnp.linalg.norm(delta, axis=1)
+        length = _norm(delta)
         snap = push / jnp.where(length > 0, length, 1.0)
         inside, enter, leave = [], [], []
         for (s, o, d, cand, box), p in zip(self._local(x, delta, params), self.parent):
