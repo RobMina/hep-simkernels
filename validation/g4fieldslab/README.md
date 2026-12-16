@@ -4,8 +4,10 @@ Validation of `transport.step_transport(..., field=...)` and its device twin `tr
 muon stepping with energy loss, multiple scattering and radiative loss inside a magnetic field, in float64 and
 float32. Public inputs only: iron plates in a uniform or two-region field, a muon gun at normal incidence, and Geant4
 11.3.2 through the small app `fieldslab.cc` (the hep-simlib recorder has no field option). The reference
-configuration, chosen by the user: `QGSP_BERT` (EM option 0) at its default production cuts; every secondary is killed
-at birth, so the primary's loss is unchanged and delta rays are not followed (as `validation/g4musec`).
+configuration, chosen by the user: `QGSP_BERT` (EM option 0) at its default production cuts, with multiple-scattering
+lateral displacement for muons and hadrons switched on (`G4EmParameters::SetMuHadLateralDisplacement(true)`, as a
+production consumer of the kernel runs Geant4; amendment 1); every secondary is killed at birth, so the primary's loss
+is unchanged and delta rays are not followed (as `validation/g4musec`).
 
 Geometry (`campaign.json`, `campaign.py`): z the beam axis, y the field, x the bend plane; an air box of +-5 m
 transversely from z = -2 mm to the back face. Fields are `field.UniformRegions`: "uniform", 1 T along y everywhere;
@@ -19,7 +21,8 @@ transversely from z = -2 mm to the back face. Fields are `field.UniformRegions`:
 
 The kernels (`analyze.py`) run the same box as z layers (`ZLayers`: a step_transport column and a StepTransport
 navigator) with the registered `G4_Fe`, `G4_PLASTIC_SC_VINYLTOLUENE` and `G4_AIR`, step 500 mm, helix substeps of
-10 mm. Arms: Geant4 half B against half A (the null: it measures the tests' own false-failure rate); NumPy float64
+10 mm, the delta cut at Geant4's e- production thresholds (0.955 MeV in iron, 0.282 MeV in vinyltoluene) and the
+single-scattering tail on. Arms: Geant4 half B against half A (the null: it measures the tests' own false-failure rate); NumPy float64
 on 100k muons per case; the device kernel in float64 and in float32 on 200k (CPU JAX).
 
 Observables: the fractions stopped, leaving through the back, leaving through the front or a side, and the fraction
@@ -39,6 +42,10 @@ case (stopped fraction within 4 sigma, mean stop depth and mean deflection withi
 thickness to the stop point against the PDG CSDA range in iron (`pdg_iron.json`), the Geant4 material constants
 against the registered materials, timing.
 
+Amendment 1 (2026-12-16, recorded in `criteria.json` before the runs it affects): after stage 1 failed as declared
+(below), the reference gained muon lateral displacement (new captures, seed base 7400000) and the kernels the delta
+cut and the single-scattering tail; tests, thresholds and the pass rule are unchanged.
+
 ## Running
 
 ```
@@ -50,4 +57,23 @@ python validation/g4fieldslab/analyze.py --combine WORK/out/*.json --output-dir 
 
 ## Result
 
-Pending.
+Pending (amendment 1 campaign).
+
+### Stage 1 (superseded reference and kernel; failed as declared)
+
+Under the criteria as first declared (no muon lateral displacement in Geant4; kernels with the unrestricted Urban
+loss and a Gaussian scattering core only), on the full Geant4 campaign (2 x 100k per case) and the float64 arms
+(`record_stage1_float64.json`, summary statistics):
+
+| Arm | Tests | Bonferroni min p | Verdict |
+|---|---|---|---|
+| null (Geant4 B vs A) | 114 | 0.36 | pass |
+| NumPy float64 | 114 | < 1e-300 | fail |
+| device float64 | 114 | < 1e-300 | fail |
+| parity (`field=None` vs main), NumPy and device, both floats | 16 sets | bit-identical | pass |
+| vacuum vs `ehelix.propagate` | q99 8e-12 mm (NumPy), 1.5e-11 mm (device float64), 0.072 mm (device float32) | | pass |
+
+What failed, kernel against Geant4: the lateral spread behind 40 mm of iron (+37 % at 0.5 GeV/c, +27 % at 3 GeV/c;
+Geant4's option 0 has no lateral displacement for muons), the exit-angle width (3-7 % narrower: no single-scattering
+tail), the energy-loss and range straggling (+7 to +21 %: the unrestricted Urban sampler) and the mean range (0.1-0.3 %
+short).

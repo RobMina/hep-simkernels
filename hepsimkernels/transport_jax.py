@@ -15,7 +15,7 @@ import jax
 import jax.numpy as jnp
 from jax import lax
 
-from . import eloss, eloss_jax as ej, ehelix_jax as EJ, materials, muradiative_jax as RJ
+from . import eloss, eloss_jax as ej, ehelix_jax as EJ, materials, msc_jax as MJ, muradiative_jax as RJ
 from . import precision as dprec
 from . import transport as T
 from . import world_jax as WJ
@@ -26,6 +26,8 @@ jax.config.update("jax_enable_x64", True)
 
 RAD_FOLD = 0x52414401      # radiative stream of a slab: fold_in(slab key, RAD_FOLD)
 MSC_FOLD = 0x4D534301      # scattering stream of a step: fold_in(step key, MSC_FOLD)
+DELTA_FOLD = 0x444C5401    # delta rays of a slice: fold_in(slice key, DELTA_FOLD)
+TAIL_FOLD = 0x5441494C     # single-scattering tail of an arc: fold_in(arc key, TAIL_FOLD), split per lane
 
 
 def p_after(p, loss):
@@ -34,11 +36,16 @@ def p_after(p, loss):
     return jnp.sqrt(jnp.maximum((jnp.maximum(tk, 0.) + eloss.MMU) ** 2 - eloss.MMU ** 2, 0.))
 
 
-@partial(dprec.jit, static_argnames=("sampler",))
-def slab_loss(key, c, p, length, sampler=None):
+@partial(dprec.jit, static_argnames=("sampler", "tcut"))
+def slab_loss(key, c, p, length, sampler=None, tcut=1e9):
     """Ionisation part of transport.slab_loss (slicing, stopping and mean-tail rules) with fixed-shape lanes; c a
     Material or eloss_jax.MatConsts. sampler(key, c, p, step, tcut): the per-slice Urban sampler, eloss_jax.sample_loss
-    by default (a faster execution twin with the same distribution may be passed). Radiative loss: after_ionisation."""
+    by default (a faster execution twin with the same distribution may be passed). Radiative loss: after_ionisation.
+    tcut [MeV] (static; default 1e9 = no cut, the original program): restricted Urban loss below it and the delta
+    rays above it (eloss_jax.delta_sum, stream fold_in(slice key, DELTA_FOLD)), as transport.slab_loss."""
+    if not tcut > 0:
+        raise ValueError("tcut must be positive [MeV]")
+    cut = tcut < 1e9
     sampler = ej.sample_loss if sampler is None else sampler
     tk0 = jnp.sqrt(p * p + eloss.MMU ** 2) - eloss.MMU
 
@@ -57,8 +64,11 @@ def slab_loss(key, c, p, length, sampler=None):
         step = jnp.minimum(left, jnp.maximum(step, fine))
         step = jnp.where(left <= step * 1.0001, left, step)
         step = jnp.where(go, step, 0.)
-        dl = sampler(jax.random.fold_in(key, i), c, pg, step, 1e9)
-        dl = jnp.where(dl >= tk, dd * step, dl)
+        ki = jax.random.fold_in(key, i)
+        dl = sampler(ki, c, pg, step, tcut if cut else 1e9)
+        dl = jnp.where(dl >= tk, (ej.dedx_restricted(c, pg, tcut) if cut else dd) * step, dl)
+        if cut:
+            dl = dl + ej.delta_sum(jax.random.fold_in(ki, DELTA_FOLD), c, pg, step, tcut)
         return i + 1, left - step, lost + jnp.where(go, dl, 0.)
 
     _, left, lost = lax.while_loop(cond, body, (0, length, jnp.zeros_like(p)))
@@ -175,7 +185,8 @@ class StepTransport:
     (field.FieldBank, field.ToroidalMap, field.UniformRegions; its device twin is passed to the compiled program as an
     argument, so its arrays follow the device float), a device field (field_jax.FieldBank, field_jax.UniformRegions)
     or a callable B(x) on device arrays (compiled in). substep [mm]: the helix arc of each iteration (at most step);
-    ambient: the material of the path not in the world (default air, None = vacuum). run() then needs the charge of
+    ambient: the material of the path not in the world (default air, None = vacuum). delta_cut and tail: as
+    transport.step_transport's (default: transport.DELTA_CUT and the tail on). run() then needs the charge of
     every track. One segment per arc (its chord's direction, its path length); seg_cap defaults from the box diagonal
     over the substep, capped at max_iter x ceil(step / substep) + 1.
 
@@ -194,11 +205,12 @@ class StepTransport:
 
     def __init__(self, pieces, mats, lo, hi, step=500.0, batch_size=8192, seg_cap=None, max_iter=400,
                  radiative=True, sampler=None, grid=None, navigator=None, field=None, substep=T.SUBSTEP,
-                 ambient=materials.AIR):
+                 ambient=materials.AIR, delta_cut=None, tail=None):
         if batch_size < 1 or step <= 0:
             raise ValueError("batch_size and step must be positive")
-        if field is None and (substep != T.SUBSTEP or ambient is not materials.AIR):
-            raise ValueError("step transport: substep and ambient apply only with a field")
+        if field is None and (substep != T.SUBSTEP or ambient is not materials.AIR or delta_cut is not None
+                              or tail is not None):
+            raise ValueError("step transport: substep, ambient, delta_cut and tail apply only with a field")
         if field is not None and not (np.isfinite(substep) and substep > 0):
             raise ValueError("substep must be finite and positive [mm]")
         self.navigator = navigator
@@ -224,6 +236,10 @@ class StepTransport:
         else:
             self.h_sub = min(float(substep), self.step)
             self.ambient = ambient
+            cuts = T.delta_cuts(delta_cut, self.names)
+            self.cuts = [cuts[m] for m in self.names]
+            self.tail = True if tail is None else bool(tail)
+            self.tail_c = [T.tail_constants(m) for m in self.mats]
             self.arc_cap = self.max_iter * int(np.ceil(self.step / self.h_sub))
             self.seg_cap = (int(seg_cap) if seg_cap is not None
                             else min(int(np.ceil(1.5 * diag / self.h_sub)) + 8, self.arc_cap + 1))
@@ -418,7 +434,7 @@ class StepTransport:
             return jnp.where(ln[:, None] > 0, v / jnp.where(ln > 0, ln, 1.)[:, None], fallback), ln
 
         def arc_body(st):
-            (i, pos, dirn, pc, dist, xcum, stopped, active, bufs, nseg, over) = st
+            (i, pos, dirn, pc, dist, xcum, stopped, active, bufs, nseg, over, vcum, ccum) = st
             k = jax.random.fold_in(key, i)
             act = active
             pin = jnp.where(act, pc, 1.)
@@ -432,7 +448,7 @@ class StepTransport:
             L = jnp.where(act, cl, 0.)
             m0, m1, m2 = self._column(world, pos, cd, L)
             live, stop_at = act, jnp.full_like(p, jnp.inf)
-            xs, s1, s2, solid = zero, zero, zero, zero
+            xs, s1, s2, solid, kz, kc = zero, zero, zero, zero, zero, zero
             for j in range(M):
                 ln, a1, a2 = m0[:, j], m1[:, j], m2[:, j]
                 hit = (ln > 0) & live
@@ -445,7 +461,7 @@ class StepTransport:
                     rl = range_loss(tg[j], rg[j], pc, lh)
                     near = hit & (rl > T.RANGE_NEAR * tk0)
                     li = jnp.where(near, 0., lh)
-                    loss = slab_loss(jax.random.fold_in(kj, 0), self.consts[j], pc, li, self.sampler)
+                    loss = slab_loss(jax.random.fold_in(kj, 0), self.consts[j], pc, li, self.sampler, self.cuts[j])
                     if self.radiative:
                         loss = RJ.after_ionisation(jax.random.fold_in(kj, RAD_FOLD), rads[j], pc, li, loss)
                     g = jnp.where(near, jax.random.normal(jax.random.fold_in(kj, 2), pc.shape), 0.)
@@ -462,6 +478,8 @@ class StepTransport:
                 s1 += a1 / self.x0[j]
                 s2 += a2 / self.x0[j]
                 solid += ln
+                kz += self.tail_c[j][0] * ln
+                kc += self.tail_c[j][0] * self.tail_c[j][1] * ln
             if self.ambient is not None:
                 rest = jnp.maximum(L - solid, 0.)
                 pc = jnp.where(live, p_after(pc, ej.dedx_restricted(self.ambient, jnp.maximum(pc, 1.), 1e9) * rest), pc)
@@ -482,10 +500,22 @@ class StepTransport:
             sc = live & (xs > 0)
             xsafe = jnp.where(xs > 0, xs, 1.)
             c1, c2 = s1 / xsafe, s2 / xsafe
-            var = highland_var_increment(jnp.sqrt(pin * jnp.maximum(pout, 1.)), xcum, xcum + xs)
+            psc = jnp.sqrt(pin * jnp.maximum(pout, 1.))
+            var = highland_var_increment(psc, xcum, xcum + xs)
             e1 = jnp.maximum(L - c1, 0.)
             dth, dy = msc_sample(jax.random.fold_in(k, MSC_FOLD), var, e1, e1 * e1 + jnp.maximum(c2 - c1 * c1, 0.))
             xcum = jnp.where(sc, xcum + xs, xcum)
+            vcum = jnp.where(sc, vcum + var, vcum)
+            if self.tail:
+                pb2 = (psc * psc / jnp.sqrt(psc * psc + eloss.MMU ** 2)) ** 2
+                chi = jnp.where(sc, kz / pb2, 0.)
+                ccum = ccum + chi
+                thn = kc / jnp.where(kz > 0, kz, 1.) / psc
+                thmin = MJ.tail_threshold(ccum, jnp.sqrt(vcum))
+                tt = MJ.nuclear_tail(jax.random.split(jax.random.fold_in(k, TAIL_FOLD), n), chi, thmin,
+                                     jnp.where(kz > 0, thn, 1.))
+                dth = dth + tt
+                dy = dy + tt * e1[:, None]
             xk, uk = kick(xn, un, dth, dy)
             xn = jnp.where(sc[:, None], xk, xn)
             un = jnp.where(sc[:, None], uk, un)
@@ -500,16 +530,16 @@ class StepTransport:
             spent = live & ~left & (pc <= 1.)
             pc = jnp.where(spent, 0., pc)
             return (i + 1, pos, dirn, pc, dist, xcum, stopped | dead | spent, live & ~left & (pc > 1.), bufs, nseg,
-                    over)
+                    over, vcum, ccum)
 
         def cond(st):
             return (st[0] < self.arc_cap) & jnp.any(st[7])
 
         bufs = (jnp.zeros((n, S, 3)), jnp.zeros((n, S, 3)), jnp.zeros((n, S)), jnp.zeros((n, S)), jnp.zeros((n, S)))
         st = (0, o, d, p, zero, zero, jnp.zeros(n, bool), valid & (p > 1.), bufs, jnp.zeros(n, jnp.int32),
-              jnp.array(False))
+              jnp.array(False), zero, zero)
         st = lax.while_loop(cond, arc_body, st)
-        (_, pos, dirn, pc, dist, _, stopped, active, bufs, nseg, over) = st
+        (_, pos, dirn, pc, dist, _, stopped, active, bufs, nseg, over, _, _) = st
         return bufs, nseg, dist, pc, stopped, over, jnp.any(active & valid), pos, dirn
 
     # -- host drivers ----------------------------------------------------------------------------------------------

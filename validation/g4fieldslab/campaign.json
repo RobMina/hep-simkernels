@@ -1,7 +1,9 @@
 {
  "comment": "L1 Geant4 reference: muons at normal incidence through magnetised iron. z is the beam axis, y the field direction, x the bend plane. Layers start at z = 0; the gun is at gun_z_mm, the transport box (Geant4 envelope) spans front_mm to the back face of the last layer and +-halfwidth_mm transversely. stack: each plate is followed by scint_mm of vinyltoluene and air_mm of air (the envelope's air).",
  "physics_list": "QGSP_BERT",
- "seed_base": 7300000,
+ "muhad_lateral_displacement": true,
+ "kernel_delta_cut_MeV": {"G4_Fe": 0.954641944798, "G4_PLASTIC_SC_VINYLTOLUENE": 0.281883387323, "G4_AIR": 0.00099},
+ "seed_base": 7400000,
  "shard_events": 25000,
  "halfwidth_mm": 5000.0,
  "gun_z_mm": -1.0,

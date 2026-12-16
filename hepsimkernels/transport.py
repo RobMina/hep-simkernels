@@ -304,8 +304,13 @@ TK_STOP = 1.0       # MeV: kinetic energy below which a muon is stopped (the rem
 MAX_SLICES_PER_SLAB = 4   # slices for a muon with > 3x the energy the remaining slab takes (flat dE/dx regime)
 
 
-def slab_loss(rng, mat, p, length, radiative=True):
+def slab_loss(rng, mat, p, length, radiative=True, tcut=1e9):
     """Energy loss [MeV] through `length` [mm] of `mat`, integrated in slices so dE/dx follows the slowing muon.
+
+    tcut [MeV] (default 1e9: no cut, the Urban sampler over the whole delta spectrum, the original behaviour and
+    draws): the delta-electron cut. Below it each slice samples the restricted Urban loss; above it the delta rays of
+    the slice are sampled one by one (eloss.sample_deltas: Poisson count, spin-1/2 spectrum up to T_max) and their
+    energy leaves the muon, as Geant4 muIoni with a production cut. The slices are sized on the full mean dE/dx.
 
     radiative (default True, as Geant4): bremsstrahlung, pair production and photonuclear losses
     (muradiative.sample_loss) at the slab-entry energy, drawn after the ionisation slices; none below 1 GeV kinetic.
@@ -318,6 +323,9 @@ def slab_loss(rng, mat, p, length, radiative=True):
     TK_STOP. At SLICE_FRAC = 5 % a muon needs about 60-90 slices to range out, inside N_SLICES_MAX; beyond the cap the
     remainder is one mean step, limited to the remaining kinetic energy.
     """
+    if not tcut > 0:
+        raise ValueError("tcut must be positive [MeV]")
+    cut = tcut < 1e9
     p = np.asarray(p, float).copy()
     tk0 = np.sqrt(p ** 2 + eloss.MMU ** 2) - eloss.MMU
     left = np.asarray(length, float).copy()
@@ -329,6 +337,7 @@ def slab_loss(rng, mat, p, length, radiative=True):
         tk = tk0[go] - lost[go]
         pg = np.sqrt(np.clip((tk + eloss.MMU) ** 2 - eloss.MMU ** 2, 1e-6, None))
         dedx = eloss.dedx_restricted(mat, pg, 1e9)
+        dedx_r = dedx if not cut else eloss.dedx_restricted(mat, pg, tcut)
         # slice by energy: SLICE_FRAC of the kinetic energy, but never finer than needed to cross what is left of the
         # slab in MAX_SLICES_PER_SLAB pieces when the muon has energy to spare (dE/dx is flat above ~1 GeV/c, so a
         # fast muon needs few slices; slow muons are still sliced at SLICE_FRAC down to the stop)
@@ -338,8 +347,11 @@ def slab_loss(rng, mat, p, length, radiative=True):
         step = np.minimum(left[go], np.maximum(step, SLICE_FRAC * tk / dedx))
         last = np.flatnonzero(go)
         step = np.where(left[go] <= step * 1.0001, left[go], step)
-        dl = eloss.sample_loss(rng, mat, pg, step, 1e9)
-        dl = np.where(dl >= tk, dedx * step, dl)          # tail sample beyond the remaining energy: mean instead
+        dl = eloss.sample_loss(rng, mat, pg, step, tcut if cut else 1e9)
+        dl = np.where(dl >= tk, dedx_r * step, dl)        # tail sample beyond the remaining energy: mean instead
+        if cut:                                           # delta rays above the cut, one by one
+            idx, td = eloss.sample_deltas(rng, mat, pg, step, tcut)
+            dl = dl + np.bincount(idx, td, minlength=len(pg))
         lost[last] += dl
         left[last] -= step
     rest = (left > 0) & (tk0 - lost > TK_STOP)   # still inside after N_SLICES_MAX: finish with one mean step
@@ -584,10 +596,35 @@ def line_material(column, mats, o, d, p, t):
 SUBSTEP = 10.0           # mm: default substep (helix arc) of step_transport in a field
 EXIT_BISECTIONS = 40     # bisections of a substep's box exit (the substep / 2^40: ~1e-11 mm at 10 mm)
 STOP_P_FRACTION = 0.25   # a substep that ends in a range-out bends with the log mean of p_in and this x p_in
+DELTA_CUT = 1.0          # MeV: default delta-electron cut of step_transport in a field (Geant4's 0.7 mm range cut is
+                         # 0.95 MeV in iron, 0.28 MeV in plastic scintillator; the sum of the restricted loss and the
+                         # deltas does not depend on the cut)
+
+
+def delta_cuts(delta_cut, names):
+    """{material name: delta cut [MeV]} from step_transport's delta_cut: None (DELTA_CUT for every material), a
+    number (every material; inf or >= 1e9 = no cut, the Urban sampler over the whole spectrum) or a dict
+    {name: MeV} (DELTA_CUT for a name it lacks)."""
+    if delta_cut is None:
+        cuts = {m: DELTA_CUT for m in names}
+    elif isinstance(delta_cut, dict):
+        cuts = {m: float(delta_cut.get(m, DELTA_CUT)) for m in names}
+    else:
+        cuts = {m: float(delta_cut) for m in names}
+    for m, c in cuts.items():
+        if not c > 0:
+            raise ValueError(f"delta cut of {m} must be positive [MeV]")
+    return {m: min(c, 1e9) for m, c in cuts.items()}
+
+
+def tail_constants(mat):
+    """(K, C) of the nuclear single-scattering tail of `mat`: chi_c^2 = K length / (p beta)^2 (chi_c2 with
+    electrons=False) and theta_n = C / p (theta_nuclear)."""
+    return float(chi_c2(mat, 1.0, 1e9, electrons=False)) * 1e18, float(theta_nuclear(mat, 1.0))
 
 
 def step_transport(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400, radiative=True, field=None,
-                   charge=None, substep=SUBSTEP, ambient=materials.AIR, return_end=False):
+                   charge=None, substep=SUBSTEP, ambient=materials.AIR, return_end=False, delta_cut=None, tail=None):
     """Transport of tracks from o along d with |p| p through the material of `column` until they leave the box
     [lo, hi] or range out; straight lines (field=None) or helices in a magnetic field.
 
@@ -597,20 +634,25 @@ def step_transport(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400,
     field.UniformRegions): _step_transport_field, which needs `charge` (scalar or (N,), units of e) and steps in helix
     arcs of at most `substep` mm with the loss, scattering and radiative loss of each arc's material applied at the
     arc's momentum; `ambient` is the material of the path not in `column` (default air, None = vacuum).
+    delta_cut (field only; delta_cuts: None = DELTA_CUT, a number, or {material: MeV}): restricted Urban loss below
+    the cut and single delta rays above it (slab_loss tcut). tail (field only; None = True): the nuclear
+    single-scattering tail above the Gaussian core of each arc (single_scatter_tail).
 
     Returns segments (track [s], start [s, 3], direction [s, 3], length [s], |p| at start [s], path offset [s]) in
     order per track, and per track: path length travelled, |p| at the end, stopped (ranged out inside the box); with
     return_end=True also the end position [N, 3] and unit direction [N, 3] of each track (the stop point or the point
     where it left the box)."""
     if field is None:
-        if charge is not None or substep != SUBSTEP or ambient is not materials.AIR:
-            raise ValueError("step_transport: charge, substep and ambient apply only with a field")
+        if (charge is not None or substep != SUBSTEP or ambient is not materials.AIR or delta_cut is not None
+                or tail is not None):
+            raise ValueError("step_transport: charge, substep, ambient, delta_cut and tail apply only with a field")
         out = _step_transport_straight(rng, column, mats, o, d, p, lo, hi, step, max_iter, radiative)
         if return_end:
             out = out + _segment_ends(out[0], len(o), o, d)
         return out
     return _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, radiative, field, charge,
-                                 substep, ambient, return_end)
+                                 substep, ambient, return_end, delta_cuts(delta_cut, mats),
+                                 True if tail is None else bool(tail))
 
 
 def _segment_ends(seg, n, o, d):
@@ -792,7 +834,7 @@ def _charges(charge, n):
 
 
 def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, radiative, field, charge, substep,
-                          ambient, return_end):
+                          ambient, return_end, cuts, tail):
     """step_transport in a magnetic field (NumPy reference of transport_jax.StepTransport(field=...)).
 
     Each iteration moves every live track along one helix arc of path h = min(substep, step) (ehelix.helix, in the
@@ -801,21 +843,26 @@ def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, ra
       1. the arc with the entry |p|; an arc that leaves the box is cut where it does (EXIT_BISECTIONS bisections);
       2. the material along the arc's chord (`column`; the chord is shorter than the arc by (k h)^2 / 24, k the
          curvature): straggled loss per material in name order with the range-out rules of the straight transport
-         (slab_loss, the straggled CSDA range above RANGE_NEAR, a stop at the straggled range past the material's
-         entry); `ambient` (None = vacuum) gives the mean loss of the rest of the chord at the current |p|, no
+         (slab_loss at the material's delta cut, the straggled CSDA range above RANGE_NEAR, a stop at the straggled
+         range past the material's entry); `ambient` (None = vacuum) gives the mean loss of the rest of the chord at the current |p|, no
          scattering;
       3. the arc again with the log mean of the entry and exit |p| (_log_mean: the bending of a linear fall of |p|
          along the arc), cut at the stop point for a range-out (bending with the log mean of p_in and
          STOP_P_FRACTION p_in) or at the box exit;
       4. Highland scattering of the arc's material (cumulative x/X0 for the log term, at sqrt(p_in p_out)) applied at
          the arc's end as an angle and the displacement of a scatter at the material's x/X0 centroid (its lever to the
-         end and the spread about it, msc_sample); a track that left the box is slid back onto the face it crossed.
+         end and the spread about it, msc_sample); with tail, the nuclear single scatters of the arc's material
+         (single_scatter_tail: chi_c^2 of the arc at sqrt(p_in p_out), form-factor angle the chi_c^2-weighted
+         theta_nuclear of its materials) above the angle where the tail of the cumulative chi_c^2 crosses the
+         cumulative Gaussian core (tail_threshold on the summed chi_c^2 and Highland variance), added to the angle
+         with the same lever as the core; a track that left the box is slid back onto the face it crossed.
     A track whose |p| falls to 1 MeV/c without a range-out (ambient loss) stops where it is. The transport stops
     with RuntimeError after max_iter x ceil(step / h) arcs.
 
     One segment per arc: the arc's start, the unit direction of its chord, its path length (not the chord's) and the
     |p| at its start; path offsets are path lengths. Random draws per arc, in order: the slab losses of the
-    materials (name order) with their range-straggling normals, then msc_sample for the tracks with material."""
+    materials (name order) with their range-straggling normals, then msc_sample for the tracks with material, then
+    the tail."""
     n = len(o)
     q = _charges(charge, n)
     if not (np.isfinite(substep) and substep > 0):
@@ -824,9 +871,10 @@ def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, ra
     h_sub = min(float(substep), float(step))
     pos, dirn = np.array(o, float), np.array(d, float)
     pc = np.array(p, float)
-    dist, xcum = np.zeros(n), np.zeros(n)
+    dist, xcum, vcum, ccum = np.zeros(n), np.zeros(n), np.zeros(n), np.zeros(n)
     stopped = np.zeros(n, bool)
     x0 = {m: eloss.radiation_length_mm(v) for m, v in mats.items()}
+    tk_c = {m: tail_constants(v) for m, v in mats.items()}
     varying = callable(field)
     cap = int(max_iter) * int(np.ceil(float(step) / h_sub))
     rows = []
@@ -850,6 +898,7 @@ def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, ra
         cd = np.where(cl[:, None] > 0, ch / np.where(cl > 0, cl, 1.0)[:, None], u)
         col = column(x, cd, cl)
         xs, s1, s2, solid = np.zeros(len(a)), np.zeros(len(a)), np.zeros(len(a)), np.zeros(len(a))
+        kz, kc = np.zeros(len(a)), np.zeros(len(a))
         live = np.ones(len(a), bool)
         stop_at = np.full(len(a), np.inf)
         for m in sorted(col):
@@ -860,7 +909,7 @@ def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, ra
             t = a[hit]
             tk0 = np.sqrt(pc[t] ** 2 + eloss.MMU ** 2) - eloss.MMU
             mat = mats[m]
-            loss = slab_loss(rng, mat, pc[t], ln[hit], radiative=radiative)
+            loss = slab_loss(rng, mat, pc[t], ln[hit], radiative=radiative, tcut=cuts[m])
             rl = range_loss(mat, pc[t], ln[hit])
             near = np.flatnonzero(rl > RANGE_NEAR * tk0)
             g = np.zeros(len(t))
@@ -881,6 +930,8 @@ def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, ra
             s1 += m1 / x0[m]
             s2 += m2 / x0[m]
             solid += ln
+            kz += tk_c[m][0] * ln
+            kc += tk_c[m][0] * ln * tk_c[m][1]
         if ambient is not None:
             lv = np.flatnonzero(live)
             rest = np.clip(cl[lv] - solid[lv], 0.0, None)
@@ -902,10 +953,20 @@ def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, ra
         if sc.any():
             c1, c2 = s1[sc] / xs[sc], s2[sc] / xs[sc]
             t = a[sc]
-            var = highland_var_increment(np.sqrt(pin[sc] * np.maximum(pout[sc], 1.0)), xcum[t], xcum[t] + xs[sc])
+            psc = np.sqrt(pin[sc] * np.maximum(pout[sc], 1.0))
+            var = highland_var_increment(psc, xcum[t], xcum[t] + xs[sc])
             e1 = np.maximum(cl[sc] - c1, 0.0)
             dth, dy = msc_sample(rng, var, e1, e1 ** 2 + np.maximum(c2 - c1 ** 2, 0.0))
             xcum[t] += xs[sc]
+            vcum[t] += var
+            if tail:
+                pb2 = (psc * psc / np.sqrt(psc * psc + eloss.MMU ** 2)) ** 2
+                chi = kz[sc] / pb2
+                ccum[t] += chi
+                thn = kc[sc] / np.maximum(kz[sc], 1e-300) / psc
+                tt = single_scatter_tail(rng, chi, tail_threshold(ccum[t], np.sqrt(vcum[t])), thn)
+                dth = dth + tt
+                dy = dy + tt * e1[:, None]
             xn[sc], un[sc] = kick(xn[sc], un[sc], dth, dy)
         extra = np.zeros(len(a))
         back = left & sc

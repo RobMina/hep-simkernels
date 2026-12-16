@@ -49,6 +49,9 @@ def read_half(run: Path, case: dict, half: str) -> dict:
     r = np.concatenate(rows)
     if sum(m["config"]["events"] for m in meta) != len(r):
         raise ValueError(f"{case['case']} {half}: {len(r)} records for {sum(m['config']['events'] for m in meta)} events")
+    disp = {bool(m["config"].get("muhad_lateral_displacement", False)) for m in meta}
+    if len(disp) != 1:
+        raise ValueError(f"{case['case']} {half}: shards with and without muon lateral displacement")
     et = r[:, 1].astype(int)
     keep = et != 4                                    # the sample rule: decays in flight out
     r, et = r[keep], et[keep]
@@ -59,8 +62,22 @@ def read_half(run: Path, case: dict, half: str) -> dict:
            "thy": np.arctan2(mom[:, 1], mom[:, 2]), "layers": r[:, 10].astype(int) + 1, "last": r[:, 11:14],
            "last_thx": np.arctan2(lm[:, 0], lm[:, 2]), "last_thy": np.arctan2(lm[:, 1], lm[:, 2]),
            "cpu_s": sum(m["cpu_s"] for m in meta), "events": sum(m["config"]["events"] for m in meta),
-           "materials": meta[0]["materials"], "geant4": meta[0]["geant4"]}
+           "materials": meta[0]["materials"], "geant4": meta[0]["geant4"],
+           "energy_cuts_MeV": meta[0].get("energy_cuts_MeV", {}), "muhad_lateral_displacement": disp.pop()}
     return out
+
+
+def check_reference(camp: dict, ref: dict, case: dict) -> None:
+    """The Geant4 shards are the declared reference: lateral displacement as campaign.json says, and the kernels'
+    delta cuts (campaign.json kernel_delta_cut_MeV) equal to the shards' e- production thresholds."""
+    want = bool(camp.get("muhad_lateral_displacement", False))
+    if ref["muhad_lateral_displacement"] != want:
+        raise SystemExit(f"{case['case']}: Geant4 shards have muhad lateral displacement "
+                         f"{ref['muhad_lateral_displacement']}, campaign.json declares {want}")
+    for m, cut in camp.get("kernel_delta_cut_MeV", {}).items():
+        g4 = ref["energy_cuts_MeV"].get(m, {}).get("e-")
+        if g4 is not None and abs(g4 - cut) > 1e-9 * cut:
+            raise SystemExit(f"{case['case']}: kernel delta cut of {m} {cut} MeV is not Geant4's {g4} MeV")
 
 
 def merge(a: dict, b: dict) -> dict:
@@ -222,6 +239,12 @@ def cat_obs(parts):
     return out
 
 
+def kernel_cuts(camp):
+    """The kernels' delta cuts {material: MeV} (campaign.json kernel_delta_cut_MeV; None = the library default)."""
+    cuts = camp.get("kernel_delta_cut_MeV")
+    return None if cuts is None else {k: float(v) for k, v in cuts.items()}
+
+
 def numpy_arm(camp, case, n, seed, chunk=10000):
     from hepsimkernels import transport as T
     zl, fld = ZLayers(camp, case), field_of(camp, case)
@@ -233,7 +256,7 @@ def numpy_arm(camp, case, n, seed, chunk=10000):
         o, d, p = gun(camp, case, min(chunk, n - s))
         seg, dist, pc, stopped, end, dend = T.step_transport(rng, zl.column, mats, o, d, p, lo, hi, step=500.0,
                                                              field=fld, charge=C.charge(case), substep=10.0,
-                                                             return_end=True)
+                                                             return_end=True, delta_cut=kernel_cuts(camp))
         parts.append(observe(camp, case, zl, fld, seg, pc, stopped, end, dend))
     return cat_obs(parts)
 
@@ -243,7 +266,8 @@ def device_arm(camp, case, n, seed, batch=4096, per_chunk=4):
     zl, fld = ZLayers(camp, case), field_of(camp, case)
     lo, hi = C.box(camp, case)
     st = TJ.StepTransport(None, kernel_mats(zl), lo, hi, step=500.0, batch_size=batch, navigator=zl, field=fld,
-                          substep=10.0, seg_cap=1200 if case["layout"] == "stack" else 64)
+                          substep=10.0, seg_cap=1200 if case["layout"] == "stack" else 64,
+                          delta_cut=kernel_cuts(camp))
     parts, chunk = [], batch * per_chunk
     for s in range(0, n, chunk):
         o, d, p = gun(camp, case, min(chunk, n - s))
@@ -517,6 +541,8 @@ def main(argv=None) -> int:
         if wanted and name not in wanted:
             continue
         A, B = read_half(a.run, case, "A"), read_half(a.run, case, "B")
+        check_reference(camp, A, case)
+        check_reference(camp, B, case)
         G = merge(A, B)
         sign, stack = expected_sign(camp, case), case["layout"] == "stack"
         c = {"case": name, "events_g4": [A["events"], B["events"]], "removed_g4": [A["n_removed"], B["n_removed"]],

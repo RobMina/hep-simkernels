@@ -8,7 +8,9 @@
 // Field (the regions of hepsimkernels.field.UniformRegions): field=uniform, B_y = B_T everywhere; field=tms3, B_y = +B_T
 // for |x| <= half_x_mm and -B_T outside. Geant4's default field propagation (G4ChordFinder, default accuracies).
 // Physics list (default QGSP_BERT) at its default production cuts; every secondary is killed at birth, so the primary's
-// loss is unchanged and delta rays are not followed.
+// loss is unchanged and delta rays are not followed. muhad_disp=1: G4EmParameters::SetMuHadLateralDisplacement(true)
+// before the physics is built (multiple-scattering lateral displacement for muons and hadrons, off in EM option 0; on
+// in the Mu2e production configuration).
 // Per primary, OUT.bin holds NFIELD doubles (little-endian, in this order):
 //   q, end_type (0 stopped, 1 left through the back face, 2 the front face, 3 a side face, 4 ended otherwise, e.g. a
 //   decay in flight), end x y z [mm], end px py pz [MeV/c] (zero when stopped), end kinetic energy [MeV], path length
@@ -31,6 +33,7 @@
 
 #include "G4Box.hh"
 #include "G4ChordFinder.hh"
+#include "G4EmParameters.hh"
 #include "G4Event.hh"
 #include "G4FieldManager.hh"
 #include "G4IonisParamMat.hh"
@@ -68,6 +71,7 @@ struct Config {
   double B = 1.0, halfX = 1000.0, p = 1000.0, x0 = 0.0, gunZ = -1.0, front = -2.0, halfwidth = 5000.0;
   double slab = 40.0, scint = 10.0, air = 25.0;
   long events = 1000, seed = 1;
+  int muhadDisp = 0;
 };
 
 Config gConfig;
@@ -298,12 +302,14 @@ void parse(int argc, char** argv) {
     else if (k == "air_mm") gConfig.air = std::stod(v);
     else if (k == "events") gConfig.events = std::stol(v);
     else if (k == "seed") gConfig.seed = std::stol(v);
+    else if (k == "muhad_disp") gConfig.muhadDisp = std::stoi(v);
     else throw std::runtime_error("unknown key " + k);
   }
   if (gConfig.out.empty()) throw std::runtime_error("out= is required");
   if (gConfig.layout != "slab" && gConfig.layout != "stack") throw std::runtime_error("layout must be slab or stack");
   if (gConfig.particle != "mu-" && gConfig.particle != "mu+") throw std::runtime_error("particle must be mu- or mu+");
   if (!(gConfig.front < gConfig.gunZ && gConfig.gunZ < 0)) throw std::runtime_error("need front < gun_z < 0");
+  if (gConfig.muhadDisp != 0 && gConfig.muhadDisp != 1) throw std::runtime_error("muhad_disp must be 0 or 1");
 }
 
 std::string js(const std::string& s) { return "\"" + s + "\""; }
@@ -340,6 +346,7 @@ int main(int argc, char** argv) {
   G4VModularPhysicsList* pl = factory.GetReferencePhysList(gConfig.physics);
   if (!pl) return 3;
   rm->SetUserInitialization(pl);
+  if (gConfig.muhadDisp) G4EmParameters::Instance()->SetMuHadLateralDisplacement(true);
   Record rec;
   gRec = &rec;
   rec.bin.open(gConfig.out + ".bin", std::ios::binary);
@@ -365,7 +372,8 @@ int main(int argc, char** argv) {
     << gConfig.gunZ << ", \"front_mm\": " << gConfig.front << ", \"halfwidth_mm\": " << gConfig.halfwidth
     << ", \"plates\": " << js(gConfig.plates) << ", \"slab_mm\": " << gConfig.slab << ", \"scint_mm\": "
     << gConfig.scint << ", \"air_mm\": " << gConfig.air << ", \"events\": " << gConfig.events << ", \"seed\": "
-    << gConfig.seed << "},\n \"z_end_mm\": " << gZend << ", \"n_layers\": " << gLayers.size()
+    << gConfig.seed << ", \"muhad_disp\": " << gConfig.muhadDisp << ", \"muhad_lateral_displacement\": "
+    << (G4EmParameters::Instance()->MuHadLateralDisplacement() ? "true" : "false") << "},\n \"z_end_mm\": " << gZend << ", \"n_layers\": " << gLayers.size()
     << ",\n \"fields\": " << NFIELD << ",\n \"materials\": [";
   const char* names[] = {"G4_Fe", "G4_PLASTIC_SC_VINYLTOLUENE", "G4_AIR", "G4_STAINLESS-STEEL"};
   for (int i = 0; i < 4; ++i) {

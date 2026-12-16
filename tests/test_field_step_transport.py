@@ -1,6 +1,7 @@
 """step_transport / StepTransport in a magnetic field (field=...): UniformRegions (NumPy and device), the field=None
-path left as it was, vacuum helices against ehelix.propagate, the bending and range-out in magnetised iron, the device
-twin against the NumPy reference, and float32."""
+path left as it was, vacuum helices against ehelix.propagate, the bending and range-out in magnetised iron, the delta
+cut (restricted loss + single delta rays) and the single-scattering tail, the device twin against the NumPy reference,
+and float32."""
 import os
 import subprocess
 import sys
@@ -110,7 +111,7 @@ def test_field_none_is_the_straight_transport():
     seg = a[0]
     last = np.r_[seg[0][1:] != seg[0][:-1], True]
     np.testing.assert_array_equal(e[4][seg[0][last]], seg[1][last] + seg[2][last] * seg[3][last][:, None])
-    for kw in (dict(charge=-1.0), dict(substep=5.0), dict(ambient=None)):
+    for kw in (dict(charge=-1.0), dict(substep=5.0), dict(ambient=None), dict(delta_cut=0.5), dict(tail=False)):
         with pytest.raises(ValueError, match="only with a field"):
             T.step_transport(np.random.default_rng(3), column_of(ps), mats, o, d, p, lo, hi, **kw)
     with pytest.raises(ValueError, match="charge"):
@@ -204,9 +205,10 @@ def test_bending_in_a_thin_plate_follows_the_charge():
     expect = K * 1.0 * 40.0 / pm                               # -q B_y: mu- bends to +x in +B_y
     for q, sign in ((-1.0, 1.0), (1.0, -1.0)):
         assert abs(np.mean(th[q]) - sign * expect) < 5 * np.std(th[q]) / np.sqrt(n)
-    # without a field the same transport has no mean bending and the straight transport's scattering width
+    # without a field (and without the single-scattering tail) the same transport has no mean bending and the
+    # straight transport's scattering width
     seg0, _, _, _, _, d0 = T.step_transport(np.random.default_rng(8), column_of(ps), {FE.name: FE}, o, d, p, lo, hi,
-                                            field=[0, 0, 0.0], charge=-1.0, return_end=True)
+                                            field=[0, 0, 0.0], charge=-1.0, return_end=True, tail=False)
     s = T.step_transport(np.random.default_rng(8), column_of(ps), {FE.name: FE}, o, d, p, lo, hi, step=100.0,
                          return_end=True)
     assert abs(np.mean(thx(d0))) < 5 * np.std(thx(d0)) / np.sqrt(n)
@@ -282,8 +284,9 @@ def test_device_field_is_reproducible_and_fails_closed():
     with pytest.raises(RuntimeError, match="still inside"):
         TJ.StepTransport(pieces, mats, lo, hi, batch_size=128, field=tms3(), step=10.0, max_iter=5).run(
             o, d, p, 5, charge=q)
-    with pytest.raises(ValueError, match="only with a field"):
-        TJ.StepTransport(pieces, mats, lo, hi, ambient=None)
+    for kw in (dict(ambient=None), dict(delta_cut=0.5), dict(tail=True)):
+        with pytest.raises(ValueError, match="only with a field"):
+            TJ.StepTransport(pieces, mats, lo, hi, **kw)
     with pytest.raises(ValueError, match="only with a field"):
         TJ.StepTransport(pieces, mats, lo, hi).run(o, d, p, 5, charge=q)
     with pytest.raises(RuntimeError, match="still inside"):
@@ -294,6 +297,120 @@ def test_device_field_is_reproducible_and_fails_closed():
     seg = s[0]
     last = np.r_[seg[0][1:] != seg[0][:-1], True]
     np.testing.assert_array_equal(s[4][seg[0][last]], seg[1][last] + seg[2][last] * seg[3][last][:, None])
+
+
+# -- delta cut and single-scattering tail -----------------------------------------------------------------------------
+
+def bohr_sigma(mat, p, length):
+    """Bohr energy-loss width [MeV] of a muon over `length` [mm]: (2 pi r_e^2 m_e c^2 n_e / beta^2) x T_max
+    (1 - beta^2 / 2) x length (the variance of the spin-1/2 delta spectrum up to T_max)."""
+    _, beta2, _, _, tmax = eloss.kinematics(np.array([p]))
+    return float(np.sqrt(eloss.TWOPI_MC2_RCL2 * mat.electron_density_per_mm3 / beta2 * tmax * (1 - beta2 / 2)
+                         * length)[0])
+
+
+def test_delta_cuts():
+    names = [FE.name, VT.name]
+    assert T.delta_cuts(None, names) == {FE.name: T.DELTA_CUT, VT.name: T.DELTA_CUT}
+    assert T.delta_cuts(0.5, names) == {FE.name: 0.5, VT.name: 0.5}
+    assert T.delta_cuts({FE.name: 0.95}, names) == {FE.name: 0.95, VT.name: T.DELTA_CUT}
+    assert T.delta_cuts(np.inf, names) == {FE.name: 1e9, VT.name: 1e9}
+    with pytest.raises(ValueError, match="positive"):
+        T.delta_cuts({VT.name: 0.0}, names)
+    k, c = T.tail_constants(FE)
+    p = np.array([700.0, 3000.0])
+    pb = p * p / np.sqrt(p * p + eloss.MMU ** 2)
+    np.testing.assert_allclose(k * 12.5 / pb ** 2, T.chi_c2(FE, 12.5, p, electrons=False), rtol=1e-12)
+    np.testing.assert_allclose(c / p, T.theta_nuclear(FE, p), rtol=1e-12)
+
+
+def test_slab_loss_with_a_delta_cut():
+    """Restricted Urban loss + single delta rays: the mean of the unrestricted loss, the Bohr width (the full delta
+    spectrum's variance, which Geant4's restricted loss + deltas reproduce), and independent of the cut."""
+    n, P, L = 20000, 500.0, 40.0
+    p = np.full(n, P)
+    full = T.slab_loss(np.random.default_rng(1), FE, p, np.full(n, L), radiative=False)
+    np.testing.assert_array_equal(full, T.slab_loss(np.random.default_rng(1), FE, p, np.full(n, L), radiative=False,
+                                                    tcut=1e9))
+    sig = bohr_sigma(FE, P - 24.0, L)               # at the mid-slab |p| (47 MeV lost over the 40 mm)
+    for cut in (0.3, 0.95, 3.0):
+        got = T.slab_loss(np.random.default_rng(2), FE, p, np.full(n, L), radiative=False, tcut=cut)
+        assert abs(got.mean() - full.mean()) < 4 * np.hypot(got.std(), full.std()) / np.sqrt(n), cut
+        assert got.std() == pytest.approx(sig, rel=0.06), (cut, got.std(), sig)
+    with pytest.raises(ValueError, match="positive"):
+        T.slab_loss(np.random.default_rng(2), FE, p, np.full(n, L), tcut=0.0)
+
+
+def test_delta_cut_in_the_field_transport():
+    """Exit |p| width through 40 mm iron at 0.5 GeV/c: the Bohr width with the delta cut (default and Geant4's)."""
+    ps = W.PieceSet([zbox(FE, 0.0, 40.0)])
+    lo, hi = box(40.0)
+    n, P = 8000, 500.0
+    o, d, p = gun(n, P)
+    sig = bohr_sigma(FE, P - 25.0, 40.0) * np.sqrt((P - 25.0) ** 2 + eloss.MMU ** 2) / (P - 25.0)   # dp = dE / beta
+    for cut in (None, {FE.name: 0.955}):
+        _, _, pend, stopped = T.step_transport(np.random.default_rng(4), column_of(ps), {FE.name: FE}, o, d, p, lo,
+                                               hi, field=[0, 1.0, 0], charge=-1.0, delta_cut=cut, tail=False)
+        assert not stopped.any()
+        assert np.std(pend) == pytest.approx(sig, rel=0.08), (cut, np.std(pend), sig)
+
+
+def _tail_counts(th, theta0, k=5.0):
+    return int(np.sum(np.abs(th) > k * theta0))
+
+
+def test_single_scattering_tail():
+    """3 GeV/c through 40 mm iron, no field: the tail adds the single scatters beyond the Gaussian core (counts
+    beyond 5 theta0 against the screened-Rutherford estimate, with the form factor) and leaves the core width; the
+    device draws the same tail."""
+    ps = W.PieceSet([zbox(FE, 0.0, 40.0)])
+    lo, hi = box(40.0)
+    n, P = 20000, 3000.0
+    o, d, p = gun(n, P)
+    th0 = eloss.highland_theta0(np.array([P - 25.0]), 40.0 / eloss.radiation_length_mm(FE))[0]
+    out = {}
+    for tail in (False, True):
+        r = T.step_transport(np.random.default_rng(5), column_of(ps), {FE.name: FE}, o, d, p, lo, hi,
+                             field=[0, 0, 0.0], charge=-1.0, return_end=True, tail=tail)
+        out[tail] = thx(r[5])
+    q = lambda v: np.subtract(*np.quantile(v, [0.8413, 0.1587])) / 2           # core width (68 % half range)
+    assert q(out[True]) == pytest.approx(q(out[False]), rel=0.05)
+    assert q(out[False]) == pytest.approx(th0, rel=0.06)
+    chi = T.chi_c2(FE, 40.0, np.array([P - 25.0]), electrons=False)[0]
+    tn = T.theta_nuclear(FE, np.array([P - 25.0]))[0]
+    # projected angle beyond k theta0 from single scatters: rate of space angles above theta with the form factor,
+    # chi_c^2 int 2 / t^3 (1 + t^2/tn^2)^-4 dt, times the fraction of a space angle whose projection exceeds the cut
+    # (integrated numerically over the azimuth)
+    t = np.geomspace(5 * th0, 1.0, 4000)
+    rate = 2 * chi / t ** 3 * (1 + (t / tn) ** 2) ** -4
+    frac = np.arccos(np.clip(5 * th0 / t, -1, 1)) * 2 / np.pi
+    expect = n * np.trapezoid(rate * frac, t) if hasattr(np, "trapezoid") else n * np.trapz(rate * frac, t)
+    c0, c1 = _tail_counts(out[False], th0), _tail_counts(out[True], th0)
+    assert c0 <= 3, c0
+    assert 0.5 * expect < c1 < 2.0 * expect, (c1, expect)
+    pytest.importorskip("jax")
+    from hepsimkernels import transport_jax as TJ
+    g = TJ.StepTransport([zbox(FE, 0.0, 40.0)], {FE.name: FE}, lo, hi, batch_size=2048, seg_cap=16,
+                         field=[0, 0, 0.0]).run(o, d, p, 3, charge=-1.0, return_end=True)
+    cg = _tail_counts(thx(g[5]), th0)
+    assert abs(cg - c1) < 5 * np.sqrt(cg + c1 + 1), (cg, c1)
+    assert q(thx(g[5])) == pytest.approx(q(out[True]), rel=0.05)
+
+
+def test_device_slab_loss_with_a_delta_cut():
+    pytest.importorskip("jax")
+    import jax
+    from hepsimkernels import eloss_jax as EJX, transport_jax as TJ
+    n, P, L = 20000, 500.0, 40.0
+    p = np.full(n, P)
+    c = EJX.consts(FE)
+    ref = T.slab_loss(np.random.default_rng(6), FE, p, np.full(n, L), radiative=False, tcut=0.95)
+    got = np.asarray(TJ.slab_loss(jax.random.PRNGKey(6), c, p, np.full(n, L), tcut=0.95))
+    assert abs(got.mean() - ref.mean()) < 4 * np.hypot(got.std(), ref.std()) / np.sqrt(n)
+    assert got.std() == pytest.approx(ref.std(), rel=0.06)
+    full = np.asarray(TJ.slab_loss(jax.random.PRNGKey(6), c, p, np.full(n, L)))
+    np.testing.assert_array_equal(full, np.asarray(TJ.slab_loss(jax.random.PRNGKey(6), c, p, np.full(n, L),
+                                                                tcut=1e9)))
 
 
 def test_new_nist_materials():

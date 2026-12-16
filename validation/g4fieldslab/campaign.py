@@ -94,6 +94,7 @@ def write(run: Path, campaign: dict, scale: float = 1.0) -> int:
                     "plates=" + ",".join(f"{int(nn)}x{t:g}" for nn, t in st["plates"]),
                     f"scint_mm={st['scint_mm']}", f"air_mm={st['air_mm']}",
                     f"events={k}", f"seed={campaign['seed_base'] + 1000 * ci + s}",
+                    f"muhad_disp={int(bool(campaign.get('muhad_lateral_displacement', False)))}",
                     f"out={c['case']}_{'AB'[s % 2]}_{s:03d}"]
             lines.append(" ".join(args))
     (run / "commands.txt").write_text("\n".join(lines) + "\n")
