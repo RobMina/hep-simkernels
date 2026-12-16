@@ -193,7 +193,7 @@ def test_delta_weight_twins_agree():
     for dt, rtol in ((jnp.float64, 1e-14), (jnp.float32, 1e-6)):
         fj, gj = MJ.delta_weight(jnp.asarray(T, dt), jnp.asarray(e, dt), jnp.asarray(tmax, dt))
         np.testing.assert_allclose(np.asarray(fj, float), f, rtol=rtol, err_msg=str(dt))
-        np.testing.assert_allclose(np.asarray(gj, float), np.broadcast_to(g, fj.shape), rtol=rtol, err_msg=str(dt))
+        np.testing.assert_allclose(np.asarray(gj, float), g, rtol=rtol, err_msg=str(dt))   # per muon, shape (4, 1)
 
 
 def test_device_twins_both_dtypes():
