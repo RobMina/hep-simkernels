@@ -13,8 +13,8 @@ Same physics branches as eloss.py; the numpy module stays the default. How the e
     truncates with P < 1e-10.
 Materials: a Material (closed over, constants folded) or MatConsts (pytree of scalars or per-step arrays).
 delta_rate / delta_sum: delta electrons above a cut (eloss.delta_rate_per_mm, eloss.sample_deltas summed per track).
-corrections (opt-in, as eloss): dedx_restricted / sample_loss take corrections=True (Material) or a mucorr_jax
-CorrTable (any materials; MatConsts callers pass the table of the same material) and charge; delta_rate / delta_sum
+corrections (opt-in, as eloss): dedx_restricted / sample_loss take corrections=True (Material) or a mucorr_jax plan
+(any materials; MatConsts callers pass the plan of the same material) and charge; delta_rate / delta_sum
 take corrections=True for the radiative factor (mucorr_jax).
 sample_loss_rounds: the same sampler with its random rounds batched (no K-trip loop), paired to rounding.
 Precision: every kernel computes in the dtype of its inputs (precision.float_of; the device float inside a
@@ -114,28 +114,28 @@ def _dedx(c, p, tcut, mass, corr=None, charge=None):
 _dedx_jit = jax.jit(_dedx)   # shared kernel: computes in the dtype of its inputs (dprec.float_of)
 
 
-def _corr_table(mat, corrections):
-    """corrections -> CorrTable or None: False/None -> None, True -> mucorr_jax.table(mat) (a Material), a CorrTable
-    passes through."""
+def _corr_plan(mat, corrections):
+    """corrections -> plan or None: False/None -> None, True -> mucorr_jax.plan(mat) (a Material), a plan passes
+    through."""
     if corrections is None or corrections is False:
         return None
     if corrections is True:
         if isinstance(mat, MatConsts):
-            raise ValueError("corrections=True needs a Material; with MatConsts pass mucorr_jax.table(material)")
-        return MC.table(mat)
+            raise ValueError("corrections=True needs a Material; with MatConsts pass mucorr_jax.plan(material)")
+        return MC.plan(mat)
     return corrections
 
 
 def dedx_restricted(mat, p, tcut, mass=MMU, corrections=False, charge=None):
     """Restricted mean energy loss [MeV/mm] for delta electrons below tcut [MeV] (jit-able; jnp array out).
-    corrections: False, True (mat a Material) or a mucorr_jax.CorrTable: adds the G4MuBetheBlochModel corrections
+    corrections: False, True (mat a Material) or a mucorr_jax plan: adds the G4MuBetheBlochModel corrections
     (eloss.dedx_restricted); charge in units of e, None for the charge-even terms only."""
     dt = dprec.float_of(p)
-    corr = _corr_table(mat, corrections)
+    corr = _corr_plan(mat, corrections)
     if corr is None:
         return _dedx_jit(_consts_as(consts(mat), dt), jnp.asarray(p, dt), jnp.asarray(tcut, dt),
                          jnp.asarray(mass, dt))
-    corr = MC.CorrTable(*(jnp.asarray(v, dt) for v in corr))
+    corr = MC.cast(corr, dt)
     return _dedx_jit(_consts_as(consts(mat), dt), jnp.asarray(p, dt), jnp.asarray(tcut, dt), jnp.asarray(mass, dt),
                      corr, None if charge is None else jnp.asarray(charge, dt))
 
@@ -305,7 +305,7 @@ def sample_loss(key, mat, p, length, tcut, mass=MMU, K=K_POISSON, mean=None, cor
     corrections, charge: as dedx_restricted, for the mean when mean is None.
     """
     dt = dprec.float_of(p)
-    if mean is None and _corr_table(mat, corrections) is not None:
+    if mean is None and _corr_plan(mat, corrections) is not None:
         mean = dedx_restricted(mat, p, tcut, mass, corrections, charge) * jnp.asarray(length, dt)
     return _sample(key, _consts_as(consts(mat), dt), p, length, jnp.asarray(tcut, dt), jnp.asarray(mass, dt), K=K,
                    mean=mean)

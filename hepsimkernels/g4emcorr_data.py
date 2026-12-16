@@ -5,7 +5,8 @@ Copied from G4EmCorrections.cc (ZD, UK, VK, Eta, UL, and the arrays of G4EmCorre
 fTable, the K- and L-shell coefficients SK, TK, SL, TL, bk1, bk2, bls1-3, bll1-3, and the ThetaK / ThetaL vectors xzk,
 yzk, xzl, yzl) and G4AtomicShells.cc (fNumberOfShells, fIndexOfShells, fNumberOfElectrons), Geant4 11.3.2. Sources
 cited there: J. C. Ashley, R. H. Ritchie, Phys. Rev. B 5 (1972) 2393 (Barkas); G. S. Khandelwal, Nucl. Phys. A116
-(1968) 97 (K and L shell corrections); ICRU Report 49.
+(1968) 97 (K and L shell corrections); ICRU Report 49. Geant4 code and data are distributed under the Geant4 Software
+License (https://geant4.web.cern.ch/license); see NOTICE.
 """
 # flake8: noqa
 ZD = (0.0, 0.0, 0.0, 1.72, 2.09, 2.48, 2.82, 3.16, 3.53, 3.84, 4.15)

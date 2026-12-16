@@ -1,10 +1,11 @@
 """Device twin of mucorr: the G4MuBetheBlochModel corrections to the muon dE/dx in units of the Bethe bracket, and the
 radiative factor of the delta rays.
 
-table(mat) returns the material's shell and Barkas tables (mucorr.table) as a CorrTable of arrays; bracket(tab, p,
-cut, charge) interpolates them linearly in ln(beta gamma) (the end values outside the range, the shell term falling as
-1 / (beta gamma)^2 above it) and adds the analytic Bloch, Mott and Kokoulin terms, as mucorr.bracket. Everything
-computes in the dtype of p (the tables are cast to it), so the functions serve float32 and float64 chains.
+plan(mat) is mucorr.plan (the material's shell and Barkas terms reduced to arrays, a pytree); bracket(plan, p, cut,
+charge) evaluates them as mucorr.shell / mucorr.barkas do (linear interpolation in eta of each shell call's row, the
+asymptotic form above the last eta node, the per-element Barkas constants) and adds the analytic Bloch, Mott and
+Kokoulin terms, as mucorr.bracket. Everything computes in the dtype of p (cast the plan with cast(plan, dtype) or let
+eloss_jax do it), so the functions serve float32 and float64 chains.
 """
 from typing import NamedTuple
 
@@ -19,27 +20,55 @@ from .eloss import ME, MMU
 jax.config.update("jax_enable_x64", True)   # float64 available; floats follow the inputs
 
 
-class CorrTable(NamedTuple):
-    """Shell and Barkas tables of one material on a uniform ln(beta gamma) grid (lbg0, dlbg)."""
-    lbg0: object
-    dlbg: object
-    shell: object     # -2 x G4EmCorrections::ShellCorrection
-    barkas: object    # 2 x G4EmCorrections::BarkasCorrection, unit positive charge
+Plan = M.Plan
+ETA_K = M.ETA[:M.N_ETA_K]
+ETA_L = M.ETA[:M.N_ETA_L]
 
 
-def table(mat):
-    """CorrTable of mat (NumPy float64 arrays; cast to the compute dtype where used)."""
-    grid, sh, bk = M.table(mat)
-    return CorrTable(float(grid[0]), float(grid[1] - grid[0]), np.asarray(sh), np.asarray(bk))
+def plan(mat):
+    """mucorr.plan(mat): NumPy float64 arrays (cast to the compute dtype where used)."""
+    return M.plan(mat)
 
 
-def _interp(tab, values, lbg, dt):
-    v = jnp.asarray(values, dt)
-    n = v.shape[-1]
-    x = (lbg - jnp.asarray(tab.lbg0, dt)) / jnp.asarray(tab.dlbg, dt)
-    i = jnp.clip(jnp.floor(x), 0, n - 2).astype(jnp.int32)
-    w = jnp.clip(x - i, 0.0, 1.0)
-    return v[i] * (1 - w) + v[i + 1] * w, x > n - 1
+def cast(pl, dt):
+    """The plan with every array in dtype dt."""
+    return Plan(*(jnp.asarray(v, dt) for v in pl))
+
+
+def _shell_sum(w, s, a, r, ba2, nodes):
+    nodes = jnp.asarray(nodes, ba2.dtype)
+    out = jnp.zeros_like(ba2)
+    for i in range(np.shape(w)[0]):
+        e = s[i] * ba2
+        hi = (a[i, 0] + a[i, 1] / e + a[i, 2] / (e * e)) / e
+        lo = jnp.interp(jnp.maximum(e, nodes[0]), nodes, r[i])
+        out = out + w[i] * jnp.where(e >= nodes[-1], hi, lo)
+    return out
+
+
+def shell(pl, p, mass=MMU):
+    """mucorr.shell on the device (pl cast to the dtype of p)."""
+    ba2 = p * p / (p * p + mass * mass) / M.ALPHA2
+    return _shell_sum(pl.k_w, pl.k_s, pl.k_a, pl.k_r, ba2, ETA_K) + \
+        _shell_sum(pl.l_w, pl.l_s, pl.l_a, pl.l_r, ba2, ETA_L)
+
+
+def barkas(pl, p, mass=MMU):
+    """mucorr.barkas on the device (unit positive charge)."""
+    b2 = p * p / (p * p + mass * mass)
+    ba2 = b2 / M.ALPHA2
+    bw = jnp.asarray(M.BARKAS_W, b2.dtype)
+    bv = jnp.asarray(M.BARKAS_V, b2.dtype)
+    term = jnp.zeros_like(b2)
+    for i in range(np.shape(pl.b_w)[0]):
+        X = ba2 / pl.b_z[i]
+        W = pl.b_b[i] / jnp.sqrt(X)
+        val = jnp.interp(W, bw, bv)
+        val = jnp.where(W > M.BARKAS_WMAX, val * M.BARKAS_WMAX / W, val)
+        term = term + pl.b_w[i] * val / (jnp.sqrt(pl.b_z[i] * X) * X)
+    for i in range(np.shape(pl.q_w)[0]):
+        term = term + pl.q_w[i] * b2 ** (0.5 * pl.q_e[i])
+    return 1.29 * term
 
 
 def _kin(p, mass):
@@ -77,20 +106,16 @@ def kokoulin(p, cut, mass=MMU):
     return jnp.where(on, dl * lstep * M.ALPHA_PRIME, 0.0)
 
 
-def bracket(tab, p, cut, charge=None, mass=MMU):
-    """mucorr.bracket on the device: tab a CorrTable, p [MeV/c], cut [MeV] (min(cut, Tmax) taken here), charge None
-    (charge-odd terms left out) or scalar / array in units of e."""
+def bracket(pl, p, cut, charge=None, mass=MMU):
+    """mucorr.bracket on the device: pl a plan (cast to the dtype of p here), p [MeV/c], cut [MeV] (min(cut, Tmax)
+    taken here), charge None (charge-odd terms left out) or scalar / array in units of e."""
     dt = jnp.result_type(p)
+    pl = cast(pl, dt)
     p = jnp.maximum(p, 1e-3)
-    lbg = jnp.log(p / mass)
     e, b2, tmax = _kin(p, mass)
-    sh, above = _interp(tab, tab.shell, lbg, dt)
-    last = jnp.asarray(tab.lbg0 + tab.dlbg * (np.shape(tab.shell)[-1] - 1), dt)
-    sh = jnp.where(above, jnp.asarray(tab.shell[-1], dt) * jnp.exp(2 * (last - lbg)), sh)
-    out = sh + 2.0 * bloch(p, mass) + kokoulin(p, jnp.minimum(cut, tmax), mass)
+    out = -2.0 * shell(pl, p, mass) + 2.0 * bloch(p, mass) + kokoulin(p, jnp.minimum(cut, tmax), mass)
     if charge is not None:
-        bk, _ = _interp(tab, tab.barkas, lbg, dt)
-        out = out + jnp.asarray(charge, dt) * (bk + np.pi * M.ALPHA * jnp.sqrt(b2))
+        out = out + jnp.asarray(charge, dt) * (2.0 * barkas(pl, p, mass) + np.pi * M.ALPHA * jnp.sqrt(b2))
     return out
 
 

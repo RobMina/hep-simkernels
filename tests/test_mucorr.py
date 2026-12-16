@@ -3,7 +3,8 @@
 1. Against Geant4 11.3.2 (validation/g4mudedx/mudedx.json, QGSP_BERT, mu- and mu+): the shell, Barkas, Bloch and Mott
    terms of G4EmCorrections; the muIoni dE/dx (model value, smoothing off) for cut DBL_MAX and 1 MeV; the delta-ray
    cross section above 1 MeV. Limits as validation/g4mudedx/criteria.json.
-2. The tabulated shell and Barkas terms against the exact functions.
+2. The per-material plans of the shell and Barkas terms (mucorr.plan, NumPy and device) against Geant4's functions as
+   written (shell_exact, barkas_exact).
 3. The device twins in float64 and float32 against NumPy; no float64 operation in the float32 trace.
 4. Delta rays with the radiative factor: NumPy sample_deltas and device delta_sum against the integral of the
    corrected spectrum.
@@ -73,13 +74,23 @@ def test_dedx_and_delta_rate_match_geant4():
 
 
 @pytest.mark.parametrize("name", ["G4_AIR", "G4_Cu", "G4_Pb", "G4_POLYSTYRENE", "G4_CESIUM_IODIDE"])
-def test_table_matches_exact(name):
+def test_plan_matches_exact(name):
     m = M.BY_NAME[name]
-    p = np.geomspace(4.0, 3e6, 3001)        # beta gamma 0.04 .. 3e4: off the table nodes
+    p = np.geomspace(4.0, 3e6, 30001)       # beta gamma 0.04 .. 3e4, dense below beta gamma 1 where the shell
+    #                                         functions bend sharply
     for q in (1.0, -1.0):
         exact = -2 * MC.shell_exact(m, p) + 2 * MC.bloch(p) + q * (2 * MC.barkas_exact(m, p) + MC.mott(p))
         tab = MC.bracket(m, p, 1e9, q) - MC.kokoulin(p, E.kinematics(p)[4])
         np.testing.assert_allclose(tab, exact, rtol=0, atol=CRIT["bracket_table"]["max_abs"])
+    pytest.importorskip("jax")
+    import jax.numpy as jnp
+    from hepsimkernels import mucorr_jax as MJ
+    pl = MJ.plan(m)
+    pj = jnp.asarray(p)
+    np.testing.assert_allclose(np.asarray(MJ.shell(MJ.cast(pl, pj.dtype), pj)), MC.shell_exact(m, p), rtol=0,
+                               atol=1e-12)
+    np.testing.assert_allclose(np.asarray(MJ.barkas(MJ.cast(pl, pj.dtype), pj)), MC.barkas_exact(m, p), rtol=0,
+                               atol=1e-12)
 
 
 def test_charge_none_and_defaults():
@@ -95,9 +106,10 @@ def test_charge_none_and_defaults():
     b = E.sample_deltas(np.random.default_rng(1), m, p, 10.0, 1.0, corrections=False)
     for x, y in zip(a, b):
         np.testing.assert_array_equal(x, y)
-    # the radiative correction: about -0.7 % of the bracket at 10 GeV/c, none below 250 MeV
+    # the radiative correction raises the loss above 250 MeV (a few tenths of a bracket unit at 10 GeV/c), none
+    # below
     k = MC.kokoulin(np.array([1e4, 300.0]), E.kinematics(np.array([1e4, 300.0]))[4])
-    assert -0.3 < k[0] < 0 and k[1] == 0.0
+    assert 0 < k[0] < 0.5 and k[1] == 0.0
 
 
 def _spectrum_mean(m, p, tcut, corrections):
@@ -139,7 +151,7 @@ def test_device_twins_both_dtypes():
     p = np.geomspace(8.0, 1.5e5, 777)
     for name in ("G4_AIR", "G4_Al", "G4_W", "G4_POLYETHYLENE"):
         m = M.BY_NAME[name]
-        tab = MJ.table(m)
+        tab = MJ.plan(m)
         for dt, lim in ((jnp.float64, CRIT["device_float64"]["max_rel"]), (jnp.float32, CRIT["device_float32"]["max_rel"])):
             pj = jnp.asarray(p, dt)
             for tc in (1e9, 1.0):
@@ -152,10 +164,10 @@ def test_device_twins_both_dtypes():
             ref = E.delta_rate_per_mm(m, p, 1.0, corrections=True)
             got = np.asarray(EJ.delta_rate(m, pj, 1.0, corrections=True), float)
             np.testing.assert_allclose(got[ok], ref[ok], rtol=lim, atol=0, err_msg=f"{name} {dt}")
-    # MatConsts callers pass the table; corrections=True needs the Material
+    # MatConsts callers pass the plan; corrections=True needs the Material
     c = EJ.consts(M.BY_NAME["G4_Cu"])
     pj = jnp.asarray(p, jnp.float64)
-    np.testing.assert_allclose(np.asarray(EJ.dedx_restricted(c, pj, 1e9, corrections=MJ.table(M.BY_NAME["G4_Cu"]))),
+    np.testing.assert_allclose(np.asarray(EJ.dedx_restricted(c, pj, 1e9, corrections=MJ.plan(M.BY_NAME["G4_Cu"]))),
                                E.dedx_restricted(M.BY_NAME["G4_Cu"], p, 1e9, corrections=True), rtol=1e-9)
     with pytest.raises(ValueError, match="Material"):
         EJ.dedx_restricted(c, pj, 1e9, corrections=True)
@@ -173,7 +185,7 @@ def test_float32_trace_has_no_float64():
     from hepsimkernels import eloss_jax as EJ, mucorr_jax as MJ
     from test_eloss_jax_float32 import float64_ops
     m = M.BY_NAME["G4_Cu"]
-    tab = MJ.table(m)
+    tab = MJ.plan(m)
     p = jnp.asarray(np.geomspace(50.0, 1e5, 64), jnp.float32)
     assert float64_ops(lambda x: EJ.dedx_restricted(m, x, 1.0, corrections=tab, charge=-1.0), p) == []
     assert float64_ops(lambda x: EJ.delta_rate(m, x, 1.0, corrections=True), p) == []

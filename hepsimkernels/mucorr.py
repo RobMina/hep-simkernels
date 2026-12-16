@@ -4,9 +4,9 @@ G4MuBetheBlochModel::ComputeDEDXPerVolume adds to eloss.dedx_restricted's Bethe 
 included there)
 
   * the shell correction, -2 G4EmCorrections::ShellCorrection (K and L shells from Khandelwal's tables, M, N and outer
-    shells scaled from the L-shell function; per element, weighted by atom fraction / Z): shell(mat, p);
+    shells scaled from the L-shell function; per element, weighted by atom fraction / Z): shell(plan, p);
   * the high-order corrections, G4EmCorrections::HighOrderCorrections: 2 (Barkas + Bloch) + Mott, with Barkas (Ashley,
-    Ritchie, Brandt; Z^3, odd in the charge) barkas(mat, p), Bloch -y^2 sum 1/(j (j^2 + y^2)) with y = alpha q / beta,
+    Ritchie, Brandt; Z^3, odd in the charge) barkas(plan, p), Bloch -y^2 sum 1/(j (j^2 + y^2)) with y = alpha q / beta,
     and Mott pi alpha beta q (odd in the charge);
   * Kokoulin's radiative correction for kinetic energies above 250 MeV and cuts above 100 keV: alpha / (2 pi) x the
     8-point Gauss integral over ln(T') from 100 keV to the cut of (1 - beta^2 T'/Tmax + T'^2 / (2 E^2)) a1 (a3 - a1),
@@ -16,17 +16,19 @@ The delta-ray cross section and spectrum above the cut carry the same radiative 
 a1)) for T' above 100 keV (ComputeCrossSectionPerElectron, SampleSecondaries): delta_rate_correction and
 delta_weight.
 
-The shell and Barkas terms depend on the material and on beta only: table(mat) tabulates them once per material on
-TABLE_POINTS points uniform in ln(beta gamma) (TABLE_LBG), and bracket() interpolates linearly (the K- and L-shell
-functions are themselves bilinear interpolations, so the table adds nothing above 1e-6 of the Bethe bracket); outside
-the range the end values hold, the shell term falling as 1 / (beta gamma)^2 above it. bracket(mat, p, cut, charge) is
-the whole correction in units of the Bethe bracket (multiply by 2 pi r_e^2 m_e c^2 n_e / beta^2 for MeV/mm); charge
-None leaves out the charge-odd terms (Barkas, Mott): the mean of mu+ and mu-.
+The shell and Barkas terms depend on the material and on beta only. plan(mat) reduces them once per material to
+arrays (Plan): each K- or L-shell call of ShellCorrection has a fixed theta, so Geant4's bilinear interpolation in
+(theta, eta) becomes a linear interpolation in eta of one precomputed row, and the Barkas term keeps its per-element
+constants. shell(plan, p) and barkas(plan, p) then evaluate them exactly as Geant4 does (no tabulation in beta), and
+mucorr_jax evaluates the same plan on the device. bracket(mat, p, cut, charge) is the whole correction in units of the
+Bethe bracket (multiply by 2 pi r_e^2 m_e c^2 n_e / beta^2 for MeV/mm); charge None leaves out the charge-odd terms
+(Barkas, Mott): the mean of mu+ and mu-.
 
-shell_exact and barkas_exact evaluate Geant4's functions directly (per element) for the tests. Tables:
-g4emcorr_data. Units: MeV, mm; p in MeV/c.
+shell_exact and barkas_exact evaluate Geant4's functions as written (per element, bilinear lookups) for the tests.
+Tables: g4emcorr_data. Units: MeV, mm; p in MeV/c.
 """
 from functools import lru_cache
+from typing import NamedTuple
 
 import numpy as np
 
@@ -40,9 +42,6 @@ RAD_LIMIT_T = 250.0           # MeV: Kokoulin correction above this muon kinetic
 RAD_LIMIT_CUT = 0.1           # MeV: and for energy transfers above this (limitKinEnergy)
 XGI = np.array([0.0199, 0.1017, 0.2372, 0.4083, 0.5917, 0.7628, 0.8983, 0.9801])
 WGI = np.array([0.0506, 0.1112, 0.1569, 0.1813, 0.1813, 0.1569, 0.1112, 0.0506])
-
-TABLE_LBG = (np.log(0.03), np.log(3.0e4))   # ln(beta gamma) range of the shell and Barkas tables
-TABLE_POINTS = 1201
 
 THE_K = np.array([0.64, 0.65, 0.66, 0.68, 0.70, 0.72, 0.74, 0.75, 0.76, 0.78,
                   0.80, 0.82, 0.84, 0.85, 0.86, 0.88, 0.90, 0.92, 0.94, 0.95])
@@ -169,23 +168,21 @@ def _beta2(p, mass=MMU):
     return p * p / (p * p + mass * mass)
 
 
-def shell_exact(mat, p, mass=MMU):
-    """G4EmCorrections::ShellCorrection of mat at |p| (array): sum over elements of atom fraction x (K + L + outer
-    shell terms) / Z."""
-    ba2 = _beta2(p, mass) / ALPHA2
-    term = np.zeros_like(ba2)
+def _shell_calls(mat):
+    """The shell-function calls of G4EmCorrections::ShellCorrection for mat: (kind 'K'/'L', weight, eta scale, theta)
+    per call, so that ShellCorrection = sum of weight x {K,L}Shell(theta, scale x beta^2 / alpha^2)."""
+    calls = []
     for Z, iz, frac in _atoms(mat):
         Z2, f = (Z - 0.3) ** 2, 1.0
         if iz == 1:
             f, Z2 = 0.5, 1.0
-        eta = ba2 / Z2
-        tet = np.interp(Z, D.xzk, D.yzk) if iz > 11 else Z2 * (1.0 + Z2 * 0.25 * ALPHA2)
-        res = f * k_shell(tet, eta)
+        tet = float(np.interp(Z, D.xzk, D.yzk)) if iz > 11 else Z2 * (1.0 + Z2 * 0.25 * ALPHA2)
+        w = frac / Z
+        calls.append(("K", f * w, 1.0 / Z2, tet))
         if iz > 2:
             zeff = Z - (ZD[iz] if iz < 10 else ZD[10])
             Z2 = zeff * zeff
-            eta = ba2 / Z2
-            tet = np.interp(Z, D.xzl, D.yzl)
+            tet = float(np.interp(Z, D.xzl, D.yzl))
             f = 0.125
             ntot = D.NSHELLS[iz]
             nmax = min(4, ntot)
@@ -196,25 +193,34 @@ def shell_exact(mat, p, mass=MMU):
                     tet = 0.25 * Z2 * (1.0 + 5 * Z2 * ALPHA2 / 16.) if j < 3 else 0.25 * Z2 * (1.0 + Z2 * ALPHA2 / 16.)
                 norm += ne
                 eshell += tet * ne
-                res = res + f * ne * l_shell(tet, eta)
+                calls.append(("L", f * ne * w, 1.0 / Z2, tet))
             if ntot > nmax:
                 eshell /= norm if norm > 0 else 1.0
                 if iz < 28:
-                    res = res + f * (iz - 10) * l_shell(eshell, HM[iz - 11] * eta)
+                    calls.append(("L", f * (iz - 10) * w, HM[iz - 11] / Z2, eshell))
                 elif iz < 63:
-                    res = res + f * 18 * l_shell(eshell, HM[iz - 11] * eta)
+                    calls.append(("L", f * 18 * w, HM[iz - 11] / Z2, eshell))
                 else:
-                    res = res + f * 18 * l_shell(eshell, HM[52] * eta)
+                    calls.append(("L", f * 18 * w, HM[52] / Z2, eshell))
                 if iz > 32:
                     if iz < 60:
-                        res = res + f * (iz - 28) * l_shell(eshell, HN[iz - 33] * eta)
+                        calls.append(("L", f * (iz - 28) * w, HN[iz - 33] / Z2, eshell))
                     elif iz < 63:
-                        res = res + 4 * l_shell(eshell, HN[iz - 33] * eta)
+                        calls.append(("L", 4 * w, HN[iz - 33] / Z2, eshell))
                     else:
-                        res = res + 4 * l_shell(eshell, HN[30] * eta)
+                        calls.append(("L", 4 * w, HN[30] / Z2, eshell))
                     if iz > 60:
-                        res = res + f * (iz - 60) * l_shell(eshell, 150 * eta)
-        term = term + res * frac / Z
+                        calls.append(("L", f * (iz - 60) * w, 150 / Z2, eshell))
+    return calls
+
+
+def shell_exact(mat, p, mass=MMU):
+    """G4EmCorrections::ShellCorrection of mat at |p| (array): sum over elements of atom fraction x (K + L + outer
+    shell terms) / Z, with KShell / LShell evaluated as Geant4 does (bilinear in theta and eta)."""
+    ba2 = _beta2(p, mass) / ALPHA2
+    term = np.zeros_like(ba2)
+    for kind, w, scale, tet in _shell_calls(mat):
+        term = term + w * (k_shell if kind == "K" else l_shell)(tet, scale * ba2)
     return term
 
 
@@ -297,45 +303,147 @@ def kokoulin(p, cut, mass=MMU):
     return np.where(on, dl * lstep * ALPHA_PRIME, 0.0)
 
 
+def _theta_row(tet, the, C, n_eta, U, V, Z3):
+    """KShell / LShell at a fixed theta: Geant4's bilinear interpolation reduces to linear interpolation in eta of one
+    row (the theta-interpolated C) below the last eta node, and to (a0 + a1 / eta + a2 / eta^2) / eta above it."""
+    n = len(the)
+    if tet < the[0]:
+        x, it = the[0], 0
+    elif tet > the[-1]:
+        x, it = the[-1], n - 2
+    else:
+        x, it = tet, int(_index(np.array([tet]), the, n)[0])
+    t1, t2 = the[it], the[it + 1]
+    row = (C[it, :n_eta] * (t2 - x) + C[it + 1, :n_eta] * (x - t1)) / (t2 - t1)
+    a = [_lin(x, t1, t2, A[it], A[it + 1]) if A is not None else 0.0 for A in (U, V, Z3)]
+    return row, np.array(a)
+
+
+class Plan(NamedTuple):
+    """The shell and Barkas corrections of one material reduced to arrays (plan(mat)): per K-shell call its weight,
+    eta scale, asymptotic coefficients and eta row; the same for the L-shell calls; per element of the Barkas term
+    either (weight, Z, b) of the tabulated form or (weight, exponent) of the power laws (Ag, Z >= 64)."""
+    k_w: object
+    k_s: object
+    k_a: object
+    k_r: object
+    l_w: object
+    l_s: object
+    l_a: object
+    l_r: object
+    b_w: object
+    b_z: object
+    b_b: object
+    q_w: object
+    q_e: object
+
+
+def _barkas_terms(mat):
+    tab, pw = [], []
+    for Z, iz, frac in _atoms(mat):
+        if iz == 47:
+            pw.append((frac * 0.006812, -0.9))
+        elif iz >= 64:
+            pw.append((frac * 0.002833, -1.2))
+        else:
+            if iz == 1:
+                b = 0.6 if mat.name == "G4_lH2" else 1.8
+            elif iz == 2:
+                b = 0.6
+            elif iz <= 10:
+                b = 1.8
+            elif iz <= 17:
+                b = 1.4
+            elif iz == 18:
+                b = 1.8
+            elif iz <= 25:
+                b = 1.4
+            elif iz <= 50:
+                b = 1.35
+            else:
+                b = 1.3
+            tab.append((frac, Z, b))
+    return tab, pw
+
+
 @lru_cache(maxsize=None)
-def _table(key):
-    mat = _TABLE_MATS[key]
-    lbg = np.linspace(TABLE_LBG[0], TABLE_LBG[1], TABLE_POINTS)
-    p = np.exp(lbg) * MMU
-    return lbg, -2.0 * shell_exact(mat, p), 2.0 * barkas_exact(mat, p)
+def _plan(key):
+    mat = _PLAN_MATS[key]
+    ks, ls = [], []
+    for kind, w, scale, tet in _shell_calls(mat):
+        if kind == "K":
+            row, a = _theta_row(tet, THE_K, CK, N_ETA_K, UK, VK, ZK)
+            ks.append((w, scale, a, row))
+        else:
+            row, a = _theta_row(tet, THE_L, CL, N_ETA_L, UL, VL, None)
+            ls.append((w, scale, a, row))
+    tab, pw = _barkas_terms(mat)
+
+    def cols(rows, n, width):
+        if not rows:
+            return np.zeros(0), np.zeros(0), np.zeros((0, 3)), np.zeros((0, width))
+        return (np.array([r[0] for r in rows]), np.array([r[1] for r in rows]), np.array([r[2] for r in rows]),
+                np.array([r[3] for r in rows]))
+
+    t = np.array(tab, float).reshape(-1, 3)
+    q = np.array(pw, float).reshape(-1, 2)
+    return Plan(*cols(ks, len(ks), N_ETA_K), *cols(ls, len(ls), N_ETA_L), t[:, 0], t[:, 1], t[:, 2], q[:, 0], q[:, 1])
 
 
-_TABLE_MATS = {}
+_PLAN_MATS = {}
 
 
-def table(mat):
-    """(ln(beta gamma) grid, -2 x shell correction, 2 x Barkas correction for unit charge) of mat on TABLE_POINTS
-    points over TABLE_LBG (cached per material constants)."""
+def plan(mat):
+    """Plan of mat (cached per material constants)."""
     key = (mat.name, mat.rho, mat.I_eV, tuple(sorted(mat.fractions.items())))
-    _TABLE_MATS[key] = mat
-    return _table(key)
+    _PLAN_MATS[key] = mat
+    return _plan(key)
 
 
-def _interp(lbg, grid, values, fall):
-    v = np.interp(lbg, grid, values)
-    if fall:   # the shell term above the grid: 1 / (beta gamma)^2
-        v = np.where(lbg > grid[-1], values[-1] * np.exp(2 * (grid[-1] - lbg)), v)
-    return v
+def _shell_sum(w, s, a, r, ba2, nodes):
+    out = np.zeros_like(ba2)
+    for i in range(len(w)):
+        e = s[i] * ba2
+        hi = (a[i, 0] + a[i, 1] / e + a[i, 2] / (e * e)) / e
+        out = out + w[i] * np.where(e >= nodes[-1], hi, np.interp(np.maximum(e, nodes[0]), nodes, r[i]))
+    return out
+
+
+def shell(pl, p, mass=MMU):
+    """ShellCorrection from a plan (equal to shell_exact to rounding)."""
+    ba2 = _beta2(p, mass) / ALPHA2
+    return _shell_sum(pl.k_w, pl.k_s, pl.k_a, pl.k_r, ba2, ETA[:N_ETA_K]) + \
+        _shell_sum(pl.l_w, pl.l_s, pl.l_a, pl.l_r, ba2, ETA[:N_ETA_L])
+
+
+def barkas(pl, p, mass=MMU):
+    """BarkasCorrection for unit positive charge from a plan (equal to barkas_exact to rounding)."""
+    b2 = _beta2(p, mass)
+    ba2 = b2 / ALPHA2
+    term = np.zeros_like(ba2)
+    for w, Z, b in zip(pl.b_w, pl.b_z, pl.b_b):
+        X = ba2 / Z
+        W = b / np.sqrt(X)
+        val = np.interp(W, BARKAS_W, BARKAS_V)
+        val = np.where(W > BARKAS_WMAX, val * BARKAS_WMAX / W, val)
+        term = term + w * val / (np.sqrt(Z * X) * X)
+    for w, ex in zip(pl.q_w, pl.q_e):
+        term = term + w * b2 ** (0.5 * ex)
+    return 1.29 * term
 
 
 def bracket(mat, p, cut, charge=None, mass=MMU):
     """The G4MuBetheBlochModel corrections in units of the Bethe bracket at |p| (array) with the delta cut `cut`
     [MeV] (min(cut, Tmax) is taken here): -2 shell + 2 Bloch + Kokoulin, plus charge x (2 Barkas + Mott) when charge
-    (scalar or array, units of e) is given."""
+    (scalar or array, units of e) is given. mat: a Material or its plan."""
+    pl = mat if isinstance(mat, Plan) else plan(mat)
     p = np.maximum(np.asarray(p, float), 1e-3)
-    lbg = np.log(p / mass)
-    grid, sh, bk = table(mat)
     e = np.sqrt(p * p + mass * mass)
     ratio = ME / mass
     tmax = 2 * ME * (p / mass) ** 2 / (1 + 2 * (e / mass) * ratio + ratio * ratio)
-    out = _interp(lbg, grid, sh, True) + 2.0 * bloch(p, 1.0, mass) + kokoulin(p, np.minimum(cut, tmax), mass)
+    out = -2.0 * shell(pl, p, mass) + 2.0 * bloch(p, 1.0, mass) + kokoulin(p, np.minimum(cut, tmax), mass)
     if charge is not None:
-        out = out + np.asarray(charge, float) * (_interp(lbg, grid, bk, False) + mott(p, mass))
+        out = out + np.asarray(charge, float) * (2.0 * barkas(pl, p, mass) + mott(p, mass))
     return out
 
 

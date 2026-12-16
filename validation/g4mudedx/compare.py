@@ -72,7 +72,7 @@ def kernel_values(rows, cut, mats_obj, dtype=None):
             else:
                 import jax.numpy as jnp
                 from hepsimkernels import eloss_jax as ej, mucorr_jax as mj
-                tab = mj.table(m)
+                tab = mj.plan(m)
                 pj = jnp.asarray(pk, dtype)
                 out["dedx"][k] = np.asarray(ej.dedx_restricted(m, pj, 1e9, corrections=tab, charge=qq), float)
                 out["dedx_cut"][k] = np.asarray(ej.dedx_restricted(m, pj, cut, corrections=tab, charge=qq), float)
