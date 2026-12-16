@@ -100,16 +100,41 @@ def test_charge_none_and_defaults():
         mean = 0.5 * (E.dedx_restricted(m, p, tc, corrections=True, charge=1.0)
                       + E.dedx_restricted(m, p, tc, corrections=True, charge=-1.0))
         np.testing.assert_allclose(E.dedx_restricted(m, p, tc, corrections=True), mean, rtol=1e-13)
-        np.testing.assert_array_equal(E.dedx_restricted(m, p, tc, corrections=False), E.dedx_restricted(m, p, tc))
-    np.testing.assert_array_equal(E.delta_rate_per_mm(m, p, 1.0, corrections=False), E.delta_rate_per_mm(m, p, 1.0))
-    a = E.sample_deltas(np.random.default_rng(1), m, p, 10.0, 1.0)
-    b = E.sample_deltas(np.random.default_rng(1), m, p, 10.0, 1.0, corrections=False)
-    for x, y in zip(a, b):
-        np.testing.assert_array_equal(x, y)
     # the radiative correction raises the loss above 250 MeV (a few tenths of a bracket unit at 10 GeV/c), none
     # below
     k = MC.kokoulin(np.array([1e4, 300.0]), E.kinematics(np.array([1e4, 300.0]))[4])
     assert 0 < k[0] < 0.5 and k[1] == 0.0
+
+
+def test_defaults_match_main():
+    """corrections off (the default) is bit-identical to the kernels before this change (frozen copies in
+    _eloss_main_reference), NumPy and device, both dtypes."""
+    import _eloss_main_reference as R
+    p = np.geomspace(10.0, 1e5, 200)
+    for name in ("G4_Pb", "G4_Cu", "G4_POLYSTYRENE"):
+        m = M.BY_NAME[name]
+        for tc in (1e9, 0.5):
+            np.testing.assert_array_equal(E.dedx_restricted(m, p, tc), R.dedx_restricted(m, p, tc))
+            np.testing.assert_array_equal(E.dedx_restricted(m, p, tc, corrections=False),
+                                          R.dedx_restricted(m, p, tc))
+        np.testing.assert_array_equal(E.delta_rate_per_mm(m, p, 1.0), R.delta_rate_per_mm(m, p, 1.0))
+        a = E.sample_deltas(np.random.default_rng(1), m, p, 10.0, 1.0)
+        b = R.sample_deltas(np.random.default_rng(1), m, p, 10.0, 1.0)
+        for x, y in zip(a, b):
+            np.testing.assert_array_equal(x, y)
+    jax = pytest.importorskip("jax")
+    import jax.numpy as jnp
+    from hepsimkernels import eloss_jax as EJ
+    rd, rr, rs = R.device_reference()
+    m = M.BY_NAME["G4_Cu"]
+    for dt in (jnp.float64, jnp.float32):
+        q = jnp.asarray(p, dt)
+        for tc in (1e9, 0.5):
+            np.testing.assert_array_equal(np.asarray(EJ.dedx_restricted(m, q, tc)), np.asarray(rd(m, q, tc)))
+        np.testing.assert_array_equal(np.asarray(EJ.delta_rate(m, q, 1.0)), np.asarray(rr(m, q, 1.0)))
+        key = jax.random.PRNGKey(5)
+        np.testing.assert_array_equal(np.asarray(EJ.delta_sum(key, m, q, jnp.asarray(10.0, dt), 1.0)),
+                                      np.asarray(rs(key, m, q, jnp.asarray(10.0, dt), 1.0)))
 
 
 def _spectrum_mean(m, p, tcut, corrections):
@@ -142,6 +167,33 @@ def test_delta_rays_with_the_radiative_factor():
         got = np.asarray(EJ.delta_sum(jax.random.PRNGKey(4), m, jnp.full(n, P, dt), jnp.asarray(L, dt), tcut,
                                       corrections=True), float)
         assert got.mean() == pytest.approx(esum * L, abs=5 * got.std() / np.sqrt(n)), dt
+
+
+def test_delta_spectrum_shape_sees_the_radiative_factor():
+    """The radiative factor grows with T, so it moves the fraction of deltas above 5 MeV by about 1%: with ~6M
+    deltas that is many standard errors, so this statistic fails for the uncorrected spectrum (asserted below) and
+    checks the corrected sampler's shape, not only its rate."""
+    m, P, L, n, tcut, hi = M.BY_NAME["G4_Cu"], 2.0e4, 100.0, 1_000_000, 1.0, 5.0
+    frac = {c: _spectrum_mean(m, P, hi, c)[0] / _spectrum_mean(m, P, tcut, c)[0] for c in (True, False)}
+    idx, T = E.sample_deltas(np.random.default_rng(7), m, np.full(n, P), L, tcut, corrections=True)
+    assert len(T) > 5_000_000
+    sig = np.sqrt(frac[True] * (1 - frac[True]) / len(T))
+    assert abs(frac[True] - frac[False]) > 8 * sig          # sensitive: the uncorrected spectrum is excluded
+    assert np.mean(T > hi) == pytest.approx(frac[True], abs=4 * sig)
+
+
+def test_delta_weight_twins_agree():
+    jax = pytest.importorskip("jax")
+    import jax.numpy as jnp
+    from hepsimkernels import mucorr_jax as MJ
+    e = E.MMU + np.array([100.0, 300.0, 3e3, 1e5])[:, None]
+    tmax = E.kinematics(np.sqrt((e - E.MMU) * (e + E.MMU)))[4]
+    T = np.geomspace(0.01, 1.0, 50)[None, :] * tmax
+    f, g = MC.delta_weight(T, e, tmax)
+    for dt, rtol in ((jnp.float64, 1e-14), (jnp.float32, 1e-6)):
+        fj, gj = MJ.delta_weight(jnp.asarray(T, dt), jnp.asarray(e, dt), jnp.asarray(tmax, dt))
+        np.testing.assert_allclose(np.asarray(fj, float), f, rtol=rtol, err_msg=str(dt))
+        np.testing.assert_allclose(np.asarray(gj, float), np.broadcast_to(g, fj.shape), rtol=rtol, err_msg=str(dt))
 
 
 def test_device_twins_both_dtypes():
@@ -189,3 +241,13 @@ def test_float32_trace_has_no_float64():
     p = jnp.asarray(np.geomspace(50.0, 1e5, 64), jnp.float32)
     assert float64_ops(lambda x: EJ.dedx_restricted(m, x, 1.0, corrections=tab, charge=-1.0), p) == []
     assert float64_ops(lambda x: EJ.delta_rate(m, x, 1.0, corrections=True), p) == []
+    key, L = jax.random.PRNGKey(2), jnp.asarray(10.0, jnp.float32)
+    assert float64_ops(lambda x: EJ.delta_sum(key, m, x, L, 1.0, corrections=True), p) == []
+    assert float64_ops(lambda x: EJ.sample_loss(key, m, x, L, 1.0, corrections=True, charge=1.0), p) == []
+    assert float64_ops(lambda x: EJ.sample_loss_rounds(key, m, x, L, 1.0, corrections=True), p) == []
+    c = EJ.consts(m)                                        # MatConsts take a plan
+    assert float64_ops(lambda x: EJ.dedx_restricted(c, x, 1.0, corrections=tab), p) == []
+    with pytest.raises(ValueError):
+        EJ.dedx_restricted(c, p, 1.0, corrections=True)
+    with pytest.raises(ValueError):
+        EJ.sample_loss(key, m, p, L, 1.0, mean=jnp.ones_like(p), corrections=True)

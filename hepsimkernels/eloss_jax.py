@@ -116,7 +116,7 @@ _dedx_jit = jax.jit(_dedx)   # shared kernel: computes in the dtype of its input
 
 def _corr_plan(mat, corrections):
     """corrections -> plan or None: False/None -> None, True -> mucorr_jax.plan(mat) (a Material), a plan passes
-    through."""
+    through. A plan belongs to one material: mixed-material MatConsts (stack_consts) take no corrections."""
     if corrections is None or corrections is False:
         return None
     if corrections is True:
@@ -302,10 +302,13 @@ def sample_loss(key, mat, p, length, tcut, mass=MMU, K=K_POISSON, mean=None, cor
 
     key: jax.random key; mat: Material or MatConsts. jit-able (close over a Material, or pass MatConsts as arrays).
     mean: optional mean loss [MeV] replacing dE/dx(p) * length (the fluctuation width still uses p, length, tcut).
-    corrections, charge: as dedx_restricted, for the mean when mean is None.
+    corrections, charge: as dedx_restricted, for the mean (not with mean=: a caller-supplied mean carries its own
+    corrections).
     """
     dt = dprec.float_of(p)
-    if mean is None and _corr_plan(mat, corrections) is not None:
+    if mean is not None and _corr_plan(mat, corrections) is not None:
+        raise ValueError("sample_loss: pass corrections or mean, not both")
+    if _corr_plan(mat, corrections) is not None:
         mean = dedx_restricted(mat, p, tcut, mass, corrections, charge) * jnp.asarray(length, dt)
     return _sample(key, _consts_as(consts(mat), dt), p, length, jnp.asarray(tcut, dt), jnp.asarray(mass, dt), K=K,
                    mean=mean)
@@ -438,10 +441,14 @@ def _sample_rounds(key, c, p, length, tcut, mass, K=K_POISSON, gamma_rounds=GAMM
     return jnp.where(u, loss * scaling, out).astype(dt)
 
 
-def sample_loss_rounds(key, mat, p, length, tcut, mass=MMU, K=K_POISSON, mean=None):
+def sample_loss_rounds(key, mat, p, length, tcut, mass=MMU, K=K_POISSON, mean=None, corrections=False, charge=None):
     """sample_loss with the random rounds batched (see the section comment): the same draws, paired to rounding. Same
     arguments; usable as transport_jax.slab_loss(sampler=) and StepTransport(sampler=)."""
     dt = dprec.float_of(p)
+    if mean is not None and _corr_plan(mat, corrections) is not None:
+        raise ValueError("sample_loss_rounds: pass corrections or mean, not both")
+    if _corr_plan(mat, corrections) is not None:
+        mean = dedx_restricted(mat, p, tcut, mass, corrections, charge) * jnp.asarray(length, dt)
     return _sample_rounds(key, _consts_as(consts(mat), dt), p, length, jnp.asarray(tcut, dt), jnp.asarray(mass, dt),
                           K=K, mean=mean)
 

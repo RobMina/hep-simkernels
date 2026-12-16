@@ -30,11 +30,16 @@ def load(path: Path) -> dict:
 
 
 def worst(dev, mats, parts, T, ok=None):
-    """Largest |dev| (NaN-safe) and where: {"max": value, "material", "particle", "T_MeV"}."""
+    """Largest |dev| over the rows in ok and where: {"max": value, "material", "particle", "T_MeV", "n"}. A row in ok
+    with a non-finite deviation makes max infinite (the criterion fails); an empty ok raises."""
     dev = np.asarray(dev, float)
-    m = np.isfinite(dev) if ok is None else (ok & np.isfinite(dev))
-    if not m.any():
-        return {"max": None, "n": 0}
+    ok = np.ones(dev.shape, bool) if ok is None else np.asarray(ok, bool)
+    if not ok.any():
+        raise ValueError("no rows to compare")
+    bad = int((ok & ~np.isfinite(dev)).sum())
+    if bad:
+        return {"max": float("inf"), "n_nonfinite": bad, "n": int(ok.sum())}
+    m = ok
     i = np.flatnonzero(m)[np.argmax(np.abs(dev[m]))]
     return {"max": float(abs(dev[i])), "signed": float(dev[i]), "material": mats[i], "particle": parts[i],
             "T_MeV": float(T[i]), "n": int(m.sum())}

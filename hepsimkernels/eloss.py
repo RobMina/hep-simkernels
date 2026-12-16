@@ -193,7 +193,7 @@ def delta_rate_per_mm(mat, p, tcut, mass=MMU, corrections=False):
     n = (1 / t1 - 1 / t2) - beta2 / tmax * np.log(t2 / t1) + (t2 - t1) / (2 * tot * tot)
     if corrections:
         from . import mucorr
-        n = n + mucorr.delta_rate_correction(p, tcut, mass)
+        n = n + mucorr.delta_rate_correction(np.maximum(np.asarray(p, float), P_FLOOR), tcut, mass)
     return np.where(ok, TWOPI_MC2_RCL2 * mat.electron_density_per_mm3 / beta2 * n, 0.0)
 
 
