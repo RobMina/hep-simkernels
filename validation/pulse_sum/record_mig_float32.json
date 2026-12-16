@@ -1,0 +1,75 @@
+{
+ "dtype": "float32",
+ "lanes": 16384,
+ "reps": 21,
+ "device": "NVIDIA RTX PRO 6000 Blackwell Server Edition MIG 1g.24gb",
+ "platform": "gpu",
+ "jax": "0.11.2",
+ "python": "3.13.18",
+ "pallas_available": true,
+ "cases": {
+  "sparse_explicit": {
+   "mean_pulses": 8.0,
+   "slots": 64,
+   "queries": 16,
+   "lattice": null,
+   "first": false,
+   "live_pulses_per_lane": 7.9517822265625,
+   "xla": {
+    "median_ms": 1.7911877948790789,
+    "min_ms": 1.7831260338425636,
+    "first_call_s": 0.12102547404356301
+   },
+   "pallas": {
+    "median_ms": 0.6591039709746838,
+    "min_ms": 0.6486799102276564,
+    "first_call_s": 0.2896572328172624
+   },
+   "speedup": 2.717610382820586,
+   "max_abs_diff_over_peak": 9.110440218293436e-08,
+   "identical_fraction": 0.8640823364257812
+  },
+  "dense_explicit": {
+   "mean_pulses": 32.0,
+   "slots": 128,
+   "queries": 16,
+   "lattice": null,
+   "first": false,
+   "live_pulses_per_lane": 31.7327880859375,
+   "xla": {
+    "median_ms": 3.5660630092024803,
+    "min_ms": 3.5601849667727947,
+    "first_call_s": 0.13476645690388978
+   },
+   "pallas": {
+    "median_ms": 1.7472370527684689,
+    "min_ms": 1.7322769854217768,
+    "first_call_s": 0.24295560899190605
+   },
+   "speedup": 2.0409726336515766,
+   "max_abs_diff_over_peak": 1.6976952541947786e-07,
+   "identical_fraction": 0.6858787536621094
+  },
+  "sparse_lattice": {
+   "mean_pulses": 8.0,
+   "slots": 64,
+   "queries": 8,
+   "lattice": 5,
+   "first": true,
+   "live_pulses_per_lane": 8.01605224609375,
+   "xla": {
+    "median_ms": 0.9503941982984543,
+    "min_ms": 0.9431438520550728,
+    "first_call_s": 0.11850334401242435
+   },
+   "pallas": {
+    "median_ms": 0.41693192906677723,
+    "min_ms": 0.4105230327695608,
+    "first_call_s": 0.24259893014095724
+   },
+   "speedup": 2.279494881636268,
+   "max_abs_diff_over_peak": 1.868260949223532e-07,
+   "identical_fraction": 0.8659591674804688
+  }
+ }
+}

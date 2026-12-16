@@ -4,6 +4,7 @@ Exact: the host tables equal the NumPy functions at the grid nodes; energy balan
 outputs unchanged by the electron options (SHA-256 of a fixed grid, float64 and float32). Statistical (small samples
 here; the 200k-event parity per case is a slow test and a script): loss, exit angle, fates and yields against eslab.
 """
+import dataclasses
 import hashlib
 import platform
 import sys
@@ -44,7 +45,9 @@ def _muon_hashes():
     for dt in (np.float64, np.float32):
         h = hashlib.sha256()
         for name in ("G4_Al", "G4_W", "G4_POLYSTYRENE", "G4_MYLAR", "CONCRETE_MARS"):
-            mat = M.BY_NAME[name]
+            # the sampler is under test, not the material constants: the materials without a table keep the
+            # density-effect parametrisation the hashes were recorded with (Sternheimer 1971 at I)
+            mat = dataclasses.replace(M.BY_NAME[name], density_model="sternheimer1971")
             for i, p in enumerate((50.0, 105.0, 300.0, 1000.0, 5000.0)):
                 for L in (0.01, 1.0, 20.0):
                     for tcut in (0.03, 1.0):
