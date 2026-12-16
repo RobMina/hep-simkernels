@@ -27,7 +27,7 @@ G4Regions: `region_of_volumes` assigns each volume the nearest ancestor whose na
 caller's list: the logical volumes its Geant4 application makes regions of), else the world's default region.
 
 Materials: `gdml_materials` reads density, mean excitation energy, state and element mass fractions as Geant4 built
-them. It reads the element table it is given and returns the elements it had to add, without changing
+them; a material without a mean excitation energy gets Geant4's I and density-effect parameters (`g4ionis`). It reads the element table it is given and returns the elements it had to add, without changing
 hepsimkernels.materials.ELEMENTS: a caller that uses the materials with the kernels registers those elements itself.
 `materials_lookup` prefers a registry's material to the GDML's.
 
@@ -341,7 +341,10 @@ def signed_local(solid, solids, ngon=WD.NGON, chord_tol=None):
 _UNIT_D = {"g/cm3": 1.0, "mg/cm3": 1e-3, "kg/m3": 1e-3}
 
 
-def gdml_materials(gdml_path, elements=None):
+GAS_THRESHOLD = 0.01             # g/cm3: Geant4 makes a material of undefined state a gas below this density
+
+
+def gdml_materials(gdml_path, elements=None, missing_mee="geant4"):
     """({name: hepsimkernels Material}, {symbol: (Z, A)}): the GDML's materials as Geant4 built them (density, mean
     excitation energy (MEE), element mass fractions: fractions of elements or of other materials, composites by atom
     count, or Z with its atom mass; state 'gas' kept), and the elements the materials use that `elements` lacks.
@@ -350,10 +353,14 @@ def gdml_materials(gdml_path, elements=None):
     changed. A GDML element whose Z is in the table, with an A within ENRICHED_TOL of the table's, takes the table's
     (first) symbol for that Z; another (also an enriched or depleted one) is added under its name (no pointer suffix;
     `<name>_A<A>` if the table has that name with another A) with A from its isotopes, and a material given by Z
-    alone that the table lacks as `Z<z>`. Materials without a density or a mean excitation energy are left out. The
-    materials name those symbols, so before a kernel uses them, add the returned elements to
-    hepsimkernels.materials.ELEMENTS (the kernels read Z and A there). The density-effect parameters are Sternheimer
-    1971's (no NIST table)."""
+    alone that the table lacks as `Z<z>`. Materials without a density are left out. The materials name those symbols,
+    so before a kernel uses them, add the returned elements to hepsimkernels.materials.ELEMENTS (the kernels read Z and
+    A there). With an MEE the density-effect parameters are Sternheimer 1971's (no NIST table).
+
+    missing_mee: for a material without an MEE, "geant4" (default) gives it what Geant4 computes (g4ionis.material:
+    I from the elements, the density effect from G4DensityEffectData's element entries or Sternheimer 1971, a state
+    left undefined taken as Geant4 does: gas below GAS_THRESHOLD, else solid); "skip" leaves it out. A material without
+    an MEE but with a chemical formula is left out either way (Geant4's formula table of I is not ported)."""
     from . import materials as HM
     table = dict(HM.ELEMENTS if elements is None else elements)
     added = {}
@@ -415,12 +422,22 @@ def gdml_materials(gdml_path, elements=None):
         tot = sum(out.values())
         return {k: v / tot for k, v in out.items()}
 
+    if missing_mee not in ("geant4", "skip"):
+        raise ValueError(f"missing_mee: 'geant4' or 'skip', got {missing_mee!r}")
     for name, e in raw.items():
         d = e.find("D")
         mee = e.find("MEE")
-        if d is None or mee is None:
+        if d is None or (mee is None and (missing_mee == "skip" or e.get("formula"))):
             continue
         rho = float(d.get("value")) * _UNIT_D[d.get("unit", "g/cm3")]
+        if mee is None:
+            from . import g4ionis
+            state = e.get("state", "undefined")
+            if state not in ("solid", "liquid", "gas"):
+                state = "gas" if rho < GAS_THRESHOLD else "solid"
+            key = WD._strip(name)
+            mats[key] = g4ionis.material(key, rho, fractions(name), state=state, elements=table)
+            continue
         I = float(mee.get("value")) * {"eV": 1.0, "keV": 1e3}[mee.get("unit", "eV")]
         key = WD._strip(name)
         mats[key] = HM.Material(key, rho, I, fractions(name), state="gas" if e.get("state") == "gas" else "solid")
