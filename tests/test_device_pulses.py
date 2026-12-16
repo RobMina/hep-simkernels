@@ -1,5 +1,6 @@
 """device.pulses: the Pallas pulse-sum kernel (under the interpreter on CPU, as the Triton kernel on a CUDA GPU) equal
-to the XLA form (interpreted, bit for bit with a float64 sum; on the GPU to float64 rounding; to float32 rounding with
+to the XLA form (interpreted on CPU, to float32 product rounding with a float64 sum, since XLA may fuse the float32
+multiply-adds there and the interpreter not; on the GPU to float64 rounding; to float32 rounding with
 a float32 sum), for explicit and lattice queries, a first slot, a validity mask that is not a prefix, any row in
 invalid slots, a sample rate that is not a power of two, mixed input dtypes, empty and single-slot or single-query
 shapes, NaN queries, a first slot outside the slots, a reused layout and its checks; and the implementation
@@ -43,12 +44,13 @@ def _run(impl, x, rate=RATE, **kw):
 
 
 def _check(dtype, a, b, exact=True):
-    """a against the XLA result b: float64 bit for bit (interpreted kernel) or to float64 rounding (GPU: the sum order
-    differs, and products spanning more than 2^29 are not summed exactly); float32 to float32 rounding."""
+    """a against the XLA result b. Float64 sum: interpreted on CPU (exact=True) to float32 product rounding (XLA may
+    fuse the float32 multiply-adds on the runner's CPU and the interpreter not), on the GPU to float64 rounding (the
+    sum order differs, and products spanning more than 2^29 are not summed exactly). Float32 sum: float32 rounding."""
     assert a.shape == b.shape and a.dtype == b.dtype
     peak = max(1.0, float(np.abs(b).max())) if b.size else 1.0
     if dtype == jnp.float64 and exact:
-        np.testing.assert_array_equal(a, b)
+        np.testing.assert_allclose(a, b, rtol=0, atol=4e-6 * peak)
     else:
         np.testing.assert_allclose(a, b, rtol=0, atol=(1e-14 if dtype == jnp.float64 else 1e-4) * peak)
 

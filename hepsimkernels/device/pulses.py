@@ -24,7 +24,10 @@ default) and the result in the promoted type of `dtype` and the scale's type, as
 and queries promote with t as written above. The kernel adds the pulses in slot order and XLA in its own reduction order. With a float64
 sum of float32 products the two agree bit for bit as long as a lane's partial sums stay exact in float64, which holds
 when its products span less than about 2^29 in magnitude; a template whose tail decays further (as the benchmark's
-does) makes them agree to float64 rounding instead. With a float32 sum they agree to float32 rounding.
+does) makes them agree to float64 rounding instead. That needs both forms to round each float32 product the same
+way: where one form contracts a float32 multiply-add into a fused operation and the other does not (XLA against the
+Pallas interpreter on some CPUs), the products and so the sums differ by float32 rounding, about 1e-7 of the peak
+per pulse. With a float32 sum they agree to float32 rounding.
 
 The kernel loops each block of lanes from its smallest `first` to its last valid pulse with t - lookback before the
 lane's largest (non-NaN) query, so it costs the live pulses only, not the padded slots; it needs no ordering of the
