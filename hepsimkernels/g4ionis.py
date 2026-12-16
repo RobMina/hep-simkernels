@@ -15,12 +15,14 @@ Density effect, in Geant4's order:
 * otherwise Sternheimer & Peierls 1971 from I and the plasma energy (C = 1 + 2 ln(I / E_p); solids and liquids: X0 =
   0.2 or 0.326 C - (1.0, 1.5) below/above C = (3.681, 5.215) for I below/above 100 eV, X1 = 2 or 3, m = 3; gases: X1 =
   4, m = 3, X0 from C in steps; hydrogen and helium have their own X0, X1, m);
+* a gas at temperature T and pressure P: C - p, X0 - p / (2 ln 10), X1 - p / (2 ln 10) with p = ln((P / 1 atm)
+  (293.15 K / T)) (Geant4's default T and P give p = 0), after either case above;
 * then, when delta0 is 0 (non-conductors and every computed case), a = 2 ln 10 (C / (2 ln 10) - X0) / (X1 - X0)^m, so
   that the density correction joins its high-energy form at X1.
 
-Gases are taken at Geant4's default temperature and pressure (no correction for others: GDML T and P are not read).
-Not ported: Geant4's chemical-formula table of I values (a material whose formula Geant4 recognises gets the tabulated I
-there) and its density-effect lookup by NIST material name.
+A density below 1e-25 g/cm3 is raised to it, as G4Material does. Not ported: the density-effect lookup by NIST material
+name (a material named like one, e.g. G4_WATER, takes that table entry in Geant4; gdml_materials leaves such names out
+when they have no MEE). Geant4's chemical-formula table of I values is not needed: its GDML reader sets no formula.
 
 ELEMENT_DATA: Z -> (I [eV], nominal density [g/cm3], G4DensityEffectData entry (C, X0, X1, a, m, delta0) or None),
 printed by Geant4 11.4.0 (G4NistManager, G4DensityEffectData) for Z = 1..98. `tests/test_g4ionis.py` checks this module
@@ -31,6 +33,8 @@ import numpy as np
 TWOLN10 = 2.0 * np.log(10.0)
 CORR_MAX = 1.0           # largest |ln(rho_0 / rho)| for which an element entry is used
 ATOM_FRAC_MAX = 0.9      # a compound takes the entry of an element with more than this fraction of the atoms
+UNIVERSE_DENSITY = 1e-25     # g/cm3: G4Material's floor (universe_mean_density)
+NTP_TEMPERATURE = 293.15     # K: G4Material's default temperature; the gas correction's reference
 HBARC_MM = 197.3269804e-12   # MeV mm
 RE_MM = 2.8179403262e-12     # mm
 N_A = 6.02214076e23
@@ -138,8 +142,15 @@ ELEMENT_DATA = {
 
 
 def _atoms(fractions, elements):
-    """[(Z, atoms per mm3 per g/cm3)] of mass fractions {symbol: w} with elements {symbol: (Z, A)}."""
-    return [(int(round(elements[s][0])), N_A * w / elements[s][1] * 1e-3) for s, w in fractions.items()]
+    """[(Z, atoms per mm3 per g/cm3)] of mass fractions {symbol: w} with elements {symbol: (Z, A)} (Z as given: a
+    fractional Z counts its electrons as Geant4 does; the element's I and entry are those of the nearest integer)."""
+    out = []
+    for s, w in fractions.items():
+        z = float(elements[s][0])
+        if int(round(z)) not in ELEMENT_DATA:
+            raise ValueError(f"element {s!r}: Z = {z:g} has no Geant4 NIST I here (Z = 1..98)")
+        out.append((z, N_A * w / elements[s][1] * 1e-3))
+    return out
 
 
 def mean_excitation_eV(fractions, elements=None):
@@ -149,23 +160,26 @@ def mean_excitation_eV(fractions, elements=None):
         from .materials import ELEMENTS as elements
     at = _atoms(fractions, elements)
     ne = sum(z * n for z, n in at)
-    return float(np.exp(sum(z * n * np.log(ELEMENT_DATA[z][0]) for z, n in at) / ne))
+    return float(np.exp(sum(z * n * np.log(ELEMENT_DATA[int(round(z))][0]) for z, n in at) / ne))
 
 
-def density_effect(rho, fractions, I_eV, state="solid", elements=None):
+def density_effect(rho, fractions, I_eV, state="solid", elements=None, temperature_K=NTP_TEMPERATURE,
+                   pressure_atm=1.0):
     """Geant4's (C, X0, X1, a, m, delta0) of a material: density rho [g/cm3], mass fractions {symbol: w}, mean
-    excitation energy I_eV, state "solid", "liquid" or "gas" (elements as mean_excitation_eV)."""
+    excitation energy I_eV, state "solid", "liquid" or "gas", and for a gas its temperature and pressure (elements as
+    mean_excitation_eV)."""
     if elements is None:
         from .materials import ELEMENTS as elements
-    at = _atoms(fractions, elements)
+    rho = max(float(rho), UNIVERSE_DENSITY)
+    at = [(int(round(z)), n, z) for z, n in _atoms(fractions, elements)]
     entry, corr = None, 0.0
     if len(at) == 1:
         z0 = at[0][0]
         if not (z0 == 1 and state == "liquid"):
             entry, corr = _entry(z0, rho)
     else:
-        tot = sum(n for _, n in at)
-        for z, n in at:
+        tot = sum(n for _, n, _ in at)
+        for z, n, _ in at:
             if n / tot > ATOM_FRAC_MAX:
                 entry, corr = _entry(z, rho)
                 if entry is not None:
@@ -174,7 +188,7 @@ def density_effect(rho, fractions, I_eV, state="solid", elements=None):
         c, x0, x1, a, m, d0 = entry
         c, x0, x1 = c + corr, x0 + corr / TWOLN10, x1 + corr / TWOLN10
     else:
-        ne = rho * sum(z * n for z, n in at)                                   # electrons per mm3
+        ne = rho * sum(zf * n for _, n, zf in at)                              # electrons per mm3
         e_plasma = np.sqrt(4 * np.pi * HBARC_MM ** 2 * RE_MM * ne)              # MeV
         c = 1.0 + 2.0 * np.log(I_eV * 1e-6 / e_plasma)
         z0 = at[0][0] if len(at) == 1 else 0
@@ -197,6 +211,9 @@ def density_effect(rho, fractions, I_eV, state="solid", elements=None):
             elif z0 == 2:
                 x0, x1, m = 2.191, 3.0, 3.297
         a = 0.0
+    if state == "gas":
+        p = float(np.log(pressure_atm * NTP_TEMPERATURE / temperature_K))
+        c, x0, x1 = c - p, x0 - p / TWOLN10, x1 - p / TWOLN10
     if d0 == 0.0:
         a = TWOLN10 * (c / TWOLN10 - x0) / (x1 - x0) ** m
     return (float(c), float(x0), float(x1), float(a), float(m), float(d0))
@@ -213,10 +230,11 @@ def _entry(z, rho):
     return entry, corr
 
 
-def material(name, rho, fractions, state="solid", elements=None):
+def material(name, rho, fractions, state="solid", elements=None, temperature_K=NTP_TEMPERATURE, pressure_atm=1.0):
     """hepsimkernels Material with Geant4's I and density-effect parameters (state "liquid" is kept as "solid" in
     the Material: the two differ only for hydrogen, which density_effect has already handled)."""
     from .materials import Material
+    rho = max(float(rho), UNIVERSE_DENSITY)
     I = mean_excitation_eV(fractions, elements)
-    stern = density_effect(rho, fractions, I, state, elements)
+    stern = density_effect(rho, fractions, I, state, elements, temperature_K, pressure_atm)
     return Material(name, rho, I, dict(fractions), sternheimer=stern, state="gas" if state == "gas" else "solid")

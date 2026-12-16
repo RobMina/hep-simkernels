@@ -341,7 +341,10 @@ def signed_local(solid, solids, ngon=WD.NGON, chord_tol=None):
 _UNIT_D = {"g/cm3": 1.0, "mg/cm3": 1e-3, "kg/m3": 1e-3}
 
 
-GAS_THRESHOLD = 0.01             # g/cm3: Geant4 makes a material of undefined state a gas below this density
+GAS_THRESHOLD = 0.01             # g/cm3: Geant4 makes a material of undefined state a gas up to this density
+_UNIT_T = {"K": 1.0, "kelvin": 1.0}
+_UNIT_P_ATM = {"pascal": 1 / 101325.0, "Pa": 1 / 101325.0, "hPa": 100 / 101325.0, "kPa": 1000 / 101325.0,
+               "bar": 1e5 / 101325.0, "atmosphere": 1.0, "atm": 1.0}
 
 
 def gdml_materials(gdml_path, elements=None, missing_mee="geant4"):
@@ -358,9 +361,11 @@ def gdml_materials(gdml_path, elements=None, missing_mee="geant4"):
     A there). With an MEE the density-effect parameters are Sternheimer 1971's (no NIST table).
 
     missing_mee: for a material without an MEE, "geant4" (default) gives it what Geant4 computes (g4ionis.material:
-    I from the elements, the density effect from G4DensityEffectData's element entries or Sternheimer 1971, a state
-    left undefined taken as Geant4 does: gas below GAS_THRESHOLD, else solid); "skip" leaves it out. A material without
-    an MEE but with a chemical formula is left out either way (Geant4's formula table of I is not ported)."""
+    I from the elements, the density effect from G4DensityEffectData's element entries or Sternheimer 1971, a gas's T
+    and P (GDML defaults K and pascal) applied, a state left undefined taken as Geant4 does: gas up to GAS_THRESHOLD,
+    else solid); "skip" leaves it out. A material without an MEE named like a Geant4 NIST material (G4_...) is left out
+    either way (Geant4 takes the density effect by that name; not ported). With an MEE nothing changes: such materials
+    keep Sternheimer 1971, where Geant4 would also use the element entries."""
     from . import materials as HM
     table = dict(HM.ELEMENTS if elements is None else elements)
     added = {}
@@ -427,16 +432,20 @@ def gdml_materials(gdml_path, elements=None, missing_mee="geant4"):
     for name, e in raw.items():
         d = e.find("D")
         mee = e.find("MEE")
-        if d is None or (mee is None and (missing_mee == "skip" or e.get("formula"))):
+        if d is None or (mee is None and (missing_mee == "skip" or WD._strip(name).startswith("G4_"))):
             continue
         rho = float(d.get("value")) * _UNIT_D[d.get("unit", "g/cm3")]
         if mee is None:
             from . import g4ionis
             state = e.get("state", "undefined")
             if state not in ("solid", "liquid", "gas"):
-                state = "gas" if rho < GAS_THRESHOLD else "solid"
+                state = "solid" if rho > GAS_THRESHOLD else "gas"
+            t, p = e.find("T"), e.find("P")
+            temp = float(t.get("value")) * _UNIT_T[t.get("unit", "K")] if t is not None else g4ionis.NTP_TEMPERATURE
+            pres = float(p.get("value")) * _UNIT_P_ATM[p.get("unit", "pascal")] if p is not None else 1.0
             key = WD._strip(name)
-            mats[key] = g4ionis.material(key, rho, fractions(name), state=state, elements=table)
+            mats[key] = g4ionis.material(key, rho, fractions(name), state=state, elements=table, temperature_K=temp,
+                                         pressure_atm=pres)
             continue
         I = float(mee.get("value")) * {"eV": 1.0, "keV": 1e3}[mee.get("unit", "eV")]
         key = WD._strip(name)
