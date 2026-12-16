@@ -710,8 +710,9 @@ def nd_step_transport_check(tmp_path):
     # float32: mean losses and no radiative draws. The two geometries round each face crossing a few float32 ulps
     # apart, so their step columns differ by that much; a sampled loss turns an occasional such difference into a
     # whole collision (a Poisson count or a radiative draw whose uniform falls between the two means), a jump no ulp
-    # tolerance bounds. With mean losses the |p| difference is a continuous function of the column differences.
-    # float64 keeps the sampled physics: its columns differ by ~1e-12 mm, far from any count boundary.
+    # tolerance bounds. With mean losses the |p| difference follows the column differences, but for the slicing,
+    # range-straggling and stop thresholds, which two runs this close rarely straddle. float64 keeps the sampled
+    # physics: its columns differ by ~1e-12 mm, so a uniform landing between two counts is negligibly rare.
     kw = dict(step=100.0, batch_size=256, sampler=mean_loss if dprec.SINGLE else None, radiative=not dprec.SINGLE)
     a = TJ.StepTransport(None, mats, lo, hi, navigator=dn, **kw).run(to, td, tp, 7)
     with pytest.raises(ValueError, match="not both"):
@@ -720,8 +721,8 @@ def nd_step_transport_check(tmp_path):
     # every lane: same stopped flag and segment count; path [mm] and |p| [MeV/c] at the end within 1e-6 in float64,
     # and in float32 within 64 float32 ulps of the scale the arithmetic ran at: the transport box diagonal for the
     # path, the lane's initial |p| for the momentum (the two geometries round each face crossing ~2 ulps apart and the
-    # steps carry it on; observed at most 2e-11 in float64; in float32 with sampled losses 12.5 ulps for the path and
-    # 1.5e-3 MeV/c for |p| on most runs, at most 48 ulps of the smallest initial |p|, 300 MeV/c)
+    # steps carry it on; observed at most 2e-11 in float64; in float32, from the earlier runs with sampled losses, 12.5
+    # ulps for the path and 1.5e-3 MeV/c for |p| on most runs, at most 48 ulps of the smallest initial |p|, 300 MeV/c)
     np.testing.assert_array_equal(a[3], b[3])
     np.testing.assert_array_equal(np.bincount(a[0][0], minlength=n), np.bincount(b[0][0], minlength=n))
     ulp = lambda v: np.spacing(np.abs(np.asarray(v, np.float32)))
@@ -755,13 +756,15 @@ from hepsimkernels import precision as dprec, transport_jax as TJ
 import test_csg_nested as T
 assert dprec.SINGLE
 dn, mats, lo, hi, (to, td, tp), kw, a = T.nd_step_transport_check(pathlib.Path(sys.argv[2]))
-# float32 with x64 off (the precision contract) gives the same lanes, bit for bit
-# (jax.enable_x64 from JAX 0.7; jax.experimental.enable_x64 at the JAX floor, 0.6.2)
+# float32 with x64 off (the precision contract) gives the same lanes, bit for bit, with the sampled physics (Urban and
+# radiative draws, whose integer dtypes follow x64): the navigator's transport against itself, no rounding between
+# two geometries (jax.enable_x64 from JAX 0.7; jax.experimental.enable_x64 at the JAX floor, 0.6.2)
 enable_x64 = getattr(jax, "enable_x64", None)
 if enable_x64 is None:
     from jax.experimental import enable_x64
+a = TJ.StepTransport(None, mats, lo, hi, step=100.0, batch_size=256, navigator=dn).run(to, td, tp, 7)
 with enable_x64(False):
-    c = TJ.StepTransport(None, mats, lo, hi, navigator=dn, **kw).run(to, td, tp, 7)
+    c = TJ.StepTransport(None, mats, lo, hi, step=100.0, batch_size=256, navigator=dn).run(to, td, tp, 7)
 for x, y in zip((*a[0], *a[1:]), (*c[0], *c[1:])):
     np.testing.assert_array_equal(np.asarray(x), np.asarray(y))
 print("ok")
