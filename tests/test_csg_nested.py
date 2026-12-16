@@ -669,10 +669,16 @@ def nd_pieces():
     return pieces
 
 
+def mean_loss(key, c, p, step, tcut):
+    """A slab_loss sampler with no fluctuations: the mean restricted loss over the slice."""
+    from hepsimkernels import eloss_jax
+    return eloss_jax.dedx_restricted(c, p, tcut) * step
+
+
 def nd_step_transport_check(tmp_path):
     """ND-LAr-like nest in transport_jax.StepTransport, in this process's device float: the navigator's step columns
     equal the same nest as pieces, and the two transports agree lane by lane (same RNG streams: both order the
-    materials alike). Returns the navigator transport's inputs and result, for the float32 x64 check."""
+    materials alike). Returns the navigator transport's inputs, settings and result, for the float32 x64 check."""
     import jax
     from hepsimkernels import csg_jax, materials as MA, transport_jax as TJ, world as W, world_jax as WJ
     nv = csg.NestedNavigator.from_gdml(write(tmp_path / "nd.gdml", nd_nest()), ("Hall",))
@@ -701,15 +707,21 @@ def nd_step_transport_check(tmp_path):
     to = np.c_[CRYO_C[0] + rng.uniform(-900, 900, n), np.full(n, 1150.0), CRYO_C[2] + rng.uniform(-1300, 1300, n)]
     td = unit(np.c_[rng.normal(0, 0.1, n), -np.ones(n), rng.normal(0, 0.1, n)])
     tp = rng.uniform(300.0, 3000.0, n)
-    a = TJ.StepTransport(None, mats, lo, hi, step=100.0, batch_size=256, navigator=dn).run(to, td, tp, 7)
+    # float32: mean losses and no radiative draws. The two geometries round each face crossing a few float32 ulps
+    # apart, so their step columns differ by that much; a sampled loss turns an occasional such difference into a
+    # whole collision (a Poisson count or a radiative draw whose uniform falls between the two means), a jump no ulp
+    # tolerance bounds. With mean losses the |p| difference is a continuous function of the column differences.
+    # float64 keeps the sampled physics: its columns differ by ~1e-12 mm, far from any count boundary.
+    kw = dict(step=100.0, batch_size=256, sampler=mean_loss if dprec.SINGLE else None, radiative=not dprec.SINGLE)
+    a = TJ.StepTransport(None, mats, lo, hi, navigator=dn, **kw).run(to, td, tp, 7)
     with pytest.raises(ValueError, match="not both"):
         TJ.StepTransport(ps, mats, lo, hi, navigator=dn)
-    b = TJ.StepTransport(ps, mats, lo, hi, step=100.0, batch_size=256).run(to, td, tp, 7)
+    b = TJ.StepTransport(ps, mats, lo, hi, **kw).run(to, td, tp, 7)
     # every lane: same stopped flag and segment count; path [mm] and |p| [MeV/c] at the end within 1e-6 in float64,
     # and in float32 within 64 float32 ulps of the scale the arithmetic ran at: the transport box diagonal for the
     # path, the lane's initial |p| for the momentum (the two geometries round each face crossing ~2 ulps apart and the
-    # steps carry it on; observed at most 2e-11 in float64; in float32 12.5 ulps for the path and 1.5e-3 MeV/c for
-    # |p|, at most 48 ulps of the smallest initial |p|, 300 MeV/c)
+    # steps carry it on; observed at most 2e-11 in float64; in float32 with sampled losses 12.5 ulps for the path and
+    # 1.5e-3 MeV/c for |p| on most runs, at most 48 ulps of the smallest initial |p|, 300 MeV/c)
     np.testing.assert_array_equal(a[3], b[3])
     np.testing.assert_array_equal(np.bincount(a[0][0], minlength=n), np.bincount(b[0][0], minlength=n))
     ulp = lambda v: np.spacing(np.abs(np.asarray(v, np.float32)))
@@ -725,7 +737,7 @@ def nd_step_transport_check(tmp_path):
     st = TJ.StepTransport(None, mats, lo, hi, step=100.0, batch_size=64, navigator=dn)
     args = (jax.random.key(0), to[:64], td[:64], tp[:64], np.ones(64, bool), *st._world_args(), st.lo, st.hi)
     audit.check_device_only(jax.make_jaxpr(st._batch)(*args))
-    return dn, mats, lo, hi, (to, td, tp), a
+    return dn, mats, lo, hi, (to, td, tp), kw, a
 
 
 def test_nd_nest_step_transport(tmp_path):
@@ -742,14 +754,14 @@ import jax
 from hepsimkernels import precision as dprec, transport_jax as TJ
 import test_csg_nested as T
 assert dprec.SINGLE
-dn, mats, lo, hi, (to, td, tp), a = T.nd_step_transport_check(pathlib.Path(sys.argv[2]))
+dn, mats, lo, hi, (to, td, tp), kw, a = T.nd_step_transport_check(pathlib.Path(sys.argv[2]))
 # float32 with x64 off (the precision contract) gives the same lanes, bit for bit
 # (jax.enable_x64 from JAX 0.7; jax.experimental.enable_x64 at the JAX floor, 0.6.2)
 enable_x64 = getattr(jax, "enable_x64", None)
 if enable_x64 is None:
     from jax.experimental import enable_x64
 with enable_x64(False):
-    c = TJ.StepTransport(None, mats, lo, hi, step=100.0, batch_size=256, navigator=dn).run(to, td, tp, 7)
+    c = TJ.StepTransport(None, mats, lo, hi, navigator=dn, **kw).run(to, td, tp, 7)
 for x, y in zip((*a[0], *a[1:]), (*c[0], *c[1:])):
     np.testing.assert_array_equal(np.asarray(x), np.asarray(y))
 print("ok")
