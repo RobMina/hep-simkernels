@@ -99,8 +99,8 @@ Environment variables are `<PREFIX>_<KEY>`, with the prefix from `HEPSIMKERNELS_
 `DEVICE_FLOAT` (float32, the default, or float64), `DEVICE_DETERMINISTIC` (1, the default, turns XLA autotuning
 off so GPU output repeats bit for bit), `DEVICE_LOOPS` and `GRAPH_CONCURRENCY` (auto, the default, 1 or 0: XLA
 command buffers with device-side loops and concurrent graph regions, chosen per workflow by `hepsimkernels.devloops`
-from a table the experiment registers), `SLAB_KERNEL` (auto, xla or pallas), and `F64_AUDIT`. Set the prefix before
-importing any kernel.
+from a table the experiment registers), `SLAB_KERNEL` (auto, xla or pallas), `PULSE_KERNEL` (xla, the default,
+pallas or auto: `device.pulses`) and `F64_AUDIT`. Set the prefix before importing any kernel.
 
 ## Device plumbing
 
@@ -123,6 +123,7 @@ its own copy:
 | `device.scans` | `segmented`: segmented inclusive scans in log depth for any associative combination |
 | `device.keysort` | `stable_order`: `jnp.argsort(key, stable=True)`'s permutation for integer keys with a static bound, by an int32 or a packed one-operand sort (the int64 stable argsort is slow on GPUs) |
 | `device.graph` | `closure`, `components`: connected components of batches of small dense graphs by boolean matrix squaring |
+| `device.pulses` | `pulse_sum`: superposed tabulated pulses (two-row interpolation, a delayed echo) summed per lane at its query times, as a Pallas (Triton) kernel that loops only the live pulses or as the XLA form; `layout` lays the lanes out once for many kernel calls |
 | `device.audit` | `host_operations`, `check_device_only`: a traced program holds no host callbacks, infeed or outfeed |
 
 ## Experiment hooks
