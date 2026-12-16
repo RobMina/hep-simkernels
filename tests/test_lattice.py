@@ -283,6 +283,28 @@ def test_filled_cells_on_faces_edges_and_corners(filled, which, dt):
 
 
 @pytest.mark.parametrize("which,dt", [("host", np.float64), ("device", np.float64), ("device", np.float32)])
+def test_grazing_lines_cross_faces_closer_than_an_ulp(filled, which, dt):
+    """A grazing line next to the lattice's -y face, closer to it in the cell frame than an ulp of the coordinate: a
+    step to the face would not change y, so the point goes across (out of the lattice) and the line ends in a few
+    steps instead of crawling."""
+    cell, _ = filled
+    lat = lattices(cell, which, FILL_ORIGIN, FILL_SHAPE)
+    face_y = FILL_ORIGIN[1] - 0.5 * PITCH[1]
+    if dt == np.float64:
+        x = np.array([[3012.4429999090503, face_y, 234.56900000000002],
+                      [3012.4429999999998, face_y, 234.56899990905055]])
+        u = T.unit(np.array([[-1.0, -1e-3, 0.0], [0.0, -1e-3, -1.0]]))
+    else:
+        x = np.array([[3694.12646484375, np.float32(face_y), 4023.0068359375]])
+        u = np.array([[-0.6737204194068909, -0.011861803941428661, 0.7388911247253418]])
+    x, u = np.asarray(x, dt), np.asarray(u, dt)
+    _, flat, _ = (np.asarray(v) for v in lat.cell(x, u))
+    np.testing.assert_array_equal(flat, -1)
+    _, steps = walk(lat, x, u, np.full(len(x), 700.0), dt)
+    assert steps <= 3, steps
+
+
+@pytest.mark.parametrize("which,dt", [("host", np.float64), ("device", np.float64), ("device", np.float32)])
 def test_filled_cells_random_lines(filled, which, dt):
     cell, full = filled
     lat = lattices(cell, which, FILL_ORIGIN, FILL_SHAPE)

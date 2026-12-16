@@ -23,9 +23,11 @@ modules, where one nest of every module would cost every module's volumes on eve
 A position's cell is first estimated from (x - corner) / pitch, then settled per axis in that cell's frame, where the
 exit distance is computed too: a point past a cell face, by rounding or because the corner and the centres round
 differently, goes to the neighbour cell; a point on a face, or within push of it along u, goes to the cell u leads
-into; an axis along which u is 0 never moves a point across a face. The position in the cell frame is then clipped to
-the cell box (it moves by at most push along u, or by rounding), so the nest sees a point inside the cell and a step
-never stalls on a face. Positions are shifted into the cell frame without rotation, so the nest's own placements carry
+into; an axis along which u is 0 never moves a point across a face. Across each axis the reach is at least 1.5 ulps
+of the coordinate, so a grazing line does not crawl at a face it cannot resolve: a step to the face would move the
+coordinate by less than an ulp. The position in the cell frame is then clipped to the cell box (it moves by at most
+push along u, or by 1.5 ulps, or by rounding), so the nest sees a point inside the cell and a step never stalls on a
+face. Positions are shifted into the cell frame without rotation, so the nest's own placements carry
 any rotation inside the cell. All functions take and return arrays of the xp given; with jax.numpy they are traceable
 (jax.jit) and have no host callbacks.
 """
@@ -73,7 +75,10 @@ class BoxLattice:
         if u is None:
             up, down = q > half, q < -half
         else:
-            reach = self._push(x, push)[:, None] * xp.abs(u)          # push along u, across each axis
+            # push along u, across each axis, and at least 1.5 ulps of the coordinate: a grazing step to a face
+            # closer than that moves the coordinate by less than an ulp, so the point would never get across
+            ulp = np.finfo(dt).eps * xp.exp2(xp.floor(xp.log2(xp.maximum(xp.abs(x), 1.0))))
+            reach = xp.maximum(self._push(x, push)[:, None] * xp.abs(u), 1.5 * ulp)
             up = xp.where(u > 0, q >= half - reach, q > half + reach)
             down = xp.where(u < 0, q <= -half + reach, q < -half - reach)
         step = up.astype(dt) - down.astype(dt)
@@ -93,7 +98,7 @@ class BoxLattice:
     def cell(self, x, u=None, push=None):
         """(ijk [N, 3], flat [N] (-1 outside), inside [N]) of the cells holding the points x [N, 3] (on a face between
         two cells: either). With directions u [N, 3] (push [N] mm, default as in next_boundary): a point on a
-        face, or within push of it along u, goes per axis to the cell u leads into."""
+        face, or within push of it along u (or 1.5 ulps of the coordinate), goes per axis to the cell u leads into."""
         xp = self.xp
         x = xp.asarray(x, self._float(x))
         if u is not None:
