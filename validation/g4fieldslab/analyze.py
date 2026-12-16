@@ -207,6 +207,12 @@ def observe(camp, case, zl, fld, seg, pc, stopped, end, dend):
     out["last"][tk] = pos
     out["last_thx"][tk] = np.arctan2(tan[:, 0], tan[:, 2])
     out["last_thy"][tk] = np.arctan2(tan[:, 1], tan[:, 2])
+    # a track whose last scattering kick (after its last arc) carried it past the plane has no arc that reaches it:
+    # its end state is the state at the plane
+    miss = np.flatnonzero((out["layers"] >= 1) & np.isnan(out["last_thx"]))
+    out["last"][miss] = end[miss]
+    out["last_thx"][miss] = np.arctan2(dend[miss, 0], dend[miss, 2])
+    out["last_thy"][miss] = np.arctan2(dend[miss, 1], dend[miss, 2])
     return out
 
 
