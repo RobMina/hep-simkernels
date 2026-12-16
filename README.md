@@ -102,7 +102,7 @@ its own copy:
 | `device.stdsort` | `std_sort`, `heap_sort`, `argmax_i32`: the exact permutation libstdc++'s `std::sort` gives (introsort, heap sort at the depth limit, final insertion sort), for ports that read elements in a C++ sort order |
 | `device.scans` | `segmented`: segmented inclusive scans in log depth for any associative combination |
 | `device.graph` | `closure`, `components`: connected components of batches of small dense graphs by boolean matrix squaring |
-| `device.pulses` | `pulse_sum`: superposed tabulated pulses (two-row interpolation, a delayed echo) summed per lane at its query times, as a Pallas (Triton) kernel that loops only the live pulses or as the XLA form |
+| `device.pulses` | `pulse_sum`: superposed tabulated pulses (two-row interpolation, a delayed echo) summed per lane at its query times, as a Pallas (Triton) kernel that loops only the live pulses or as the XLA form; `layout` lays the lanes out once for many kernel calls |
 | `device.audit` | `host_operations`, `check_device_only`: a traced program holds no host callbacks, infeed or outfeed |
 
 ## Experiment hooks

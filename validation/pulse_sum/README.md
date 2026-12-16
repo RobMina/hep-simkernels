@@ -65,8 +65,9 @@ Both dtypes pass their agreement rows.
 ## Use in a larger program
 
 These times are for one call on lanes that are already in place. Each call also pads and transposes the slot arrays
-into the kernel's slot-major layout, and the kernel is a separate launch that XLA does not fuse with its
-neighbours. A caller that sums the same lanes many times (inside a search loop, say) pays that layout change every
-time; in the first consumer, a drift-chamber electronics simulation that calls the sum from inside its threshold
-search loops, this made the whole program slower, not faster. Such callers need the layout done once per launch
-(or the loop inside the kernel), not this call as it stands.
+into the kernel's slot-major layout, and the kernel is a separate launch that XLA does not fuse with its neighbours.
+A caller that sums the same lanes many times (inside a search loop, say) should build that layout once with
+`pulses.layout(...)` and pass it to every call as `laid=`. In the first consumer, a drift-chamber electronics
+simulation that calls the sum from inside its threshold-search loops, laying out on every call made the whole
+program slower; with the layout built once per launch, the program was about 11 % faster in float32 on a small GPU
+slice (float64 there was limited by the slice's float64 rate and did not change), with float64 outputs bit-identical.
