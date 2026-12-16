@@ -206,13 +206,14 @@ def test_cell_faces(worlds, which, dt):
     np.testing.assert_array_equal(flat, [0, 4])                       # the lower cell in x: cell (0,0,0), cell (2,0,0)
     assert np.all(d > 1.0), d                                         # no stall, no lattice skipped
     np.testing.assert_array_equal(material_names(cell, label), ["Steel", "-"])   # the shelf; the gap by the +x face
-    # 5e-4 mm inside the shelf, next to the face (within push in float32), along y and grazing toward the face: the
-    # shelf, for the whole step along y and for 5 mm grazing
-    xs = np.array([ORIGIN + [499.9995, 100.0, 0.0]] * 2)
-    flat, label, d = step(xs, T.unit(np.array([[0.0, 1.0, 0.0], [1e-4, 1.0, 0.0]])), 5000.0)
+    # 2^-11 mm (~5e-4, exact in float32) inside the shelf, next to the face (within push in float32), along y and
+    # grazing toward the face: the shelf, for the whole step along y and for ~4.9 mm grazing
+    xs = np.array([ORIGIN + [500.0 - 2.0 ** -11, 100.0, 0.0]] * 2)
+    us = T.unit(np.array([[0.0, 1.0, 0.0], [1e-4, 1.0, 0.0]]))
+    flat, label, d = step(xs, us, 5000.0)
     np.testing.assert_array_equal(flat, [0, 0])
     np.testing.assert_array_equal(material_names(cell, label), ["Steel", "Steel"])
-    np.testing.assert_allclose(d, [200.0, 5.0], rtol=0.02)            # to the shelf's +y face; across the cell face
+    np.testing.assert_allclose(d, [200.0, 2.0 ** -11 / us[1, 0]], rtol=1e-4)   # the shelf's +y face; the cell face
     # outside the lattice: label 0, the distance to the lattice box, or smax on the way out
     o = np.array([ORIGIN - [800, 0, 0], ORIGIN - [800, 0, 0]])
     flat, label, d = step(o, np.array([[1, 0, 0], [-1, 0, 0]], float), 900.0)
@@ -241,7 +242,8 @@ def face_lanes(origin, shape, delta):
     lo = origin - 0.5 * PITCH
     verts = [lo, lo + PITCH * [1, 1, 1], lo + PITCH * np.array(shape)]
     dirs = T.unit(np.array([[1, 0, 0], [0, -1, 0], [0, 0, 1], [1, 1, 0], [-1, 0, 1], [1, -1, 1], [-0.3, 0.4, -1],
-                            [1e-3, 1, 0], [-1e-3, 0, 1], [0, 1e-3, -1], [0.3, -1, 1e-3]], float))
+                            [1e-3, 1, 0], [-1e-3, 0, 1], [0, 1e-3, -1], [0.3, -1, 1e-3], [-1, -1e-3, 0],
+                            [0, -1e-3, -1]], float))
     offs = np.array(np.meshgrid(*[[-delta, 0.0, delta]] * 3, indexing="ij")).reshape(3, -1).T
     x, u = [], []
     for v in verts:
@@ -381,3 +383,10 @@ def test_distance_tangents_equal_finite_differences(filled):
     lin = np.abs((dp - np.asarray(d0)) - (np.asarray(d0) - dm)) < 1e-8      # no kink within h
     assert lin.mean() > 0.9 and np.sum(lin & (np.abs(fd) > 0.1)) > 100
     np.testing.assert_allclose(tan[lin], fd[lin], rtol=1e-6, atol=1e-6)
+    # on a cell face, and snapped onto it from within push: the step's tangent, not half of it or none (the clip to
+    # the cell box carries no derivative)
+    xf = jnp.asarray([FILL_ORIGIN + [500.0, 0, 0], FILL_ORIGIN + [500.0 - 1e-12, 0, 0], FILL_ORIGIN + [500.0, 0, 0]])
+    uf = jnp.asarray([[1.0, 0, 0], [1.0, 0, 0], T.unit(np.array([1.0, 0.0, 1.0]))])
+    d0, tan = jax.jvp(lambda a: lat.next_boundary(a, uf, 5000.0)[2], (xf,), (jnp.asarray([[1.0, 0, 0]] * 3),))
+    np.testing.assert_allclose(np.asarray(d0)[:2], 980.0, atol=1e-9)        # across the next cell to its wall
+    np.testing.assert_allclose(np.asarray(tan), [-1.0, -1.0, -np.sqrt(2)], rtol=1e-12)

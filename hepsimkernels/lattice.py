@@ -62,8 +62,9 @@ class BoxLattice:
         return xp.broadcast_to(xp.asarray(push, x.dtype), (x.shape[0],))
 
     def _place(self, x, u=None, push=None):
-        """(ijk, flat, inside, q): the cells of the points x [N, 3] and the positions in their frames (clipped to the
-        cell box). Without u a point goes to a cell whose box holds it (on a face between two cells: either)."""
+        """(ijk, flat, inside, q, q_raw): the cells of the points x [N, 3] and the positions in their frames, clipped
+        to the cell box (the clip carries no derivative) and not. Without u a point goes to a cell whose box holds it
+        (on a face between two cells: either)."""
         xp = self.xp
         dt = x.dtype
         pitch, half = self._const(self.pitch, dt), self._const(0.5 * self.pitch, dt)
@@ -77,12 +78,17 @@ class BoxLattice:
             down = xp.where(u < 0, q <= -half + reach, q < -half - reach)
         step = up.astype(dt) - down.astype(dt)
         ijk = ijk + step
-        q = xp.clip(q - step * pitch, -half, half)
+        q_raw = q - step * pitch
+        off = xp.clip(q_raw, -half, half) - q_raw                     # exact: q_raw + off is the clipped value
+        if xp is not np:
+            import jax
+            off = jax.lax.stop_gradient(off)                          # a lane on a face moves with its start point
+        q = q_raw + off
         ijk = ijk.astype(np.int64)
         n = np.asarray(self.shape, np.int64)
         inside = xp.all((ijk >= 0) & (ijk < n), axis=1)
         flat = (ijk[:, 0] * n[1] + ijk[:, 1]) * n[2] + ijk[:, 2]
-        return ijk, xp.where(inside, flat, -1), inside, q
+        return ijk, xp.where(inside, flat, -1), inside, q, q_raw
 
     def cell(self, x, u=None, push=None):
         """(ijk [N, 3], flat [N] (-1 outside), inside [N]) of the cells holding the points x [N, 3] (on a face between
@@ -111,7 +117,7 @@ class BoxLattice:
         """(flat [N] cell index (-1 outside), label [N] in nav.labels (0 outside or in no volume of the cell))."""
         xp = self.xp
         x = xp.asarray(x, self._float(x))
-        _, flat, inside, q = self._place(x)
+        _, flat, inside, q, _ = self._place(x)
         label = self.nav.locate(q)
         return flat, xp.where(inside, label, 0)
 
@@ -123,16 +129,21 @@ class BoxLattice:
         t = xp.where(u > 0, (half - q) / safe, xp.where(u < 0, (-half - q) / safe, big))
         return xp.maximum(xp.min(t, axis=1), 0.0)
 
-    def _entry(self, x, u):
-        """[N] distance along u to the entry of the lattice box, ahead of x (inf: none, or x is on its way out)."""
+    def _entry(self, ijk, q, u):
+        """[N] distance along u to the entry of the lattice box, ahead of the point at q (unclipped) in the frame of
+        its cell ijk (inf: none, or the point is on its way out). In the cell frame, as the cell choice, so the two
+        agree on which side of an outer face a point is."""
         xp = self.xp
-        dt = x.dtype
-        lo = self._const(self.origin - 0.5 * self.pitch, dt)
-        hi = self._const(self.origin + (np.asarray(self.shape) - 0.5) * self.pitch, dt)
+        dt = q.dtype
+        pitch, half = self._const(self.pitch, dt), self._const(0.5 * self.pitch, dt)
+        k = ijk.astype(dt)
+        lo = -half - k * pitch                                        # the lattice box in this cell's frame
+        hi = half + (self._const(np.asarray(self.shape) - 1, dt) - k) * pitch
         safe = xp.where(u == 0, 1.0, u)
-        a, b = (lo - x) / safe, (hi - x) / safe
+        a, b = (lo - q) / safe, (hi - q) / safe
         inf = self._const(np.inf, dt)
-        par = (u == 0) & ((x < lo) | (x > hi))                       # parallel to a slab and outside it: never enters
+        n = np.asarray(self.shape, np.int64)
+        par = (u == 0) & ((ijk < 0) | (ijk >= n))                     # parallel to a slab and outside it: never enters
         t0 = xp.max(xp.where(u == 0, -inf, xp.minimum(a, b)), axis=1)
         t1 = xp.min(xp.where(u == 0, inf, xp.maximum(a, b)), axis=1)
         hit = (t0 <= t1) & (t0 > 0) & ~xp.any(par, axis=1)
@@ -151,9 +162,9 @@ class BoxLattice:
         n = x.shape[0]
         smax = xp.broadcast_to(xp.asarray(smax, dt), (n,))
         push = self._push(x, push)
-        _, flat, inside, q = self._place(x, u, push)
+        ijk, flat, inside, q, q_raw = self._place(x, u, push)
         exit_ = self._exit(q, u, self._const(0.5 * self.pitch, dt))
         label, d = self.nav.next_boundary(q, u, xp.maximum(xp.minimum(smax, exit_), push), push)
         dist = xp.minimum(xp.minimum(d, exit_), smax)
-        outside = xp.minimum(self._entry(x, u), smax)
+        outside = xp.minimum(self._entry(ijk, q_raw, u), smax)
         return flat, xp.where(inside, label, 0), xp.where(inside, dist, outside)
