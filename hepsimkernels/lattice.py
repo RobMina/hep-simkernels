@@ -12,10 +12,10 @@ modules, where one nest of every module would cost every module's volumes on eve
 - ``centre(ijk)`` and ``to_cell(x, ijk)``: a cell's centre and a position in its frame.
 - ``locate(x)``: (flat, label) of each point, label in ``nav.labels`` (0 outside the lattice).
 - ``next_boundary(x, u, smax, push=None)``: (flat, label, distance) of a step from x along the unit direction u: the
-  cell and volume the step goes into (a point on a cell face goes to the cell u leads into) and the distance to the
-  first boundary of that volume's region or of the cell, at most smax. Outside the lattice: flat -1, label 0, the
-  distance to the lattice box (or smax). With nav.material_index[label] this drives a stepping loop with
-  transport.material_step across the whole lattice.
+  cell and volume the step goes into (a point on or within push of a cell face goes to the cell u leads into) and
+  the distance to the first boundary of that volume's region or of the cell, at most smax. Outside the lattice:
+  flat -1, label 0, the distance to the lattice box (or smax). With nav.material_index[label] this drives a
+  stepping loop with transport.material_step across the whole lattice.
 
 The cell of a position is computed from (x - corner) / pitch; positions are shifted into the cell frame without
 rotation, so the nest's own placements carry any rotation inside the cell. All functions take and return arrays of
@@ -46,13 +46,22 @@ class BoxLattice:
     def _const(self, a, dt):
         return np.asarray(a, dt)
 
-    def cell(self, x):
-        """(ijk [N, 3], flat [N] (-1 outside), inside [N]) of the cells holding the points x [N, 3]."""
+    def cell(self, x, u=None, push=None):
+        """(ijk [N, 3], flat [N] (-1 outside), inside [N]) of the cells holding the points x [N, 3]. With directions u
+        [N, 3] and push [N] (mm): a point within push of a cell face counts as on it and goes, per axis, to the cell
+        u leads into (the lower one where u < 0)."""
         xp = self.xp
         x = xp.asarray(x, self._float(x))
         dt = x.dtype
-        corner = self._const(self.origin - 0.5 * self.pitch, dt)
-        ijk = xp.floor((x - corner) / self._const(self.pitch, dt)).astype(np.int64)
+        pitch = self._const(self.pitch, dt)
+        s = (x - self._const(self.origin - 0.5 * self.pitch, dt)) / pitch
+        if u is None:
+            ijk = xp.floor(s)
+        else:
+            r = xp.round(s)
+            s = xp.where(xp.abs(s - r) * pitch <= push[:, None], r, s)
+            ijk = xp.where(xp.asarray(u) < 0, xp.ceil(s) - 1, xp.floor(s))
+        ijk = ijk.astype(np.int64)
         n = np.asarray(self.shape, np.int64)
         inside = xp.all((ijk >= 0) & (ijk < n), axis=1)
         flat = (ijk[:, 0] * n[1] + ijk[:, 1]) * n[2] + ijk[:, 2]
@@ -102,8 +111,8 @@ class BoxLattice:
         """(flat [N], label [N], distance [N]) of steps from x along the unit directions u, at most smax (scalar or
         [N], mm): the cell (-1: outside the lattice) and the nest label the step goes into, and the distance to the
         first boundary of that label's region or of the cell (outside: to the lattice box). push [mm] (default 16
-        ulps of max(1, |x|_inf)): the cell is the one at x + 4 push u, so a point on a cell face goes to the cell u
-        leads into; the nest's own next_boundary gets the same push."""
+        ulps of max(1, |x|_inf), positive): a point within push of a cell face goes to the cell u leads into (per
+        axis, by the sign of u, so grazing directions too); the nest's own next_boundary gets the same push."""
         xp = self.xp
         dt = self._float(x, u)
         x, u = xp.asarray(x, dt), xp.asarray(u, dt)
@@ -112,7 +121,7 @@ class BoxLattice:
         if push is None:
             push = 16 * np.finfo(dt).eps * xp.maximum(1.0, xp.max(xp.abs(x), axis=1))
         push = xp.broadcast_to(xp.asarray(push, dt), (n,))
-        ijk, flat, inside = self.cell(x + 4 * push[:, None] * u)
+        ijk, flat, inside = self.cell(x, u, push)
         ijk = xp.where(inside[:, None], ijk, 0)
         q = self.to_cell(x, ijk)
         exit_ = self._exit(q, u, self._const(0.5 * self.pitch, dt))

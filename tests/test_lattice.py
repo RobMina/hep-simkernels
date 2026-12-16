@@ -136,6 +136,8 @@ def test_walked_lines_give_the_full_worlds_columns(worlds, which, dt):
     for m, v in want.items():
         np.testing.assert_allclose(got[m], v, rtol=0, atol=atol, err_msg=m)
     assert steps > 10 and sum(np.sum(v) for v in want.values()) > 1e5     # lines cross cells and materials
+    assert all(np.sum(want[m] > 0) >= 3 for m in ("G10", "LAr", "Iron", "Steel")), {m: np.sum(v > 0)
+                                                                                   for m, v in want.items()}
 
 
 @pytest.mark.parametrize("which", ["host", "device"])
@@ -150,6 +152,13 @@ def test_cell_faces(worlds, which):
     names = material_names(cell, label)
     assert list(names) == ["-", "Steel", "-", "-"]                    # the next cell's gap; this cell's shelf; gaps
     np.testing.assert_allclose(d, 20.0, atol=1e-6)                    # to a module face, or through the shelf
+    # grazing directions (|u_x| ~ 3e-3): on an interior face going -x, and on the lattice's +x face going in
+    g = T.unit(np.array([[-0.003, 0.99999, 0.0]] * 2))
+    xg = np.array([ORIGIN + [500.0, 100.0, 0.0], ORIGIN + [2500.0, -400.0, 0.0]])
+    flat, label, d = (np.asarray(v) for v in lat.next_boundary(xg, g, 5000.0))
+    np.testing.assert_array_equal(flat, [0, 4])                       # the lower cell in x: cell (0,0,0), cell (2,0,0)
+    assert np.all(d > 1.0), d                                         # no stall, no lattice skipped
+    np.testing.assert_array_equal(material_names(cell, label), ["Steel", "-"])   # the shelf; the gap by the +x face
     # outside the lattice: label 0, the distance to the lattice box, or smax on the way out
     o = np.array([ORIGIN - [800, 0, 0], ORIGIN - [800, 0, 0]])
     flat, label, d = (np.asarray(v) for v in lat.next_boundary(o, np.array([[1, 0, 0], [-1, 0, 0]], float), 900.0))
