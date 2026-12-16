@@ -16,6 +16,7 @@
 //   entered that layer.
 // OUT.json: configuration, Geant4 version, the materials as Geant4 built them (density, I, electron density,
 // elements, density-effect parameters), production thresholds, end-type counts, CPU and wall time of the events.
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -132,7 +133,8 @@ class Detector : public G4VUserDetectorConstruction {
     }
     gZend = z;
     const double hw = gConfig.halfwidth * mm, z0 = gConfig.front * mm, z1 = gZend * mm;
-    auto* world = new G4LogicalVolume(new G4Box("world", hw + 1 * m, hw + 1 * m, 0.5 * (z1 - z0) + 1 * m),
+    // the world is centred on z = 0, so it must reach past both ends of the envelope
+    auto* world = new G4LogicalVolume(new G4Box("world", hw + 1 * m, hw + 1 * m, std::max(-z0, z1) + 1 * m),
                                       nist->FindOrBuildMaterial("G4_Galactic"), "world");
     gWorld = new G4PVPlacement(nullptr, {}, world, "world", nullptr, false, 0);
     const double zc = 0.5 * (z0 + z1);
@@ -221,7 +223,7 @@ class Stepping : public G4UserSteppingAction {
     const G4StepPoint* post = step->GetPostStepPoint();
     if (post->GetStepStatus() != fGeomBoundary) return;
     const G4VPhysicalVolume* pv = post->GetPhysicalVolume();
-    if (pv == gWorld) {  // left the envelope (the transport box): record and stop
+    if (pv == gWorld || pv == nullptr) {  // left the envelope (the transport box): record and stop
       const G4ThreeVector x = post->GetPosition();
       const double tol = 1e-6 * mm;
       int type = 3;
