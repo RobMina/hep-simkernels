@@ -1,0 +1,55 @@
+{
+  "comment": "Declared before any Geant4 capture or kernel comparison of this campaign exists (2026-12-16). The records carry this file's sha256; an amendment is recorded here, dated, before the run it affects. Lengths in mm, momenta in MeV/c, fields in T, angles in rad.",
+  "reference": "Geant4 11.3.2, QGSP_BERT (EM option 0) at its default production cuts, fieldslab.cc on the cases of campaign.json: muons at normal incidence, every secondary killed at birth (the primary's loss is unchanged; delta rays are not followed), Geant4's default field propagation. Two independent halves A and B per case.",
+  "kernels": {
+    "numpy": "transport.step_transport (float64) with field = the case's field.UniformRegions, charge of the case, step 500, substep 10, max_iter 400, radiative on, ambient G4_AIR; the column of z layers covering the box [front, z_end] (air, iron, vinyltoluene, air) with the registered G4_Fe, G4_PLASTIC_SC_VINYLTOLUENE and G4_AIR",
+    "device": "transport_jax.StepTransport with the same configuration, the layers as a navigator (names, column_moments), batch_size 4096, seg_cap 1200 (stack) or 64 (slab), in the device float of the run (HEPSIMK_DEVICE_FLOAT)",
+    "events": {"numpy": 100000, "device": 200000, "note": "at most the Geant4 A+B count after the sample rule"}
+  },
+  "sample_rule": "Geant4 primaries that end inside the box with kinetic energy above zero (end_type 4: decay in flight; the kernels have no decay) are removed from the Geant4 samples before every test; their count per case is recorded",
+  "bins": 40,
+  "tests": {
+    "chi2": "two-sample chi2 on 40 equal-probability bins of the reference (half A for the null, A+B for a kernel arm; edges moved off values the reference takes); a chi2 is a test only when the reference has at least 400 entries (10 x bins) and the two samples fill at least 2 bins",
+    "z": "two-sample binomial z test of a fraction; a fraction over a subset (correct sign) is a test only when the reference subset has at least 400 entries",
+    "observables": {
+      "frac_stopped": "z: ranged out inside the box (Geant4 end_type 0), over all primaries",
+      "frac_back": "z: left through the back face z = z_end (end_type 1), over all primaries",
+      "frac_front_or_side": "z: left through the front face or a side face (end_type 2 or 3), over all primaries",
+      "frac_correct_sign": "z: over the back exits, the fraction with sign(p_x) = sign(-q B_y) at the gun position (the bend direction of the charge in the field it starts in)",
+      "stop_z": "chi2: z of the stop point of the stopped primaries",
+      "exit_p": "chi2: |p| of the back exits",
+      "exit_x": "chi2: x on the back face (bend plane)",
+      "exit_y": "chi2: y on the back face (non-bend plane)",
+      "exit_thx": "chi2: atan2(p_x, p_z) of the back exits (bend-plane deflection)",
+      "exit_thy": "chi2: atan2(p_y, p_z) of the back exits (non-bend angle)",
+      "layers": "chi2, stack only: layers crossed = 1 + the index of the deepest scintillator layer entered (0 if none), over all primaries",
+      "last_x": "chi2, stack only: x where the primary first entered its deepest scintillator layer (the last plane), over the primaries with layers >= 1",
+      "last_y": "chi2, stack only: y at the last plane",
+      "last_thx": "chi2, stack only: atan2(p_x, p_z) at the last plane",
+      "last_thy": "chi2, stack only: atan2(p_y, p_z) at the last plane"
+    },
+    "kernel_last_plane": "the kernels' state at a plane is taken from their segments (one per helix arc: start, chord direction, arc length, |p| at the start): the first arc whose chord crosses the plane z (or, if a scattering kick jumped the plane, the first arc starting past it), the chord's point at that z, and the chord direction rotated about B by omega (s_c - s/2) (the helix tangent at the crossing), omega = -K q |B| / p_eff with B at the chord midpoint and p_eff the log mean of the arc's entry and exit |p| (the stop rule of the transport for the arc that ranges out); the deepest layer entered is the last plane at or below the largest z the track reached"
+  },
+  "pass": "per arm: Bonferroni-corrected minimum p over every test of every case >= 0.001",
+  "arms": {
+    "null": "Geant4 B vs Geant4 A (must pass, or the campaign is void: it measures the tests' own false-failure rate)",
+    "numpy": "transport.step_transport (float64), 100k per case, vs Geant4 A+B",
+    "device_float64": "transport_jax.StepTransport in float64, 200k per case, vs Geant4 A+B",
+    "device_float32": "transport_jax.StepTransport in float32, 200k per case, vs Geant4 A+B"
+  },
+  "deterministic_checks": {
+    "parity": {"kernel": "field=None against main 7953964: the outputs (segments, path, |p|, stopped) of the validation/step_transport track sets (stop depth: 4 materials x 3 energies x 2000 tracks; Highland: 3 slabs x 6000; layered world: 20000 tracks) from transport.step_transport and transport_jax.StepTransport, in each device float", "pass": "sha256 of every output identical to main's"},
+    "vacuum": {"kernel": "every material removed (empty column, ambient None): 20000 tracks from (900, 0, -1), directions uniform in theta^2 to 0.3 rad, |p| uniform 1500-3000, charges alternating -1, +1, box +-5000 x +-5000 x [-2, 2400], in the uniform 1 T field and in tms3 (+1 T for |x| <= 1000, -1 T outside), against ehelix.propagate (NumPy float64, helix steps of 10 mm, midpoint field) to z = 2400, s_max 9600",
+               "reached": "a track reached the plane when its end z is within 1e-6 (float64) or 1e-2 (float32) of 2400", "reached_agreement": {"float64": 1.0, "float32": 0.999},
+               "q99_mm": {"float64": 1e-6, "float32": 0.1}, "applies_to": "the NumPy kernel (float64) and the device kernel in each device float"},
+    "device_vs_numpy": {"kernel": "per case, the device arm against the NumPy arm", "stopped_fraction_sigma": 4.0, "mean_stop_depth_rel": 0.02, "mean_deflection_rel": 0.02,
+                        "definitions": "stopped fraction within 4 pooled binomial sigma; mean stop_z within 2 % (cases where both arms have at least 400 stopped primaries); mean deflection = mean of sign(-q B_y) atan2(p_x, p_z) at the last plane (stack) or at the back exit (slab), |device - numpy| <= 0.02 x the NumPy arm's mean |atan2(p_x, p_z)| (cases where both arms have at least 400 entries)",
+                        "pass": "every case"}
+  },
+  "descriptive": {
+    "range": "stopping cases (at least 400 Geant4 stops): mean and RMS / mean of the iron thickness (along z) before the stop point, Geant4 and each arm, with the PDG CSDA range in iron at the gun momentum (pdg_iron.json); no pass line",
+    "materials": "the Geant4 material constants (density, I, electron density, Sternheimer parameters) from the shards' JSON against the registered materials; no pass line",
+    "timing": "Geant4 CPU ms per muon per case; kernel muons per second per arm on the host of the record; no pass line"
+  },
+  "amendments": []
+}

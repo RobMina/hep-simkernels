@@ -9,6 +9,8 @@
     (and every subclass) is a JAX pytree whose leaves are its arrays, the field values and the scale included, so a
     jitted function can take the bank, or a bank with_grid / with_scale of traced arguments, without recompiling when
     those values change, and differentiate through them;
+  * UniformRegions: field.UniformRegions on the device (constant fields in axis-aligned boxes, first containing box
+    wins), a pytree whose leaves are the boxes, the fields and the scale;
   * ToroidalMap: field.ToroidalMap on the device (an axisymmetric azimuthal field from r B_phi on an (r, z) grid, as
     in a magnetic horn), a FieldBank subclass that shares its pytree, with_grid and with_scale, so the horn current
     can be a traced, differentiable argument.
@@ -24,7 +26,7 @@ import jax
 import jax.numpy as jnp
 
 from . import ehelix
-from .field import axis_r2, reflects_y, toroidal_grid
+from .field import axis_r2, reflects_y, toroidal_grid, uniform_regions
 
 jax.config.update("jax_enable_x64", True)   # 64-bit indices and the float64 mode; floats follow the inputs
 
@@ -317,3 +319,49 @@ class ToroidalMap(FieldBank):
         v = jnp.where(covered & on, v, 0) / r2s
         b = jnp.stack([-x[:, 1] * v, x[:, 0] * v, jnp.zeros_like(v)], axis=1)
         return self.scale * b, covered
+
+
+@jax.tree_util.register_pytree_node_class
+class UniformRegions:
+    """field.UniformRegions on the device: region r is the closed box [lo[r], hi[r]] [mm] with the constant field b[r]
+    [T]; the first containing region gives B (times scale), B = 0 and not covered outside every region.
+
+    A pytree: lo, hi, b (R, 3) and scale (0-d) are leaves (traced when passed to a jitted function, so the fields can
+    be differentiable arguments); max_field_unscaled_t is static. dtype: of the floating arrays (None: the JAX default
+    in force)."""
+
+    def __init__(self, lo, hi, b, scale=1.0, dtype=None):
+        scale = float(scale)
+        if not np.isfinite(scale):
+            raise ValueError("field scale must be finite")
+        lo, hi, b = uniform_regions(lo, hi, b)
+        self.lo, self.hi, self.b = (jnp.asarray(a, dtype) for a in (lo, hi, b))
+        self.scale = jnp.asarray(scale, self.b.dtype)
+        self.max_field_unscaled_t = float(np.max(np.linalg.norm(b, axis=1)))
+
+    @property
+    def max_field_t(self):
+        """|scale| x the largest |b| [T] (a Python float; inf while the scale is traced)."""
+        if isinstance(self.scale, jax.core.Tracer):
+            return np.inf
+        return abs(float(self.scale)) * self.max_field_unscaled_t
+
+    def tree_flatten(self):
+        return (self.lo, self.hi, self.b, self.scale), (self.max_field_unscaled_t,)
+
+    @classmethod
+    def tree_unflatten(cls, aux, children):
+        out = object.__new__(cls)
+        out.lo, out.hi, out.b, out.scale = children
+        (out.max_field_unscaled_t,) = aux
+        return out
+
+    def evaluate(self, x):
+        """(B (N, 3) [T], covered (N,)) at positions x (N, 3) [mm]."""
+        inside = jnp.all((x[:, None, :] >= self.lo) & (x[:, None, :] <= self.hi), axis=2)     # (N, R)
+        covered = jnp.any(inside, axis=1)
+        k = jnp.argmax(inside, axis=1)
+        return self.scale * jnp.where(covered[:, None], self.b[k], 0.0), covered
+
+    def __call__(self, x):
+        return self.evaluate(x)[0]

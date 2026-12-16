@@ -1,0 +1,339 @@
+"""step_transport / StepTransport in a magnetic field (field=...): UniformRegions (NumPy and device), the field=None
+path left as it was, vacuum helices against ehelix.propagate, the bending and range-out in magnetised iron, the device
+twin against the NumPy reference, and float32."""
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from hepsimkernels import ehelix, eloss, field as F, materials as M, transport as T, world as W   # noqa: E402
+
+FE, VT = M.BY_NAME["G4_Fe"], M.BY_NAME["G4_PLASTIC_SC_VINYLTOLUENE"]
+HALF = 5000.0
+K = ehelix.K
+
+
+def zbox(mat, z0, z1):
+    """A plate spanning the transverse box between z0 and z1 [mm] (world.PieceSet piece)."""
+    lo, hi = np.array([-HALF, -HALF, z0]), np.array([HALF, HALF, z1])
+    planes = [[1, 0, 0, hi[0]], [-1, 0, 0, -lo[0]], [0, 1, 0, hi[1]], [0, -1, 0, -lo[1]], [0, 0, 1, hi[2]],
+              [0, 0, -1, -lo[2]]]
+    return (mat.name, planes, lo, hi)
+
+
+def stack(n=6, fe=40.0, sc=10.0, air=25.0):
+    """Fe / vinyltoluene / air layers from z = 0: (PieceSet, pieces, z_end)."""
+    pieces, z = [], 0.0
+    for _ in range(n):
+        pieces += [zbox(FE, z, z + fe), zbox(VT, z + fe, z + fe + sc)]
+        z += fe + sc + air
+    return W.PieceSet(pieces), pieces, z
+
+
+def column_of(ps):
+    return lambda o, d, t: ps.column(o, d, t, moments=True)
+
+
+def box(z_end):
+    return np.array([-HALF, -HALF, -2.0]), np.array([HALF, HALF, z_end])
+
+
+def gun(n, p, x0=0.0, cone=0.0, seed=0):
+    rng = np.random.default_rng(seed)
+    o = np.tile([x0, 0.0, -1.0], (n, 1))
+    th, ph = cone * np.sqrt(rng.random(n)), rng.uniform(0, 2 * np.pi, n)
+    d = np.c_[np.sin(th) * np.cos(ph), np.sin(th) * np.sin(ph), np.cos(th)]
+    return o, d, np.broadcast_to(np.asarray(p, float), (n,)).copy()
+
+
+def tms3(b=1.0, half_x=1000.0):
+    """The TMS simulation's layout: +b along y for |x| <= half_x, -b outside."""
+    big = 1e5
+    return F.UniformRegions([[-half_x, -big, -big], [-big, -big, -big]], [[half_x, big, big], [big, big, big]],
+                            [[0, b, 0], [0, -b, 0]])
+
+
+def thx(v):
+    return np.arctan2(v[:, 0], v[:, 2])
+
+
+# -- UniformRegions -------------------------------------------------------------------------------------------------
+
+def test_uniform_regions_first_containing_and_coverage():
+    f = F.UniformRegions([[0, 0, 0], [-1, -1, -1]], [[1, 1, 1], [2, 2, 2]], [[0, 1, 0], [0, 0, 3]], scale=2.0)
+    b, cov = f.evaluate(np.array([[0.5, 0.5, 0.5], [1.5, 0, 0], [1.0, 1.0, 1.0], [5, 0, 0]]))
+    np.testing.assert_array_equal(b, [[0, 2, 0], [0, 0, 6], [0, 2, 0], [0, 0, 0]])     # closed boxes, first wins
+    np.testing.assert_array_equal(cov, [True, True, True, False])
+    np.testing.assert_array_equal(f(np.array([[5.0, 0, 0]])), [[0, 0, 0]])
+    assert f.max_field_t == pytest.approx(6.0)
+    np.testing.assert_allclose(f.safety(np.array([[0.5, 0.25, 0.5], [5, 0, 0]])), [0.25, 0.0], rtol=1e-12)
+    for bad in (dict(lo=[[0, 0, 0]], hi=[[-1, 1, 1]], b=[[0, 0, 0]]), dict(lo=[[0, 0]], hi=[[1, 1]], b=[[0, 0]]),
+                dict(lo=[[0, 0, np.nan]], hi=[[1, 1, 1]], b=[[0, 0, 0]])):
+        with pytest.raises(ValueError):
+            F.UniformRegions(bad["lo"], bad["hi"], bad["b"])
+
+
+def test_uniform_regions_device_twin():
+    jax = pytest.importorskip("jax")
+    f = tms3(1.3)
+    x = np.random.default_rng(1).uniform(-3000, 3000, (5000, 3))
+    x[:10, 0] = [1000.0, -1000.0, 999.999, 1000.001, 0, 2999, -2999, 1e3, -1e3, 0]
+    b, cov = f.evaluate(x)
+    fd = f.device()
+    bd, cd = jax.jit(lambda ff, xx: ff.evaluate(xx))(fd, x)
+    np.testing.assert_array_equal(np.asarray(bd), b)
+    np.testing.assert_array_equal(np.asarray(cd), cov)
+    leaves, tree = jax.tree_util.tree_flatten(fd)
+    g = jax.grad(lambda s: jax.tree_util.tree_unflatten(tree, leaves[:3] + [s]).evaluate(x[:3])[0].sum())(1.0)
+    assert g == pytest.approx(b[:3].sum() / 1.0)              # the scale is a differentiable leaf
+
+
+# -- the field=None path ----------------------------------------------------------------------------------------------
+
+def test_field_none_is_the_straight_transport():
+    ps, _, z_end = stack(3)
+    lo, hi = box(z_end)
+    o, d, p = gun(500, 700.0, cone=0.2, seed=2)
+    mats = {FE.name: FE, VT.name: VT}
+    a = T.step_transport(np.random.default_rng(3), column_of(ps), mats, o, d, p, lo, hi, step=300.0)
+    b = T.step_transport(np.random.default_rng(3), column_of(ps), mats, o, d, p, lo, hi, step=300.0, field=None)
+    c = T._step_transport_straight(np.random.default_rng(3), column_of(ps), mats, o, d, p, lo, hi, 300.0)
+    for x, y, z in zip(a[0] + a[1:], b[0] + b[1:], c[0] + c[1:]):
+        np.testing.assert_array_equal(x, y)
+        np.testing.assert_array_equal(x, z)
+    e = T.step_transport(np.random.default_rng(3), column_of(ps), mats, o, d, p, lo, hi, step=300.0, return_end=True)
+    seg = a[0]
+    last = np.r_[seg[0][1:] != seg[0][:-1], True]
+    np.testing.assert_array_equal(e[4][seg[0][last]], seg[1][last] + seg[2][last] * seg[3][last][:, None])
+    for kw in (dict(charge=-1.0), dict(substep=5.0), dict(ambient=None)):
+        with pytest.raises(ValueError, match="only with a field"):
+            T.step_transport(np.random.default_rng(3), column_of(ps), mats, o, d, p, lo, hi, **kw)
+    with pytest.raises(ValueError, match="charge"):
+        T.step_transport(np.random.default_rng(3), column_of(ps), mats, o, d, p, lo, hi, field=[0, 1.0, 0])
+
+
+def test_log_mean():
+    a, b = np.array([1000.0, 500.0, 3.0, 7.0]), np.array([900.0, 499.9999999, 1.0, 7.0])
+    ref = np.where(a == b, a, (a - b) / np.log(a / np.where(a == b, 1.0, b)))
+    np.testing.assert_allclose(T._log_mean(a, b), ref, rtol=1e-9)
+    assert T._log_mean(np.array([7.0]), np.array([7.0]))[0] == 7.0
+
+
+# -- vacuum: the stepper is ehelix.propagate ---------------------------------------------------------------------------
+
+def _vacuum(fld, n=600, seed=4):
+    z_end = 2400.0
+    lo, hi = box(z_end)
+    o, d, p = gun(n, 0.0, x0=900.0, cone=0.3, seed=seed)
+    p = np.random.default_rng(seed + 1).uniform(1500.0, 3000.0, n)      # every track reaches z_end
+    q = np.where(np.arange(n) % 2 == 0, -1.0, 1.0)
+    return o, d, p, q, lo, hi, z_end
+
+
+def _propagate(fld, o, d, p, q, z_end):
+    x, r = np.zeros_like(o), np.zeros(len(o), bool)
+    for c in (-1.0, 1.0):
+        m = q == c
+        xx, _, _, rr = ehelix.propagate(o[m], d[m], p[m], c, fld, 10.0, z_end, 4 * z_end)
+        x[m], r[m] = xx, rr
+    return x, r
+
+
+@pytest.mark.parametrize("fld", ["uniform", "tms3"])
+def test_vacuum_is_ehelix_propagate(fld):
+    fld = F.UniformRegions([[-1e5] * 3], [[1e5] * 3], [[0, 1.0, 0]]) if fld == "uniform" else tms3()
+    o, d, p, q, lo, hi, z_end = _vacuum(fld)
+    seg, dist, pend, stopped, end, dend = T.step_transport(np.random.default_rng(5), lambda *a: {}, {}, o, d, p, lo, hi,
+                                                           field=fld, charge=q, ambient=None, return_end=True)
+    assert not stopped.any() and np.array_equal(pend, p)
+    ref, reached = _propagate(fld, o, d, p, q, z_end)
+    got = np.isclose(end[:, 2], z_end, rtol=0, atol=1e-6)
+    assert reached.all() and got.all()
+    np.testing.assert_allclose(end[got], ref[got], rtol=0, atol=1e-7)
+    np.testing.assert_allclose(np.linalg.norm(dend, axis=1), 1.0, rtol=1e-12)
+    # one segment per arc, contiguous in path, ending where the track ends
+    for k in range(0, len(p), 97):
+        s = np.flatnonzero(seg[0] == k)
+        np.testing.assert_allclose(seg[5][s][1:], (seg[5] + seg[3])[s][:-1], rtol=0, atol=1e-9)
+        assert dist[k] == pytest.approx(seg[5][s][-1] + seg[3][s][-1])
+
+
+def test_device_vacuum_is_ehelix_propagate():
+    pytest.importorskip("jax")
+    from hepsimkernels import transport_jax as TJ
+    fld = tms3()
+    o, d, p, q, lo, hi, z_end = _vacuum(fld, n=400, seed=6)
+    st = TJ.StepTransport(None, {}, lo, hi, batch_size=256, field=fld, ambient=None)
+    seg, dist, pend, stopped, end, dend = st.run(o, d, p, 1, charge=q, return_end=True)
+    ref, reached = _propagate(fld, o, d, p, q, z_end)
+    got = np.isclose(end[:, 2], z_end, rtol=0, atol=1e-6)
+    assert np.array_equal(got, reached) and not stopped.any()
+    np.testing.assert_allclose(end[got], ref[got], rtol=0, atol=1e-7)
+    # a constant field vector and the NumPy field object's twin give the same helices in a uniform field
+    c1 = TJ.StepTransport(None, {}, lo, hi, batch_size=256, field=np.array([0, 1.0, 0]), ambient=None)
+    c2 = TJ.StepTransport(None, {}, lo, hi, batch_size=256, ambient=None,
+                          field=F.UniformRegions([[-1e5] * 3], [[1e5] * 3], [[0, 1.0, 0]]))
+    e1 = c1.run(o, d, p, 1, charge=q, return_end=True)[4]
+    e2 = c2.run(o, d, p, 1, charge=q, return_end=True)[4]
+    np.testing.assert_allclose(e1, e2, rtol=0, atol=1e-7)
+
+
+# -- magnetised iron -------------------------------------------------------------------------------------------------
+
+def test_bending_in_a_thin_plate_follows_the_charge():
+    ps = W.PieceSet([zbox(FE, 0.0, 40.0)])
+    lo, hi = box(40.0)
+    fld = F.UniformRegions([[-1e5] * 3], [[1e5] * 3], [[0, 1.0, 0]])
+    n, P = 4000, 3000.0
+    o, d, p = gun(n, P)
+    th = {}
+    for q in (-1.0, 1.0):
+        seg, dist, pend, stopped, end, dend = T.step_transport(np.random.default_rng(7), column_of(ps), {FE.name: FE},
+                                                               o, d, p, lo, hi, field=fld, charge=q, return_end=True)
+        assert not stopped.any() and np.allclose(end[:, 2], 40.0)
+        th[q] = thx(dend)
+    pm = T._log_mean(np.array([P]), np.array([P - 50.0]))[0]
+    expect = K * 1.0 * 40.0 / pm                               # -q B_y: mu- bends to +x in +B_y
+    for q, sign in ((-1.0, 1.0), (1.0, -1.0)):
+        assert abs(np.mean(th[q]) - sign * expect) < 5 * np.std(th[q]) / np.sqrt(n)
+    # without a field the same transport has no mean bending and the straight transport's scattering width
+    seg0, _, _, _, _, d0 = T.step_transport(np.random.default_rng(8), column_of(ps), {FE.name: FE}, o, d, p, lo, hi,
+                                            field=[0, 0, 0.0], charge=-1.0, return_end=True)
+    s = T.step_transport(np.random.default_rng(8), column_of(ps), {FE.name: FE}, o, d, p, lo, hi, step=100.0,
+                         return_end=True)
+    assert abs(np.mean(thx(d0))) < 5 * np.std(thx(d0)) / np.sqrt(n)
+    assert np.std(thx(d0)) == pytest.approx(np.std(thx(s[5])), rel=0.08)
+
+
+def test_range_out_in_a_field_is_the_csda_range():
+    ps = W.PieceSet([zbox(FE, 0.0, 3000.0)])
+    lo, hi = box(3000.0)
+    o, d, p = gun(800, 500.0)
+    seg, dist, pend, stopped, end, dend = T.step_transport(np.random.default_rng(9), column_of(ps), {FE.name: FE},
+                                                           o, d, p, lo, hi, field=tms3(), charge=-1.0,
+                                                           return_end=True)
+    assert stopped.all() and (pend == 0).all()
+    r = T.csda_range(FE, np.array([500.0]))[0]
+    assert np.mean(dist - 1.0) == pytest.approx(r, rel=0.03)
+    assert 0.01 < np.std(dist) / np.mean(dist) < 0.08
+    assert np.mean(end[:, 0]) > 0.0                            # bent to +x (mu- in +B_y), and stopped short of r in z
+    assert np.mean(end[:, 2]) < r
+
+
+# -- the device twin ---------------------------------------------------------------------------------------------------
+
+def _stack_case(n=3000, seed=10):
+    ps, pieces, z_end = stack(8)
+    lo, hi = box(z_end)
+    o, d, p = gun(n, 0.0, x0=950.0, cone=0.05, seed=seed)
+    p = np.random.default_rng(seed).uniform(400.0, 1400.0, n)
+    q = np.where(np.arange(n) % 3 == 0, 1.0, -1.0)
+    return ps, pieces, lo, hi, o, d, p, q
+
+
+def test_device_has_the_numpy_distributions():
+    pytest.importorskip("jax")
+    from hepsimkernels import transport_jax as TJ
+    ps, pieces, lo, hi, o, d, p, q = _stack_case()
+    mats = {FE.name: FE, VT.name: VT}
+    fld = tms3()
+    ref = T.step_transport(np.random.default_rng(11), column_of(ps), mats, o, d, p, lo, hi, field=fld, charge=q,
+                           return_end=True)
+    got = TJ.StepTransport(pieces, mats, lo, hi, batch_size=1024, field=fld).run(o, d, p, 11, charge=q,
+                                                                               return_end=True)
+    n = len(p)
+    (_, dr, pr, sr, er, ur), (_, dg, pg, sg, eg, ug) = ref, got
+    fr, fg = sr.mean(), sg.mean()
+    assert 0.1 < fr < 0.9
+    assert abs(fr - fg) < 4 * np.sqrt(2 * fr * (1 - fr) / n)
+    assert np.mean(er[sr, 2]) == pytest.approx(np.mean(eg[sg, 2]), rel=0.03)          # stop depth
+    assert np.mean(pr[~sr]) == pytest.approx(np.mean(pg[~sg]), rel=0.03)              # survivors' |p|
+    for sel_r, sel_g in ((sr, sg), (~sr, ~sg)):                                       # bend-plane position
+        assert np.mean(er[sel_r, 0]) == pytest.approx(np.mean(eg[sel_g, 0]), abs=0.05 * np.std(er[sel_r, 0]) + 1.0)
+    assert np.std(eg[~sg, 1]) == pytest.approx(np.std(er[~sr, 1]), rel=0.1)           # non-bend spread
+    for seg, dist in ((ref[0], dr), (got[0], dg)):
+        assert np.array_equal(np.unique(seg[0]), np.arange(n)) and (np.diff(seg[0]) >= 0).all()
+        for k in range(0, n, 401):
+            s = np.flatnonzero(seg[0] == k)
+            np.testing.assert_allclose(seg[5][s][1:], (seg[5] + seg[3])[s][:-1], rtol=0, atol=1e-6)
+
+
+def test_device_field_is_reproducible_and_fails_closed():
+    pytest.importorskip("jax")
+    from hepsimkernels import transport_jax as TJ
+    ps, pieces, lo, hi, o, d, p, q = _stack_case(n=200, seed=12)
+    mats = {FE.name: FE, VT.name: VT}
+    st = TJ.StepTransport(pieces, mats, lo, hi, batch_size=128, field=tms3())
+    a, b = st.run(o, d, p, 5, charge=q), st.run(o, d, p, 5, charge=q)
+    for x, y in zip(a[0] + a[1:], b[0] + b[1:]):
+        np.testing.assert_array_equal(x, y)
+    with pytest.raises(ValueError, match="charge"):
+        st.run(o, d, p, 5)
+    with pytest.raises(RuntimeError, match="seg_cap"):
+        TJ.StepTransport(pieces, mats, lo, hi, batch_size=128, field=tms3(), seg_cap=3).run(o, d, p, 5, charge=q)
+    with pytest.raises(RuntimeError, match="still inside"):
+        TJ.StepTransport(pieces, mats, lo, hi, batch_size=128, field=tms3(), step=10.0, max_iter=5).run(
+            o, d, p, 5, charge=q)
+    with pytest.raises(ValueError, match="only with a field"):
+        TJ.StepTransport(pieces, mats, lo, hi, ambient=None)
+    with pytest.raises(ValueError, match="only with a field"):
+        TJ.StepTransport(pieces, mats, lo, hi).run(o, d, p, 5, charge=q)
+    with pytest.raises(RuntimeError, match="still inside"):
+        T.step_transport(np.random.default_rng(1), column_of(ps), mats, o, d, p, lo, hi, step=10.0, max_iter=5,
+                         field=tms3(), charge=q)
+    # the straight device transport's end state from its segments
+    s = TJ.StepTransport(pieces, mats, lo, hi, batch_size=128).run(o, d, p, 5, return_end=True)
+    seg = s[0]
+    last = np.r_[seg[0][1:] != seg[0][:-1], True]
+    np.testing.assert_array_equal(s[4][seg[0][last]], seg[1][last] + seg[2][last] * seg[3][last][:, None])
+
+
+def test_new_nist_materials():
+    for name, rho, I in (("G4_Fe", 7.874, 286.0), ("G4_STAINLESS-STEEL", 8.00, 282.977),
+                         ("G4_PLASTIC_SC_VINYLTOLUENE", 1.032, 64.7)):
+        m = M.get(name)
+        assert m.rho == rho and m.I_eV == pytest.approx(I, abs=1e-3)
+        assert sum(m.fractions.values()) == pytest.approx(1.0, abs=1e-12)
+        assert 1.0 < eloss.dedx_restricted(m, np.array([1000.0]), 1e9)[0] / m.rho / 0.1 < 2.5   # MeV cm2/g near min.
+
+
+FLOAT32_CHECK = r'''
+import sys
+import numpy as np
+sys.path.insert(0, sys.argv[1])
+from hepsimkernels import precision as dprec, transport as T, transport_jax as TJ
+from test_field_step_transport import tms3, _vacuum, _propagate, _stack_case, FE, VT, zbox, box, gun
+from hepsimkernels import world as W
+assert dprec.SINGLE
+fld = tms3()
+o, d, p, q, lo, hi, z_end = _vacuum(fld, n=400, seed=6)
+seg, dist, pend, stopped, end, dend = TJ.StepTransport(None, {}, lo, hi, batch_size=256, field=fld,
+                                                       ambient=None).run(o, d, p, 1, charge=q, return_end=True)
+ref, reached = _propagate(fld, o, d, p, q, z_end)
+got = np.abs(end[:, 2] - z_end) < 1e-2
+assert (got == reached).mean() >= 0.99, (got == reached).mean()
+both = got & reached
+dr = np.linalg.norm(end[both] - ref[both], axis=1)
+assert np.quantile(dr, 0.99) < 0.1, np.quantile(dr, 0.99)
+pieces = [zbox(FE, 0.0, 3000.0)]
+lo, hi = box(3000.0)
+o, d, p = gun(800, 500.0)
+seg, dist, pend, stopped = TJ.StepTransport(pieces, {FE.name: FE}, lo, hi, batch_size=256, field=fld).run(
+    o, d, p, 9, charge=-1.0)
+r = T.csda_range(FE, np.array([500.0]))[0]
+assert stopped.all() and abs(np.mean(dist - 1.0) / r - 1) < 0.03, np.mean(dist - 1.0) / r
+print("ok")
+'''
+
+
+def test_device_field_float32():
+    pytest.importorskip("jax")
+    env = dict(os.environ, HEPSIMK_DEVICE_FLOAT="float32", PYTHONPATH=os.pathsep.join([str(ROOT), str(ROOT / "tests")]))
+    out = subprocess.run([sys.executable, "-c", FLOAT32_CHECK, str(ROOT / "tests")], env=env, capture_output=True,
+                         text=True, timeout=900)
+    assert out.returncode == 0 and out.stdout.strip().endswith("ok"), out.stderr[-3000:]

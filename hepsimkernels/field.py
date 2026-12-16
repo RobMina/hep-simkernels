@@ -13,6 +13,10 @@ interpolation divided by r keeps the 1/r shape of the field between conductors e
 not covered (B = 0 there); the whole map is multiplied by one scale (the current relative to the map's current, its
 sign the polarity).
 
+UniformRegions is the piecewise-constant case (a magnetised-iron spectrometer such as the DUNE TMS, whose simulation
+uses uniform +-1 T regions): axis-aligned closed boxes, each with one constant B; a position takes the field of the
+first box that contains it, B = 0 and not covered outside every box.
+
 Units: positions in mm, fields in T. Experiment configuration (which maps, their order, the scale) is the caller's.
 """
 from pathlib import Path
@@ -251,3 +255,61 @@ class ToroidalMap:
         """The device twin (field_jax.ToroidalMap) of the same map and scale, floats in dtype (None: JAX default)."""
         from . import field_jax
         return field_jax.ToroidalMap(self.z, self.r, self.rb, self.scale, dtype)
+
+
+def uniform_regions(lo, hi, b):
+    """Checked (lo (R, 3), hi (R, 3), b (R, 3)) of UniformRegions as float64 arrays: finite, lo <= hi per axis, at
+    least one region."""
+    lo, hi, b = (np.atleast_2d(np.asarray(a, float)) for a in (lo, hi, b))
+    if lo.ndim != 2 or lo.shape[1] != 3 or lo.shape != hi.shape or lo.shape != b.shape or not len(lo):
+        raise ValueError("uniform regions need lo, hi and B of shape (R, 3), R >= 1")
+    if not (np.all(np.isfinite(lo)) and np.all(np.isfinite(hi)) and np.all(np.isfinite(b))):
+        raise ValueError("uniform regions must be finite")
+    if np.any(lo > hi):
+        raise ValueError("uniform regions need lo <= hi on every axis")
+    return lo, hi, b
+
+
+class UniformRegions:
+    """Constant fields in axis-aligned boxes (see the module docstring): region r is the closed box [lo[r], hi[r]]
+    [mm] with field b[r] [T]; the first region (in the given order) that contains a position gives its field, times
+    one scale. Outside every region B = 0 and the position is not covered (field.FieldBank's convention: a stepper
+    that only needs B takes B = 0 there, which is the field of the gaps between magnetised plates).
+
+    Attributes: lo, hi, b (R, 3) float64, scale, max_field_t (|scale| times the largest |b[r]|)."""
+
+    def __init__(self, lo, hi, b, scale=1.0):
+        if not np.isfinite(scale):
+            raise ValueError("field scale must be finite")
+        self.lo, self.hi, self.b = uniform_regions(lo, hi, b)
+        self.scale = float(scale)
+        self.max_field_t = abs(self.scale) * float(np.max(np.linalg.norm(self.b, axis=1)))
+
+    def evaluate(self, x):
+        """(B (N, 3) [T], covered (N,)) at positions x (N, 3) [mm]."""
+        x = np.asarray(x, dtype=float)
+        if x.ndim != 2 or x.shape[1] != 3 or not np.all(np.isfinite(x)):
+            raise ValueError("positions must be finite N by 3")
+        inside = np.all((x[:, None, :] >= self.lo) & (x[:, None, :] <= self.hi), axis=2)      # (N, R)
+        covered = inside.any(axis=1)
+        k = np.argmax(inside, axis=1)
+        return self.scale * np.where(covered[:, None], self.b[k], 0.0), covered
+
+    def safety(self, x):
+        """Lower bound [mm] of the distance at which the field can change: the clearance to the faces of the region
+        that gives the field (zero outside every region; the region boxes after it may cut in earlier, so this is a
+        bound only when the regions do not overlap)."""
+        x = np.asarray(x, dtype=float)
+        inside = np.all((x[:, None, :] >= self.lo) & (x[:, None, :] <= self.hi), axis=2)
+        k = np.argmax(inside, axis=1)
+        c = np.min(np.minimum(x - self.lo[k], self.hi[k] - x), axis=1)
+        return np.nextafter(np.where(inside.any(axis=1), np.maximum(c, 0.0), 0.0), 0.0)
+
+    def __call__(self, x):
+        return self.evaluate(x)[0]
+
+    def device(self, dtype=None):
+        """The device twin (field_jax.UniformRegions) of the same regions and scale, floats in dtype (None: JAX
+        default)."""
+        from . import field_jax
+        return field_jax.UniformRegions(self.lo, self.hi, self.b, self.scale, dtype)

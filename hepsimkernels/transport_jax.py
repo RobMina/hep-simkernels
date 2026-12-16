@@ -1,5 +1,6 @@
 """JAX twins of the transport pieces: sliced slab loss, Highland increments, correlated scattering, the CSDA range
-rules, and transport.step_transport (material-only stepping through a world of convex pieces) on the device.
+rules, and transport.step_transport (stepping through a world of convex pieces, straight or in a magnetic field) on
+the device.
 
 Physics follows transport.py; RNG streams differ (jax.random keys folded per batch, step and material), the
 distributions do not. step_transport runs as one jitted program per fixed-shape batch: every lane takes the same
@@ -14,7 +15,7 @@ import jax
 import jax.numpy as jnp
 from jax import lax
 
-from . import eloss, eloss_jax as ej, materials, muradiative_jax as RJ
+from . import eloss, eloss_jax as ej, ehelix_jax as EJ, materials, muradiative_jax as RJ
 from . import precision as dprec
 from . import transport as T
 from . import world_jax as WJ
@@ -144,10 +145,39 @@ def range_loss(tg, rg, p, length, g=None):
     return tin - jnp.where(rout > 0, jnp.interp(rout, rg, tg), 0.)
 
 
+def log_mean(a, b):
+    """transport._log_mean on the device: (a - b) / log1p((a - b) / b), a where a == b."""
+    dd = a - b
+    same = dd == 0
+    return jnp.where(same, a, dd / jnp.where(same, 1., jnp.log1p(dd / b)))
+
+
+def onto_exit_face(x_out, x, u, lo, hi):
+    """transport._onto_exit_face on the device: (x slid along u onto the face x_out crossed, path added)."""
+    viol = jnp.maximum(lo - x_out, x_out - hi)
+    ax = jnp.argmax(viol, axis=1)[:, None]
+    xo = jnp.take_along_axis(x_out, ax, 1)[:, 0]
+    up = xo > jnp.take(hi, ax[:, 0])
+    face = jnp.where(up, jnp.take(hi, ax[:, 0]), jnp.take(lo, ax[:, 0]))
+    ua = jnp.take_along_axis(u, ax, 1)[:, 0]
+    ok = jnp.where(up, ua > 0, ua < 0)
+    t = jnp.where(ok, (face - jnp.take_along_axis(x, ax, 1)[:, 0]) / jnp.where(ok, ua, 1.), 0.)
+    return x + u * t[:, None], t
+
+
 class StepTransport:
     """transport.step_transport on the device for one world: pieces (a world.PieceSet, or None for no material) with
     materials {name: Material}, the transport box [lo, hi], the step [mm]. Prepare once, then run() any number of
     track sets; batches of batch_size lanes run as one compiled program each.
+
+    field (default None: the straight-line transport, unchanged): a magnetic field, as transport.step_transport's
+    (transport._step_transport_field on the device): a constant B vector [T], a NumPy field object with device()
+    (field.FieldBank, field.ToroidalMap, field.UniformRegions; its device twin is passed to the compiled program as an
+    argument, so its arrays follow the device float), a device field (field_jax.FieldBank, field_jax.UniformRegions)
+    or a callable B(x) on device arrays (compiled in). substep [mm]: the helix arc of each iteration (at most step);
+    ambient: the material of the path not in the world (default air, None = vacuum). run() then needs the charge of
+    every track. One segment per arc (its chord's direction, its path length); seg_cap defaults from the box diagonal
+    over the substep, capped at max_iter x ceil(step / substep) + 1.
 
     seg_cap: polyline segments kept per track (each step closes at most one; default from the box diagonal, capped at
     max_iter + 1 so a large box with a short step cannot size the buffers past what a track can fill); a track
@@ -163,9 +193,14 @@ class StepTransport:
     GRID_MIN = 64
 
     def __init__(self, pieces, mats, lo, hi, step=500.0, batch_size=8192, seg_cap=None, max_iter=400,
-                 radiative=True, sampler=None, grid=None, navigator=None):
+                 radiative=True, sampler=None, grid=None, navigator=None, field=None, substep=T.SUBSTEP,
+                 ambient=materials.AIR):
         if batch_size < 1 or step <= 0:
             raise ValueError("batch_size and step must be positive")
+        if field is None and (substep != T.SUBSTEP or ambient is not materials.AIR):
+            raise ValueError("step transport: substep and ambient apply only with a field")
+        if field is not None and not (np.isfinite(substep) and substep > 0):
+            raise ValueError("substep must be finite and positive [mm]")
         self.navigator = navigator
         if navigator is not None:
             if pieces is not None and len(pieces):
@@ -182,8 +217,28 @@ class StepTransport:
         self.lo, self.hi = np.asarray(lo, float), np.asarray(hi, float)
         self.step, self.batch_size, self.max_iter = float(step), int(batch_size), int(max_iter)
         diag = float(np.linalg.norm(self.hi - self.lo))
-        self.seg_cap = (int(seg_cap) if seg_cap is not None
-                        else min(int(np.ceil(1.5 * diag / self.step)) + 8, self.max_iter + 1))
+        self.field = field
+        if field is None:
+            self.seg_cap = (int(seg_cap) if seg_cap is not None
+                            else min(int(np.ceil(1.5 * diag / self.step)) + 8, self.max_iter + 1))
+        else:
+            self.h_sub = min(float(substep), self.step)
+            self.ambient = ambient
+            self.arc_cap = self.max_iter * int(np.ceil(self.step / self.h_sub))
+            self.seg_cap = (int(seg_cap) if seg_cap is not None
+                            else min(int(np.ceil(1.5 * diag / self.h_sub)) + 8, self.arc_cap + 1))
+            const = isinstance(field, (np.ndarray, jax.Array, list, tuple))
+            if not const and callable(getattr(field, "device", None)):
+                field = field.device()                      # NumPy field object -> its device twin
+            if not const and hasattr(field, "evaluate"):
+                self.field_arg, self.field_static, self.field_varying = field, None, True
+            elif not const and callable(field):
+                self.field_arg, self.field_static, self.field_varying = None, field, True
+            else:
+                b = np.asarray(field, float)
+                if b.shape != (3,) or not np.all(np.isfinite(b)):
+                    raise ValueError("a constant field must be a finite 3-vector [T]")
+                self.field_arg, self.field_static, self.field_varying = b, None, False
         self.radiative, self.sampler = bool(radiative), sampler
         self.consts = [ej.consts(m) for m in self.mats]
         self.x0 = [float(eloss.radiation_length_mm(m)) for m in self.mats]
@@ -193,7 +248,7 @@ class StepTransport:
         self.cell = self.step * 1.01 + 1.0      # a step spans at most 2 x 2 cells, with room for rounding
         self.grid = (WJ.pack_grid(self.world[2], self.world[3], self.lo, self.hi, self.cell) if self.use_grid
                      else ())
-        self.kernel = dprec.jit(self._batch)
+        self.kernel = dprec.jit(self._batch if field is None else self._batch_field)
         self.line_kernel = dprec.jit(self._line)
 
     # -- device programs -------------------------------------------------------------------------------------------
@@ -328,6 +383,135 @@ class StepTransport:
         rem, open_ = box_exit_gap(pos, dirn, lo, hi)
         return bufs, nseg, dist, pc, stopped, over, jnp.any(active & valid & (rem > 1e-6) & open_)
 
+    def _batch_field(self, key, o, d, p, q, valid, world, tg, rg, lo, hi, field):
+        """transport._step_transport_field on the device: one helix arc per iteration for every lane (finished lanes
+        masked), the same arc, loss, range-out, scattering and exit rules; streams fold_in(key, arc) per arc, then per
+        material as _batch, MSC_FOLD for the scattering."""
+        n, S, M = o.shape[0], self.seg_cap, len(self.names)
+        rows = jnp.arange(n)
+        rads = [RJ.table(m) for m in self.mats] if self.radiative else []
+        fld = self.field_static if field is None else field
+        zero = jnp.zeros_like(p)
+        h_sub = self.h_sub
+
+        def append(bufs, nseg, overflow, flag, vals):
+            idx = jnp.minimum(nseg, S - 1)
+            out = []
+            for b, v in zip(bufs, vals):
+                f = flag[:, None] if b.ndim == 3 else flag
+                out.append(b.at[rows, idx].set(jnp.where(f, v, b[rows, idx])))
+            return tuple(out), nseg + flag.astype(nseg.dtype), overflow | jnp.any(flag & (nseg >= S))
+
+        def outside(x):
+            return jnp.any((x < lo) | (x > hi), axis=1)
+
+        def exit_path(x, u, pp, B, h):
+            def bis(_, c):
+                a, b = c
+                m = 0.5 * (a + b)
+                gone = outside(EJ.helix(x, u, pp, q, B, m)[0])
+                return jnp.where(gone, a, m), jnp.where(gone, m, b)
+            return lax.fori_loop(0, T.EXIT_BISECTIONS, bis, (jnp.zeros_like(h), h))[1]
+
+        def unit(v, fallback):
+            ln = jnp.linalg.norm(v, axis=1)
+            return jnp.where(ln[:, None] > 0, v / jnp.where(ln > 0, ln, 1.)[:, None], fallback), ln
+
+        def arc_body(st):
+            (i, pos, dirn, pc, dist, xcum, stopped, active, bufs, nseg, over) = st
+            k = jax.random.fold_in(key, i)
+            act = active
+            pin = jnp.where(act, pc, 1.)
+            h = jnp.where(act, h_sub, 0.)
+            B, _ = EJ.evaluate(fld, pos)
+            if self.field_varying:
+                B, _ = EJ.evaluate(fld, EJ.helix(pos, dirn, pin, q, B, 0.5 * h)[0])
+            out = act & outside(EJ.helix(pos, dirn, pin, q, B, h)[0])
+            h = lax.cond(jnp.any(out), lambda: jnp.where(out, exit_path(pos, dirn, pin, B, h), h), lambda: h)
+            cd, cl = unit(EJ.helix(pos, dirn, pin, q, B, h)[0] - pos, dirn)
+            L = jnp.where(act, cl, 0.)
+            m0, m1, m2 = self._column(world, pos, cd, L)
+            live, stop_at = act, jnp.full_like(p, jnp.inf)
+            xs, s1, s2, solid = zero, zero, zero, zero
+            for j in range(M):
+                ln, a1, a2 = m0[:, j], m1[:, j], m2[:, j]
+                hit = (ln > 0) & live
+                kj = jax.random.fold_in(k, j)
+
+                def mat_step(args, j=j, ln=ln, a1=a1, hit=hit, kj=kj):
+                    pc, live, stop_at = args
+                    lh = jnp.where(hit, ln, 0.)
+                    tk0 = jnp.sqrt(pc * pc + eloss.MMU ** 2) - eloss.MMU
+                    rl = range_loss(tg[j], rg[j], pc, lh)
+                    near = hit & (rl > T.RANGE_NEAR * tk0)
+                    li = jnp.where(near, 0., lh)
+                    loss = slab_loss(jax.random.fold_in(kj, 0), self.consts[j], pc, li, self.sampler)
+                    if self.radiative:
+                        loss = RJ.after_ionisation(jax.random.fold_in(kj, RAD_FOLD), rads[j], pc, li, loss)
+                    g = jnp.where(near, jax.random.normal(jax.random.fold_in(kj, 2), pc.shape), 0.)
+                    loss = jnp.where(near, range_loss(tg[j], rg[j], pc, lh, g), loss)
+                    gone = hit & (loss >= tk0)
+                    r = csda_range(tg[j], rg[j], pc) * jnp.maximum(1 + T.RANGE_STRAGGLE * g, 0.)
+                    entry = jnp.maximum(a1 / jnp.where(ln > 0, ln, 1.) - ln / 2, 0.)
+                    stop_at = jnp.where(gone, jnp.minimum(stop_at, entry + jnp.clip(r, 0., ln)), stop_at)
+                    pc = jnp.where(hit, jnp.where(gone, 0., p_after(pc, loss)), pc)
+                    return pc, live & ~gone, stop_at
+
+                pc, live, stop_at = lax.cond(jnp.any(hit), mat_step, lambda a: a, (pc, live, stop_at))
+                xs += ln / self.x0[j]
+                s1 += a1 / self.x0[j]
+                s2 += a2 / self.x0[j]
+                solid += ln
+            if self.ambient is not None:
+                rest = jnp.maximum(L - solid, 0.)
+                pc = jnp.where(live, p_after(pc, ej.dedx_restricted(self.ambient, jnp.maximum(pc, 1.), 1e9) * rest), pc)
+            dead = act & ~live
+            pout = pc
+            peff = jnp.where(dead, log_mean(pin, T.STOP_P_FRACTION * pin), log_mean(pin, jnp.maximum(pout, 1e-3)))
+            peff = jnp.where(act, peff, 1.)
+            s_end = jnp.where(dead, jnp.minimum(stop_at, h), h)
+            leave = out & live
+            s_end = lax.cond(jnp.any(leave), lambda: jnp.where(leave, exit_path(pos, dirn, peff, B, h), s_end),
+                             lambda: s_end)
+            xn, un = EJ.helix(pos, dirn, peff, q, B, s_end)
+            left = leave & outside(xn)
+            cdf, _ = unit(xn - pos, dirn)
+            x_out = xn
+            # scattering of the arc's material at its end: the angle and the displacement of a scatter at the x/X0
+            # centroid (lever to the end, spread about it)
+            sc = live & (xs > 0)
+            xsafe = jnp.where(xs > 0, xs, 1.)
+            c1, c2 = s1 / xsafe, s2 / xsafe
+            var = highland_var_increment(jnp.sqrt(pin * jnp.maximum(pout, 1.)), xcum, xcum + xs)
+            e1 = jnp.maximum(L - c1, 0.)
+            dth, dy = msc_sample(jax.random.fold_in(k, MSC_FOLD), var, e1, e1 * e1 + jnp.maximum(c2 - c1 * c1, 0.))
+            xcum = jnp.where(sc, xcum + xs, xcum)
+            xk, uk = kick(xn, un, dth, dy)
+            xn = jnp.where(sc[:, None], xk, xn)
+            un = jnp.where(sc[:, None], uk, un)
+            back = left & sc
+            xb, tb = onto_exit_face(x_out, xn, un, lo, hi)
+            xn = jnp.where(back[:, None], xb, xn)
+            seglen = s_end + jnp.where(back, tb, 0.)
+            bufs, nseg, over = append(bufs, nseg, over, act, (pos, cdf, seglen, pin, dist))
+            dist = jnp.where(act, dist + seglen, dist)
+            pos = jnp.where(act[:, None], xn, pos)
+            dirn = jnp.where(act[:, None], un, dirn)
+            spent = live & ~left & (pc <= 1.)
+            pc = jnp.where(spent, 0., pc)
+            return (i + 1, pos, dirn, pc, dist, xcum, stopped | dead | spent, live & ~left & (pc > 1.), bufs, nseg,
+                    over)
+
+        def cond(st):
+            return (st[0] < self.arc_cap) & jnp.any(st[7])
+
+        bufs = (jnp.zeros((n, S, 3)), jnp.zeros((n, S, 3)), jnp.zeros((n, S)), jnp.zeros((n, S)), jnp.zeros((n, S)))
+        st = (0, o, d, p, zero, zero, jnp.zeros(n, bool), valid & (p > 1.), bufs, jnp.zeros(n, jnp.int32),
+              jnp.array(False))
+        st = lax.while_loop(cond, arc_body, st)
+        (_, pos, dirn, pc, dist, _, stopped, active, bufs, nseg, over) = st
+        return bufs, nseg, dist, pc, stopped, over, jnp.any(active & valid), pos, dirn
+
     # -- host drivers ----------------------------------------------------------------------------------------------
 
     def _world_args(self):
@@ -349,10 +533,58 @@ class StepTransport:
                 out[k][start:start + m] = res[k][:m]
         return tuple(out)
 
-    def run(self, o, d, p, seed, first_batch=0):
+    def run(self, o, d, p, seed, first_batch=0, charge=None, return_end=False):
         """step_transport's (segments, path length, |p| at the end, stopped) for tracks o + s d with |p| p; seed: an
         integer (batch i draws from fold_in(key(seed), first_batch + i), so results depend on batch_size; a caller
-        that splits a sample into blocks passes the batches already used as first_batch)."""
+        that splits a sample into blocks passes the batches already used as first_batch). charge (scalar or (N,),
+        units of e): required with a field, not accepted without. return_end=True: also the end position and unit
+        direction of each track (transport.step_transport's)."""
+        if self.field is not None:
+            return self._run_field(o, d, p, seed, first_batch, charge, return_end)
+        if charge is not None:
+            raise ValueError("step transport: charge applies only with a field")
+        out = self._run(o, d, p, seed, first_batch)
+        return out + T._segment_ends(out[0], len(out[1]), o, d) if return_end else out
+
+    def _run_field(self, o, d, p, seed, first_batch, charge, return_end):
+        o, d, p = (np.asarray(a, np.float64) for a in (o, d, p))
+        n = len(p)
+        if n and (not np.isfinite(o).all() or not np.isfinite(d).all() or not np.isfinite(p).all()):
+            raise ValueError("step transport needs finite tracks")
+        q = T._charges(charge, n)
+        key = jax.random.key(int(seed) & 0xffffffff)
+        world, tg, rg = self._world_args()
+        fld = self.field_arg
+        b = self.batch_size
+        dist, pend, stopped = np.zeros(n), np.zeros(n), np.zeros(n, bool)
+        end, dend = np.array(o, float), np.array(d, float)
+        parts = []
+        for i, start in enumerate(range(0, n, b)):
+            m = min(b, n - start)
+            ob = np.tile(self.lo - 1.0, (b, 1)); ob[:m] = o[start:start + m]
+            db = np.tile([0., -1., 0.], (b, 1)); db[:m] = d[start:start + m]
+            pb = np.zeros(b); pb[:m] = p[start:start + m]
+            qb = np.zeros(b); qb[:m] = q[start:start + m]
+            res = self.kernel(jax.random.fold_in(key, first_batch + i), *dprec.dev((ob, db, pb, qb)),
+                              jnp.arange(b) < m, *dprec.dev((world, tg, rg, self.lo, self.hi, fld)))
+            bufs, nseg, dd, pc, st, over, still, pe, de = dprec.host(jax.device_get(res))
+            if bool(over):
+                raise RuntimeError(f"step transport: a track needs more than seg_cap={self.seg_cap} segments")
+            if bool(still):
+                raise RuntimeError(f"step transport: tracks still inside the box after {self.max_iter} steps")
+            nseg = np.asarray(nseg[:m], np.int64)
+            keep = np.arange(self.seg_cap)[None] < nseg[:, None]
+            parts.append((np.repeat(np.arange(start, start + m), nseg),) + tuple(a[:m][keep] for a in bufs))
+            dist[start:start + m], pend[start:start + m], stopped[start:start + m] = dd[:m], pc[:m], st[:m]
+            end[start:start + m], dend[start:start + m] = pe[:m], de[:m]
+        if parts:
+            seg = tuple(np.concatenate([q_[j] for q_ in parts]) for j in range(6))
+        else:
+            seg = (np.zeros(0, np.int64), np.zeros((0, 3)), np.zeros((0, 3)), np.zeros(0), np.zeros(0), np.zeros(0))
+        out = (seg, dist, pend, stopped)
+        return out + (end, dend) if return_end else out
+
+    def _run(self, o, d, p, seed, first_batch=0):
         o, d, p = (np.asarray(a, np.float64) for a in (o, d, p))
         n = len(p)
         if n and (not np.isfinite(o).all() or not np.isfinite(d).all() or not np.isfinite(p).all()):

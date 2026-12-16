@@ -12,7 +12,7 @@ Detector packages own the geometry-specific parts (which plane, which footprint,
 """
 import numpy as np
 
-from . import eloss, materials, settings
+from . import ehelix, eloss, materials, settings
 from . import world as world_mod
 
 
@@ -581,7 +581,51 @@ def line_material(column, mats, o, d, p, t):
     return f, np.sqrt(var), np.sqrt(var * np.where(X > 0, np.maximum(lev2, 0.0) / np.maximum(X, 1e-30), 0.0))
 
 
-def step_transport(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400, radiative=True):
+SUBSTEP = 10.0           # mm: default substep (helix arc) of step_transport in a field
+EXIT_BISECTIONS = 40     # bisections of a substep's box exit (the substep / 2^40: ~1e-11 mm at 10 mm)
+STOP_P_FRACTION = 0.25   # a substep that ends in a range-out bends with the log mean of p_in and this x p_in
+
+
+def step_transport(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400, radiative=True, field=None,
+                   charge=None, substep=SUBSTEP, ambient=materials.AIR, return_end=False):
+    """Transport of tracks from o along d with |p| p through the material of `column` until they leave the box
+    [lo, hi] or range out; straight lines (field=None) or helices in a magnetic field.
+
+    field=None: the material-only straight-line transport (_step_transport_straight, the code path and output of
+    hep-simkernels before the field option; `charge`, `substep` and `ambient` do not apply there and must keep their
+    defaults). field (a constant B vector [T], a callable B(x) or a field object such as field.FieldBank or
+    field.UniformRegions): _step_transport_field, which needs `charge` (scalar or (N,), units of e) and steps in helix
+    arcs of at most `substep` mm with the loss, scattering and radiative loss of each arc's material applied at the
+    arc's momentum; `ambient` is the material of the path not in `column` (default air, None = vacuum).
+
+    Returns segments (track [s], start [s, 3], direction [s, 3], length [s], |p| at start [s], path offset [s]) in
+    order per track, and per track: path length travelled, |p| at the end, stopped (ranged out inside the box); with
+    return_end=True also the end position [N, 3] and unit direction [N, 3] of each track (the stop point or the point
+    where it left the box)."""
+    if field is None:
+        if charge is not None or substep != SUBSTEP or ambient is not materials.AIR:
+            raise ValueError("step_transport: charge, substep and ambient apply only with a field")
+        out = _step_transport_straight(rng, column, mats, o, d, p, lo, hi, step, max_iter, radiative)
+        if return_end:
+            out = out + _segment_ends(out[0], len(o), o, d)
+        return out
+    return _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, radiative, field, charge,
+                                 substep, ambient, return_end)
+
+
+def _segment_ends(seg, n, o, d):
+    """(end position, unit direction) of each track from its last straight segment (start + direction x length);
+    a track without segments keeps its start."""
+    end, dirn = np.array(o, float), np.array(d, float)
+    if len(seg[0]):
+        last = np.r_[seg[0][1:] != seg[0][:-1], True]
+        k = seg[0][last]
+        end[k] = seg[1][last] + seg[2][last] * seg[3][last][:, None]
+        dirn[k] = seg[2][last]
+    return end, dirn
+
+
+def _step_transport_straight(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400, radiative=True):
     """Material-only transport of tracks from o along d with |p| p until they leave the box [lo, hi] or range out.
 
     column(o, d, t) -> {name: (L, int s ds, int s^2 ds)} gives the material of each segment o + s d, s in [0, t]
@@ -694,3 +738,193 @@ def step_transport(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400,
     out = [np.concatenate([r[j] for r in rows]) if rows else np.zeros((0, 3) if j in (1, 2) else 0) for j in range(6)]
     order = np.lexsort((rank, rep))
     return tuple(v[order] for v in out), dist, pc, stopped
+
+
+def _log_mean(a, b):
+    """Logarithmic mean of a, b > 0: over a substep in which |p| falls linearly in path from a to b, int ds / p =
+    s / log_mean(a, b), so a helix of that |p| has the substep's bending. (a - b) / log1p((a - b) / b), accurate for
+    close a and b (in float32 too); a where they are equal."""
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    dd = a - b
+    same = dd == 0
+    return np.where(same, a, dd / np.where(same, 1.0, np.log1p(dd / b)))
+
+
+def _outside(x, lo, hi):
+    return np.any((x < lo) | (x > hi), axis=1)
+
+
+def _exit_path(x, u, p, q, B, h, lo, hi):
+    """Path in (0, h] at which the helix through (x, u) in the uniform field B leaves the closed box [lo, hi]:
+    EXIT_BISECTIONS bisections of the inside test between s = 0 and s = h (assumed outside); the upper bracket."""
+    a, b = np.zeros(len(x)), np.array(h, float)
+    for _ in range(EXIT_BISECTIONS):
+        m = 0.5 * (a + b)
+        out = _outside(ehelix.helix(x, u, p, q, B, m)[0], lo, hi)
+        b, a = np.where(out, m, b), np.where(out, a, m)
+    return b
+
+
+def _onto_exit_face(x_out, x, u, lo, hi):
+    """Slide x along u onto the box face that x_out (just outside) crossed: (x on the face, path added); unchanged
+    where u no longer points out through that face."""
+    k = np.arange(len(x))
+    viol = np.maximum(lo - x_out, x_out - hi)
+    ax = np.argmax(viol, axis=1)
+    up = x_out[k, ax] > hi[ax]
+    face = np.where(up, hi[ax], lo[ax])
+    ua = u[k, ax]
+    ok = np.where(up, ua > 0, ua < 0)
+    t = np.where(ok, (face - x[k, ax]) / np.where(ok, ua, 1.0), 0.0)
+    return x + u * t[:, None], t
+
+
+def _charges(charge, n):
+    if charge is None:
+        raise ValueError("step_transport: a field needs the charge of each track (charge=, units of e)")
+    try:
+        q = np.broadcast_to(np.asarray(charge, dtype=float), (n,)).copy()
+    except ValueError:
+        raise ValueError(f"charge must be scalar or shape ({n},)") from None
+    if not np.all(np.isfinite(q)):
+        raise ValueError("charge must be finite")
+    return q
+
+
+def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, radiative, field, charge, substep,
+                          ambient, return_end):
+    """step_transport in a magnetic field (NumPy reference of transport_jax.StepTransport(field=...)).
+
+    Each iteration moves every live track along one helix arc of path h = min(substep, step) (ehelix.helix, in the
+    field at the arc's midpoint for a position-dependent field, as ehelix.propagate: exact in a uniform region, second
+    order in the field gradient otherwise; an arc that crosses a region boundary takes its midpoint's field):
+      1. the arc with the entry |p|; an arc that leaves the box is cut where it does (EXIT_BISECTIONS bisections);
+      2. the material along the arc's chord (`column`; the chord is shorter than the arc by (k h)^2 / 24, k the
+         curvature): straggled loss per material in name order with the range-out rules of the straight transport
+         (slab_loss, the straggled CSDA range above RANGE_NEAR, a stop at the straggled range past the material's
+         entry); `ambient` (None = vacuum) gives the mean loss of the rest of the chord at the current |p|, no
+         scattering;
+      3. the arc again with the log mean of the entry and exit |p| (_log_mean: the bending of a linear fall of |p|
+         along the arc), cut at the stop point for a range-out (bending with the log mean of p_in and
+         STOP_P_FRACTION p_in) or at the box exit;
+      4. Highland scattering of the arc's material (cumulative x/X0 for the log term, at sqrt(p_in p_out)) applied at
+         the arc's end as an angle and the displacement of a scatter at the material's x/X0 centroid (its lever to the
+         end and the spread about it, msc_sample); a track that left the box is slid back onto the face it crossed.
+    A track whose |p| falls to 1 MeV/c without a range-out (ambient loss) stops where it is. The transport stops
+    with RuntimeError after max_iter x ceil(step / h) arcs.
+
+    One segment per arc: the arc's start, the unit direction of its chord, its path length (not the chord's) and the
+    |p| at its start; path offsets are path lengths. Random draws per arc, in order: the slab losses of the
+    materials (name order) with their range-straggling normals, then msc_sample for the tracks with material."""
+    n = len(o)
+    q = _charges(charge, n)
+    if not (np.isfinite(substep) and substep > 0):
+        raise ValueError("substep must be finite and positive [mm]")
+    lo, hi = np.asarray(lo, float), np.asarray(hi, float)
+    h_sub = min(float(substep), float(step))
+    pos, dirn = np.array(o, float), np.array(d, float)
+    pc = np.array(p, float)
+    dist, xcum = np.zeros(n), np.zeros(n)
+    stopped = np.zeros(n, bool)
+    x0 = {m: eloss.radiation_length_mm(v) for m, v in mats.items()}
+    varying = callable(field)
+    cap = int(max_iter) * int(np.ceil(float(step) / h_sub))
+    rows = []
+    active = np.flatnonzero(pc > 1.0)
+    for _ in range(cap):
+        if not len(active):
+            break
+        a = active
+        x, u, pin, qa = pos[a], dirn[a], pc[a].copy(), q[a]
+        h = np.full(len(a), h_sub)
+        B = ehelix.field_at(field, x)
+        if varying:
+            B = ehelix.field_at(field, ehelix.helix(x, u, pin, qa, B, 0.5 * h)[0])
+        xe = ehelix.helix(x, u, pin, qa, B, h)[0]
+        out = _outside(xe, lo, hi)
+        if out.any():
+            h[out] = _exit_path(x[out], u[out], pin[out], qa[out], B[out], h[out], lo, hi)
+            xe[out] = ehelix.helix(x[out], u[out], pin[out], qa[out], B[out], h[out])[0]
+        ch = xe - x
+        cl = np.linalg.norm(ch, axis=1)
+        cd = np.where(cl[:, None] > 0, ch / np.where(cl > 0, cl, 1.0)[:, None], u)
+        col = column(x, cd, cl)
+        xs, s1, s2, solid = np.zeros(len(a)), np.zeros(len(a)), np.zeros(len(a)), np.zeros(len(a))
+        live = np.ones(len(a), bool)
+        stop_at = np.full(len(a), np.inf)
+        for m in sorted(col):
+            ln, m1, m2 = col[m]
+            hit = np.flatnonzero((ln > 0) & live)
+            if not len(hit):
+                continue
+            t = a[hit]
+            tk0 = np.sqrt(pc[t] ** 2 + eloss.MMU ** 2) - eloss.MMU
+            mat = mats[m]
+            loss = slab_loss(rng, mat, pc[t], ln[hit], radiative=radiative)
+            rl = range_loss(mat, pc[t], ln[hit])
+            near = np.flatnonzero(rl > RANGE_NEAR * tk0)
+            g = np.zeros(len(t))
+            if len(near):
+                g[near] = rng.standard_normal(len(near))
+                loss[near] = range_loss(mat, pc[t[near]], ln[hit][near], g[near])
+            gone = loss >= tk0
+            if gone.any():                                  # ranged out: stop at the (straggled) range past the
+                hg = hit[gone]                              # material's entry
+                r = csda_range(mat, pc[t[gone]]) * np.maximum(1 + RANGE_STRAGGLE * g[gone], 0.0)
+                entry = np.maximum(m1[hg] / ln[hg] - ln[hg] / 2, 0.0)
+                stop_at[hg] = np.minimum(stop_at[hg], entry + np.clip(r, 0.0, ln[hg]))
+                live[hg] = False
+            pc[t] = _p_after(pc[t], loss)
+            if gone.any():
+                pc[a[hg]] = 0.0
+            xs += ln / x0[m]
+            s1 += m1 / x0[m]
+            s2 += m2 / x0[m]
+            solid += ln
+        if ambient is not None:
+            lv = np.flatnonzero(live)
+            rest = np.clip(cl[lv] - solid[lv], 0.0, None)
+            pc[a[lv]] = _p_after(pc[a[lv]], eloss.dedx_restricted(ambient, np.maximum(pc[a[lv]], 1.0), 1e9) * rest)
+        pout = pc[a]
+        dead = ~live
+        peff = np.where(dead, _log_mean(pin, STOP_P_FRACTION * pin), _log_mean(pin, np.maximum(pout, 1e-3)))
+        s_end = np.where(dead, np.minimum(stop_at, h), h)
+        leave = out & live
+        if leave.any():
+            s_end[leave] = _exit_path(x[leave], u[leave], peff[leave], qa[leave], B[leave], h[leave], lo, hi)
+        xn, un = ehelix.helix(x, u, peff, qa, B, s_end)
+        left = leave & _outside(xn, lo, hi)
+        ch = xn - x
+        cl_end = np.linalg.norm(ch, axis=1)
+        cdf = np.where(cl_end[:, None] > 0, ch / np.where(cl_end > 0, cl_end, 1.0)[:, None], u)
+        x_out = xn.copy()
+        sc = live & (xs > 0)
+        if sc.any():
+            c1, c2 = s1[sc] / xs[sc], s2[sc] / xs[sc]
+            t = a[sc]
+            var = highland_var_increment(np.sqrt(pin[sc] * np.maximum(pout[sc], 1.0)), xcum[t], xcum[t] + xs[sc])
+            e1 = np.maximum(cl[sc] - c1, 0.0)
+            dth, dy = msc_sample(rng, var, e1, e1 ** 2 + np.maximum(c2 - c1 ** 2, 0.0))
+            xcum[t] += xs[sc]
+            xn[sc], un[sc] = kick(xn[sc], un[sc], dth, dy)
+        extra = np.zeros(len(a))
+        back = left & sc
+        if back.any():
+            xn[back], extra[back] = _onto_exit_face(x_out[back], xn[back], un[back], lo, hi)
+        rows.append((a, x.copy(), cdf, s_end + extra, pin, dist[a].copy()))
+        dist[a] += s_end + extra
+        pos[a], dirn[a] = xn, un
+        stopped[a[dead]] = True
+        spent = live & ~left & (pc[a] <= 1.0)
+        stopped[a[spent]] = True
+        pc[a[spent]] = 0.0
+        active = a[live & ~left & (pc[a] > 1.0)]
+    else:
+        if len(active):
+            raise RuntimeError(f"step_transport: tracks still inside the box after {max_iter} steps")
+    rep = np.concatenate([r[0] for r in rows]) if rows else np.zeros(0, np.int64)
+    rank = np.concatenate([np.full(len(r[0]), i) for i, r in enumerate(rows)]) if rows else np.zeros(0, np.int64)
+    seg = [np.concatenate([r[j] for r in rows]) if rows else np.zeros((0, 3) if j in (1, 2) else 0) for j in range(6)]
+    order = np.lexsort((rank, rep))
+    out = (tuple(v[order] for v in seg), dist, pc, stopped)
+    return out + (pos, dirn) if return_end else out
