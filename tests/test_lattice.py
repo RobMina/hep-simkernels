@@ -25,18 +25,31 @@ CELL = [
 ]
 
 
-def centres():
-    ijk = np.array([(i, j, k) for i in range(SHAPE[0]) for j in range(SHAPE[1]) for k in range(SHAPE[2])])
-    return ijk, ORIGIN + ijk * PITCH
+# a cell filled to all six faces (an argon bulk holding a steel wall flush with the +x face, an iron cap flush with
+# the -z face and a G10 plate), on a lattice whose origin is not exact in float32, about 3.5 m from the frame origin
+FILL = [
+    ("Hall", "G4_Galactic", ("box", 500, 500, 1000), (0, 0, 0), None, None),
+    ("Bulk", "LAr", ("box", 500, 500, 1000), (0, 0, 0), None, "Hall"),
+    ("Wall", "Steel", ("box", 10, 500, 1000), (490, 0, 0), None, "Bulk"),
+    ("Cap", "Iron", ("box", 490, 500, 10), (-10, 0, -990), None, "Bulk"),
+    ("Plate", "G10", ("box", 200, 5, 400), (0, -300, 0), None, "Bulk"),
+]
+FILL_SHAPE = (3, 2, 2)
+FILL_ORIGIN = np.array([3512.441, -2012.441, 1234.567])
 
 
-def full_world():
-    """The lattice as one nest: every cell's volumes placed in a hall."""
-    nest = [("Hall", "G4_Galactic", ("box", 4000, 4000, 4000), (0, 0, 0), None, None)]
-    for c, cen in enumerate(centres()[1]):
-        for name, mat, shape, pos, rot, mother in CELL[1:]:
+def centres(origin=ORIGIN, shape=SHAPE):
+    ijk = np.array([(i, j, k) for i in range(shape[0]) for j in range(shape[1]) for k in range(shape[2])])
+    return ijk, origin + ijk * PITCH
+
+
+def full_world(cell=CELL, cells=None):
+    """The lattice as one nest: every cell's volumes placed in a hall (cells: the centres, default the lattice's)."""
+    nest = [("Hall", "G4_Galactic", ("box", 8000, 8000, 8000), (0, 0, 0), None, None)]
+    for c, cen in enumerate(centres()[1] if cells is None else cells):
+        for name, mat, shape_, pos, rot, mother in cell[1:]:
             p = tuple(np.asarray(pos, float) + (cen if mother == "Hall" else 0))
-            nest.append((f"{name}_{c}", mat, shape, p, rot, "Hall" if mother == "Hall" else f"{mother}_{c}"))
+            nest.append((f"{name}_{c}", mat, shape_, p, rot, "Hall" if mother == "Hall" else f"{mother}_{c}"))
     return nest
 
 
@@ -46,6 +59,35 @@ def worlds(tmp_path_factory):
     cell = csg.NestedNavigator.from_gdml(T.write(d / "cell.gdml", CELL), ("Hall",))
     full = csg.NestedNavigator.from_gdml(T.write(d / "full.gdml", full_world()), ("Hall",))
     return cell, full
+
+
+@pytest.fixture(scope="module")
+def filled(tmp_path_factory):
+    """The filled cell and its full world per dtype: in float32 with the cell centres as the float32 lattice rounds
+    them (origin + k * pitch, about 1e-4 mm off at 3.5 m), so lanes on a face sit on the same side in both."""
+    d = tmp_path_factory.mktemp("filled")
+    cell = csg.NestedNavigator.from_gdml(T.write(d / "cell.gdml", FILL), ("Hall",))
+    ijk, cen = centres(FILL_ORIGIN, FILL_SHAPE)
+    cen32 = (np.float32(FILL_ORIGIN) + ijk.astype(np.float32) * PITCH.astype(np.float32)).astype(float)
+    full = {dt: csg.NestedNavigator.from_gdml(T.write(d / f"full{n}.gdml", full_world(FILL, c)), ("Hall",))
+            for n, (dt, c) in enumerate([(np.float64, cen), (np.float32, cen32)])}
+    return cell, full
+
+
+def tolerance(u, dt):
+    """Column tolerance of walked lines: float64 1e-6 mm; float32 0.05 mm plus 1e-3 mm over the smallest non-zero
+    direction component (positions advanced step by step round by ~2e-4 mm at 5 m, across a face hit at grazing
+    incidence)."""
+    if dt == np.float64:
+        return 1e-6
+    a = np.abs(u)
+    return 0.05 + 1e-3 / np.min(np.where(a > 0, a, 1.0), axis=1)
+
+
+def assert_columns(got, want, atol):
+    for m, v in want.items():
+        bad = np.abs(got[m] - v) > atol
+        assert not bad.any(), (m, np.flatnonzero(bad)[:10], got[m][bad][:10], v[bad][:10])
 
 
 def material_names(nav, label):
@@ -63,13 +105,13 @@ def sample(n, seed):
     return x, T.unit(rng.normal(size=(n, 3))), rng.uniform(50, 3000, n)
 
 
-def lattices(cell, which):
+def lattices(cell, which, origin=ORIGIN, shape=SHAPE):
     if which == "host":
-        return BoxLattice(cell, ORIGIN, PITCH, SHAPE)
+        return BoxLattice(cell, origin, PITCH, shape)
     jax = pytest.importorskip("jax")
     import jax.numpy as jnp
     from hepsimkernels import csg_jax
-    lat = BoxLattice(csg_jax.DeviceNestedNavigator(cell), ORIGIN, PITCH, SHAPE, xp=jnp)
+    lat = BoxLattice(csg_jax.DeviceNestedNavigator(cell), origin, PITCH, shape, xp=jnp)
     lat.next_boundary = jax.jit(lat.next_boundary)
     lat.locate = jax.jit(lat.locate)
     return lat
@@ -140,31 +182,105 @@ def test_walked_lines_give_the_full_worlds_columns(worlds, which, dt):
                                                                                    for m, v in want.items()}
 
 
-@pytest.mark.parametrize("which", ["host", "device"])
-def test_cell_faces(worlds, which):
+@pytest.mark.parametrize("which,dt", [("host", np.float64), ("device", np.float64), ("device", np.float32)])
+def test_cell_faces(worlds, which, dt):
     cell, _ = worlds
     lat = lattices(cell, which)
+    tol = 1e-6 if dt == np.float64 else 1e-3
+
+    def step(x, u, smax):
+        return (np.asarray(v) for v in lat.next_boundary(np.asarray(x, dt), np.asarray(u, dt), dt(smax)))
+
     face = ORIGIN + [500.0, 0, 0]                    # between cells (0,0,0) and (1,0,0), on the shelf's +x face
     x = np.array([face, face, face + [0, 0, 900.0], face + [0, 0, 900.0]])     # at z 900: above the shelf
     u = np.array([[1, 0, 0], [-1, 0, 0]] * 2, float)
-    flat, label, d = (np.asarray(v) for v in lat.next_boundary(x, u, 5000.0))
+    flat, label, d = step(x, u, 5000.0)
     np.testing.assert_array_equal(flat, [2, 0, 2, 0])                 # the cell u leads into (flat index: (i*2+j)*1+k)
     names = material_names(cell, label)
     assert list(names) == ["-", "Steel", "-", "-"]                    # the next cell's gap; this cell's shelf; gaps
-    np.testing.assert_allclose(d, 20.0, atol=1e-6)                    # to a module face, or through the shelf
+    np.testing.assert_allclose(d, 20.0, atol=tol)                     # to a module face, or through the shelf
     # grazing directions (|u_x| ~ 3e-3): on an interior face going -x, and on the lattice's +x face going in
     g = T.unit(np.array([[-0.003, 0.99999, 0.0]] * 2))
     xg = np.array([ORIGIN + [500.0, 100.0, 0.0], ORIGIN + [2500.0, -400.0, 0.0]])
-    flat, label, d = (np.asarray(v) for v in lat.next_boundary(xg, g, 5000.0))
+    flat, label, d = step(xg, g, 5000.0)
     np.testing.assert_array_equal(flat, [0, 4])                       # the lower cell in x: cell (0,0,0), cell (2,0,0)
     assert np.all(d > 1.0), d                                         # no stall, no lattice skipped
     np.testing.assert_array_equal(material_names(cell, label), ["Steel", "-"])   # the shelf; the gap by the +x face
+    # 5e-4 mm inside the shelf, next to the face (within push in float32), along y and grazing toward the face: the
+    # shelf, for the whole step along y and for 5 mm grazing
+    xs = np.array([ORIGIN + [499.9995, 100.0, 0.0]] * 2)
+    flat, label, d = step(xs, T.unit(np.array([[0.0, 1.0, 0.0], [1e-4, 1.0, 0.0]])), 5000.0)
+    np.testing.assert_array_equal(flat, [0, 0])
+    np.testing.assert_array_equal(material_names(cell, label), ["Steel", "Steel"])
+    np.testing.assert_allclose(d, [200.0, 5.0], rtol=0.02)            # to the shelf's +y face; across the cell face
     # outside the lattice: label 0, the distance to the lattice box, or smax on the way out
     o = np.array([ORIGIN - [800, 0, 0], ORIGIN - [800, 0, 0]])
-    flat, label, d = (np.asarray(v) for v in lat.next_boundary(o, np.array([[1, 0, 0], [-1, 0, 0]], float), 900.0))
+    flat, label, d = step(o, np.array([[1, 0, 0], [-1, 0, 0]], float), 900.0)
     np.testing.assert_array_equal(flat, [-1, -1])
     np.testing.assert_array_equal(label, [0, 0])
-    np.testing.assert_allclose(d, [300.0, 900.0], atol=1e-9)
+    np.testing.assert_allclose(d, [300.0, 900.0], atol=tol)
+
+
+@pytest.mark.parametrize("which", ["host", "device"])
+def test_locate_next_to_faces(worlds, which):
+    """A point past a cell face by less than the rounding of (x - corner) / pitch: the cell whose box holds it."""
+    cell, _ = worlds
+    lat = lattices(cell, which)
+    for dt in (np.float64, np.float32) if which == "device" else (np.float64,):
+        tiny = np.finfo(dt).eps * 256                                  # half an ulp of 1000, one ulp of 500
+        x = np.array([ORIGIN + [500.0 - tiny, 0.0, 0.0], ORIGIN + [500.0 + tiny, 0.0, 900.0]], dt)
+        flat, label = (np.asarray(v) for v in lat.locate(x))
+        np.testing.assert_array_equal(flat, [0, 2])
+        np.testing.assert_array_equal(material_names(cell, label), ["Steel", "-"])
+
+
+def face_lanes(origin, shape, delta):
+    """Points on and delta (mm) off the faces, edges and corners of the vertices of a lattice (an interior one and
+    two outer corners), with directions that have exact zero, grazing and steep components; lanes running exactly
+    along a face are left out (their material is either side's)."""
+    lo = origin - 0.5 * PITCH
+    verts = [lo, lo + PITCH * [1, 1, 1], lo + PITCH * np.array(shape)]
+    dirs = T.unit(np.array([[1, 0, 0], [0, -1, 0], [0, 0, 1], [1, 1, 0], [-1, 0, 1], [1, -1, 1], [-0.3, 0.4, -1],
+                            [1e-3, 1, 0], [-1e-3, 0, 1], [0, 1e-3, -1], [0.3, -1, 1e-3]], float))
+    offs = np.array(np.meshgrid(*[[-delta, 0.0, delta]] * 3, indexing="ij")).reshape(3, -1).T
+    x, u = [], []
+    for v in verts:
+        for o in offs:
+            for d in dirs:
+                if not np.any((o == 0) & (d == 0)):
+                    x.append(v + o)
+                    u.append(d)
+    return np.array(x), np.array(u)
+
+
+@pytest.mark.parametrize("which,dt", [("host", np.float64), ("device", np.float64), ("device", np.float32)])
+def test_filled_cells_on_faces_edges_and_corners(filled, which, dt):
+    """Cells filled to every face, an origin not exact in float32 at 3.5 m: lanes on and next to faces, edges and
+    corners (2e-3 mm off: within push in float32, beyond the rounding of the origin) walk the full world's columns,
+    with no vacuum inside the lattice."""
+    cell, full = filled
+    lat = lattices(cell, which, FILL_ORIGIN, FILL_SHAPE)
+    x, u = face_lanes(FILL_ORIGIN, FILL_SHAPE, 2e-3)
+    length = np.full(len(x), 700.0)
+    got, _ = walk(lat, x, u, length, dt)
+    xs = np.asarray(np.asarray(x, dt), float)                         # the points as the walk saw them
+    want = full[dt].columns(xs, xs + u * length[:, None])
+    assert_columns(got, want, tolerance(u, dt))
+    assert len(x) > 600 and all(np.sum(want[m] > 0) >= 20 for m in ("LAr", "Steel", "Iron")), {
+        m: np.sum(v > 0) for m, v in want.items()}
+
+
+@pytest.mark.parametrize("which,dt", [("host", np.float64), ("device", np.float64), ("device", np.float32)])
+def test_filled_cells_random_lines(filled, which, dt):
+    cell, full = filled
+    lat = lattices(cell, which, FILL_ORIGIN, FILL_SHAPE)
+    rng = np.random.default_rng(5)
+    lo, hi = FILL_ORIGIN - 0.5 * PITCH - 200, FILL_ORIGIN + (np.array(FILL_SHAPE) - 0.5) * PITCH + 200
+    x = lo + rng.uniform(0, 1, (400, 3)) * (hi - lo)
+    u, length = T.unit(rng.normal(size=(400, 3))), rng.uniform(50, 3000, 400)
+    got, _ = walk(lat, x, u, length, dt)
+    xs = np.asarray(np.asarray(x, dt), float)
+    assert_columns(got, full[dt].columns(xs, xs + u * length[:, None]), tolerance(u, dt))
 
 
 def test_device_is_traceable_and_device_only(worlds):
@@ -183,3 +299,85 @@ def test_device_is_traceable_and_device_only(worlds):
     np.testing.assert_array_equal(df, hf)
     np.testing.assert_array_equal(dl, hl)
     np.testing.assert_allclose(dd, hd, rtol=1e-12, atol=1e-9)
+
+
+@pytest.mark.parametrize("dt", [np.float64, np.float32])
+def test_device_stepping_loop_in_while_loop(filled, dt):
+    """The device lattice inside one jitted lax.while_loop (lanes stepped together until every line is done), with the
+    material of each step from material(): the full world's columns, as the host walk."""
+    jax = pytest.importorskip("jax")
+    import jax.numpy as jnp
+    cell, full = filled
+    lat = lattices(cell, "device", FILL_ORIGIN, FILL_SHAPE)
+    n_mat = len(cell.materials)
+    rng = np.random.default_rng(7)
+    lo, hi = FILL_ORIGIN - 0.5 * PITCH, FILL_ORIGIN + (np.array(FILL_SHAPE) - 0.5) * PITCH
+    xf, uf = face_lanes(FILL_ORIGIN, FILL_SHAPE, 2e-3)
+    x0 = np.concatenate([lo + rng.uniform(0, 1, (240, 3)) * (hi - lo), xf[::40]])
+    u = np.concatenate([T.unit(rng.normal(size=(240, 3))), uf[::40]])
+    length = np.full(len(x0), 1500.0)
+
+    @jax.jit
+    def run(x, u, left):
+        def body(c):
+            x, left, cols, it = c
+            live = left > 0
+            _, label, d = lat.next_boundary(x, u, jnp.maximum(left, 1e-3))
+            d = jnp.where(live, jnp.minimum(d, left), 0)
+            m = lat.material(label)
+            cols = cols + jax.nn.one_hot(m, n_mat, dtype=cols.dtype) * d[:, None]   # -1 (no material): no column
+            return x + u * d[:, None], jnp.where(live, left - d, 0), cols, it + 1
+
+        def cond(c):
+            return jnp.any(c[1] > 0) & (c[3] < 400)
+
+        cols = jnp.zeros((x.shape[0], n_mat), x.dtype)
+        return jax.lax.while_loop(cond, body, (x, left, cols, 0))
+
+    _, left, cols, it = run(jnp.asarray(x0, dt), jnp.asarray(u, dt), jnp.asarray(length, dt))
+    assert int(it) < 400 and not np.any(np.asarray(left) > 0)
+    xs = np.asarray(np.asarray(x0, dt), float)
+    want = full[dt].columns(xs, xs + u * length[:, None])
+    got = {m: np.asarray(cols[:, i], float) for i, m in enumerate(cell.materials)}
+    assert_columns(got, want, tolerance(u, dt))
+    assert all(np.sum(want[m] > 0) >= 10 for m in ("LAr", "Steel", "Iron", "G10"))
+
+
+def test_material_table_is_traceable(filled):
+    jax = pytest.importorskip("jax")
+    import jax.numpy as jnp
+    cell, _ = filled
+    lat = lattices(cell, "device", FILL_ORIGIN, FILL_SHAPE)
+    labels = jnp.arange(len(cell.labels))
+    got = np.asarray(jax.jit(lat.material)(labels))
+    np.testing.assert_array_equal(got, cell.material_index)
+    assert got[0] == -1                                               # label 0: no material
+    np.testing.assert_array_equal(BoxLattice(cell, FILL_ORIGIN, PITCH, FILL_SHAPE).material(np.arange(3)),
+                                  cell.material_index[:3])
+
+
+def test_distance_tangents_equal_finite_differences(filled):
+    """jax.jvp of the step distance in the start point, through the lattice: finite, and the finite difference on lanes
+    away from kinks (the distance is piecewise linear in the start point)."""
+    jax = pytest.importorskip("jax")
+    import jax.numpy as jnp
+    cell, _ = filled
+    lat = lattices(cell, "device", FILL_ORIGIN, FILL_SHAPE)
+    rng = np.random.default_rng(11)
+    lo, hi = FILL_ORIGIN - 0.5 * PITCH, FILL_ORIGIN + (np.array(FILL_SHAPE) - 0.5) * PITCH
+    x = jnp.asarray(lo + rng.uniform(0, 1, (2000, 3)) * (hi - lo))
+    u = jnp.asarray(T.unit(rng.normal(size=(2000, 3))))
+    v = jnp.asarray(T.unit(rng.normal(size=(2000, 3))))
+
+    def dist(x):
+        return lat.next_boundary(x, u, 1500.0)[2]
+
+    d0, tan = jax.jvp(dist, (x,), (v,))
+    tan = np.asarray(tan)
+    assert np.all(np.isfinite(tan))
+    h = 1e-3
+    dp, dm = np.asarray(dist(x + h * v)), np.asarray(dist(x - h * v))
+    fd = (dp - dm) / (2 * h)
+    lin = np.abs((dp - np.asarray(d0)) - (np.asarray(d0) - dm)) < 1e-8      # no kink within h
+    assert lin.mean() > 0.9 and np.sum(lin & (np.abs(fd) > 0.1)) > 100
+    np.testing.assert_allclose(tan[lin], fd[lin], rtol=1e-6, atol=1e-6)
