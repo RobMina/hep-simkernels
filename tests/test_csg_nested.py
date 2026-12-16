@@ -675,6 +675,35 @@ def mean_loss(key, c, p, step, tcut):
     return eloss_jax.dedx_restricted(c, p, tcut) * step
 
 
+def nd_lane_report(i, a, b, nv, dn, world):
+    """One lane of the two ND transports, for a failure message: per segment its start, length and |p| at its start
+    in both, and where they differ by more than 1e-3 mm, the columns along the navigator transport's segment from
+    the device navigator, the device pieces and the host float64 nest."""
+    from hepsimkernels import world_jax as WJ
+    sa = [np.asarray(v)[np.asarray(a[0][0]) == i] for v in a[0][1:]]
+    sb = [np.asarray(v)[np.asarray(b[0][0]) == i] for v in b[0][1:]]
+    x0, u, ln = (np.asarray(v, float) for v in sa[:3])
+    o, d, L = (np.asarray(v, dprec.FLOAT) for v in (x0, u, ln))
+    nav = np.asarray(dn.column_moments(o, d, L)[0])
+    pcs = np.asarray(WJ.column(o, d, L, *world, len(dn.names), moments=True)[0])
+    ref = nv.columns(x0, x0 + u * ln[:, None])
+    lines = []
+    for k in range(len(ln)):
+        diffs = [f"{m} nav {nav[k, j]:.5f} pieces {pcs[k, j]:.5f} f64 {float(ref[m][k]):.5f}"
+                 for j, m in enumerate(dn.names) if max(abs(nav[k, j] - ref[m][k]), abs(pcs[k, j] - ref[m][k])) > 1e-3]
+        lines.append(f"  seg {k}: x {np.round(x0[k], 3).tolist()} u {np.round(u[k], 4).tolist()} len {ln[k]:.4f} "
+                     f"|p| nav {float(sa[3][k])!r} pieces {float(sb[3][k])!r}"
+                     + ("; " + ", ".join(diffs) if diffs else ""))
+    return "\n".join(lines)
+
+
+def nd_lane_report_or_error(*args):
+    try:
+        return nd_lane_report(*args)
+    except Exception as e:                            # the report must not hide the failure it describes
+        return f"  (no lane report: {e!r})"
+
+
 def nd_step_transport_check(tmp_path):
     """ND-LAr-like nest in transport_jax.StepTransport, in this process's device float: the navigator's step columns
     equal the same nest as pieces, and the two transports agree lane by lane (same RNG streams: both order the
@@ -732,7 +761,8 @@ def nd_step_transport_check(tmp_path):
         i = int(np.argmax(r))
         assert np.all(r <= 1), (f"lane {i}: {float(r[i]):.3g} x tol; nav {float(va[i])!r} pieces {float(vb[i])!r}, "
                                 f"p0 {float(tp[i]):.6g}, end |p| {float(a[2][i])!r}, path {float(a[1][i])!r}, "
-                                f"stopped {bool(a[3][i])}, segments {int(np.sum(a[0][0] == i))}")
+                                f"stopped {bool(a[3][i])}, segments {int(np.sum(a[0][0] == i))}, "
+                                f"lanes past tol {int(np.sum(r > 1))}\n" + nd_lane_report_or_error(i, a, b, nv, dn, world))
     assert np.all(a[2] < tp) and np.any(a[3]) and not np.all(a[3])       # losses, some range out, some cross
     from hepsimkernels.device import audit
     st = TJ.StepTransport(None, mats, lo, hi, step=100.0, batch_size=64, navigator=dn)
@@ -777,7 +807,7 @@ def test_nd_nest_step_transport_float32(tmp_path):
     env = dict(os.environ, HEPSIMK_DEVICE_FLOAT="float32", PYTHONPATH=os.pathsep.join([str(ROOT), str(ROOT / "tests")]))
     out = subprocess.run([sys.executable, "-c", ND_FLOAT32, str(ROOT / "tests"), str(tmp_path)],
                          env=env, capture_output=True, text=True, timeout=1200)
-    assert out.returncode == 0 and out.stdout.strip().endswith("ok"), out.stderr[-3000:]
+    assert out.returncode == 0 and out.stdout.strip().endswith("ok"), out.stderr[-12000:]
 
 
 def test_navigator_jax_exact_model(gdml):
