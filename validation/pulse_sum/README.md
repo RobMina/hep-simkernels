@@ -31,7 +31,7 @@ python validation/pulse_sum/bench.py float32 --out record_<device>_float32.json
 
 Amendment after the first (pilot) record, before any other: the float64 row first asked for every lane value to be
 identical. That holds only while a lane's float32 products span less than about 2^29, so that their float64 partial
-sums are exact; these templates decay to far smaller values in their tails, and 4-12 % of lane values then differ in
+sums are exact; these templates decay to far smaller values in their tails, and 4-13 % of lane values then differ in
 the last bits (1e-16 of the peak). The row now bounds the difference at float64 rounding.
 
 ## Results

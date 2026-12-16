@@ -2,7 +2,8 @@
 to the XLA form (interpreted, bit for bit with a float64 sum; on the GPU to float64 rounding; to float32 rounding with
 a float32 sum), for explicit and lattice queries, a first slot, a validity mask that is not a prefix, any row in
 invalid slots, a sample rate that is not a power of two, mixed input dtypes, empty and single-slot or single-query
-shapes; and the implementation setting."""
+shapes, NaN queries, a first slot outside the slots, a reused layout and its checks; and the implementation
+setting."""
 import sys
 from pathlib import Path
 
@@ -121,10 +122,27 @@ def test_small_and_empty_shapes(n, cap, nq):
 
 
 def test_nan_query_keeps_the_other_queries():
+    """A NaN query counts no pulse (value 0); a lane whose queries are all NaN gives zeros."""
     x, _ = _lanes(jnp.float64)
-    x["q"] = x["q"].at[:, -1].set(jnp.nan)
+    x["q"] = x["q"].at[:, -1].set(jnp.nan).at[0, :].set(jnp.nan)
     a, b = _run("interpret", x), _run("xla", x)
-    _check(jnp.float64, a[:, :-1], b[:, :-1])
+    _check(jnp.float64, a, b)
+    assert not np.any(a[:, -1]) and not np.any(a[0])
+
+
+@pytest.mark.parametrize("shift", [-3, 0, 5, 50])
+def test_first_outside_the_slots(shift):
+    """first below 0 counts every slot; first at or past cap counts none."""
+    x, rng = _lanes(jnp.float64)
+    first = jnp.asarray(rng.integers(0, 3, x["t"].shape[0]) + shift)
+    _check(jnp.float64, _run("interpret", x, first=first), _run("xla", x, first=first))
+
+
+def test_kernel_needs_a_table_of_bins_columns():
+    x, _ = _lanes(jnp.float64)
+    for table in (jnp.zeros((ROWS, BINS + 1), jnp.float32), jnp.zeros((1, BINS), jnp.float32)):
+        with pytest.raises(ValueError):
+            _run("interpret", {**x, "table": table})
 
 
 def test_empty_lanes_give_zero():
@@ -183,5 +201,7 @@ def test_layout_reused(dtype):
     np.testing.assert_array_equal(_run("interpret", x, laid=laid), _run("interpret", x))
     kw = dict(lattice=4, first=jnp.asarray(rng.integers(0, 3, x["t"].shape[0])))
     np.testing.assert_array_equal(_run("interpret", x, laid=laid, **kw), _run("interpret", x, **kw))
-    with pytest.raises(ValueError):
-        _run("interpret", {**x, "t": x["t"][:5]}, laid=laid)
+    for other in ({"t": x["t"][:5]}, {"t": x["t"][:, :5]}, {"table": jnp.zeros((ROWS - 1, BINS), jnp.float32)},
+                  {"t": x["t"].astype(jnp.float32 if dtype == jnp.float64 else jnp.float64)}):
+        with pytest.raises(ValueError):
+            _run("interpret", {**x, **other}, laid=laid)

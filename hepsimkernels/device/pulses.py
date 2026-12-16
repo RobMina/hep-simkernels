@@ -27,7 +27,7 @@ when its products span less than about 2^29 in magnitude; a template whose tail 
 does) makes them agree to float64 rounding instead. With a float32 sum they agree to float32 rounding.
 
 The kernel loops each block of lanes from its smallest `first` to its last valid pulse with t - lookback before the
-lane's last (non-NaN) query, so it costs the live pulses only, not the padded slots; it needs no ordering of the
+lane's largest (non-NaN) query, so it costs the live pulses only, not the padded slots; it needs no ordering of the
 slots for correctness. It reads the table rows of every slot in that range, so it maps the row of an invalid slot to
 row 0 and clamps every row to [0, rows - 2]: invalid slots may hold any k.
 
@@ -108,7 +108,10 @@ def provenance():
 def layout(t, d, k, a, b, s, valid, table):
     """The kernel's slot-major layout of a set of lanes (per-slot arrays padded and transposed to [slots, lanes]), for
     many pulse_sum calls on the same pulses: pass it as `laid=` and the calls skip that step. A dict of arrays and the
-    lane and slot counts; build it inside the traced program that uses it."""
+    lane and slot counts; build it inside the traced program that uses it. pulse_sum checks a layout's lane and slot
+    counts, time dtype and table shape against the call; it cannot check the values, so pass only the layout of the
+    call's own t, d, k, a, b, s, valid and table."""
+    _check_table(table)
     n, cap = t.shape
     cp, npad = _pow2(cap), -(-max(n, 1) // LANE_PAD) * LANE_PAD
 
@@ -116,7 +119,7 @@ def layout(t, d, k, a, b, s, valid, table):
         return jnp.pad(x, ((0, npad - n), (0, cp - cap))).T
 
     row = jnp.clip(jnp.where(valid, k, 0), 0, table.shape[0] - 2).astype(jnp.int32)   # in-table reads only
-    return {"n": n, "cap": cap, "t": slots(t), "d": slots(d), "row": slots(row), "a": slots(a), "b": slots(b),
+    return {"n": n, "cap": cap, "dtype": jnp.dtype(t.dtype), "table": tuple(table.shape), "t": slots(t), "d": slots(d), "row": slots(row), "a": slots(a), "b": slots(b),
             "s": slots(s), "valid": slots(valid.astype(jnp.int32))}
 
 
@@ -124,12 +127,14 @@ def pulse_sum(t, d, k, a, b, s, valid, q, scale, table, *, rate, bins, lookback,
               origin=None, offset=0, dtype=None, impl=None, laid=None):
     """Lane values [lanes, Q] of the superposed pulses (module doc).
 
-    t, d [lanes, cap] (float), k [lanes, cap] (int, template row; k + 1 must be a row too), a, b, s [lanes, cap]
+    t, d [lanes, cap] (float), k [lanes, cap] (int, template row in valid slots: 0 <= k <= rows - 2, else the two
+    forms may differ; any value in invalid slots), a, b, s [lanes, cap]
     (float32), valid [lanes, cap] (bool), q [lanes, Q] (float), scale [lanes], table [rows, bins] (float32); rate,
     bins, lookback: Python numbers. first [lanes] (int) or None; lattice: an integer bin stride or None; origin
     [lanes] (lattice queries; default q[:, 0]); offset: int (may be traced). dtype: the sum's float type (default
     t.dtype). impl: None (default_impl()), "xla", "pallas" or "interpret". laid: layout() of these t, d, k, a, b, s,
-    valid and table, reused by the kernel (the XLA form ignores it)."""
+    valid and table (unchecked beyond shapes and dtype), reused by the kernel (the XLA form ignores it). The kernel
+    needs table [rows >= 2, bins]."""
     impl = default_impl() if impl is None else impl
     if impl not in IMPLS:
         raise ValueError(f"pulse_sum impl must be one of {IMPLS}, not {impl!r}")
@@ -139,10 +144,12 @@ def pulse_sum(t, d, k, a, b, s, valid, q, scale, table, *, rate, bins, lookback,
     if impl == "xla":
         return _xla(t, d, k, a, b, s, valid, q, scale, table, rate, bins, lookback, first, lattice, origin, offset,
                     dtype)
+    _check_table(table, bins)
     if laid is None:
         laid = layout(t, d, k, a, b, s, valid, table)
-    elif (laid["n"], laid["cap"]) != t.shape:
-        raise ValueError("laid is the layout of other lanes")
+    elif ((laid["n"], laid["cap"]) != t.shape or laid["dtype"] != jnp.dtype(t.dtype)
+          or laid["table"] != tuple(table.shape)):
+        raise ValueError("laid is the layout of other lanes (lane or slot count, time dtype or table shape differ)")
     return _kernel_call(laid, q, scale, table, rate, bins, lookback, first, lattice, origin, offset, dtype,
                         impl == "interpret")
 
@@ -168,6 +175,12 @@ def _xla(t, d, k, a, b, s, valid, q, scale, T, rate, bins, lookback, first, latt
     return v
 
 
+def _check_table(table, bins=None):
+    """The kernel reads table[row, bin] from the flattened table: it needs [rows >= 2, bins] exactly."""
+    if table.ndim != 2 or table.shape[0] < 2 or (bins is not None and table.shape[1] != bins):
+        raise ValueError(f"the pulse kernel needs a table [rows >= 2, bins={bins}], not {tuple(table.shape)}")
+
+
 def _pow2(n):
     return 1 << max(int(n) - 1, 0).bit_length()
 
@@ -183,11 +196,11 @@ def _kernel_call(laid, q, scale, table, rate, bins, lookback, first, lattice, or
     def lanes(x, v=0):
         return jnp.pad(x, (0, npad - n), constant_values=v)
 
-    lo = lanes(jnp.zeros(n, jnp.int32) if first is None else jnp.maximum(first, 0).astype(jnp.int32))
+    lo = lanes(jnp.zeros(n, jnp.int32) if first is None else jnp.maximum(first, 0).astype(jnp.int32), cp)
     slot = jnp.arange(cp, dtype=jnp.int32)[:, None]
     live = (laid["valid"] != 0) & (laid["t"] - lookback < lanes(jnp.nanmax(q, axis=1))[None, :])
     hi = jnp.max(jnp.where(live, slot + 1, 0), axis=0).astype(jnp.int32)
-    qq = jnp.pad(q, ((0, npad - n), (0, qp - nq))).T
+    qq = jnp.pad(jnp.where(jnp.isnan(q), -jnp.inf, q), ((0, npad - n), (0, qp - nq))).T   # NaN: no pulse counts, no NaN bin
     org = q[:, 0] if origin is None else origin
     out_dtype = jnp.result_type(dtype, scale.dtype)
     ops = [lo, hi, laid["t"], laid["d"], laid["row"], laid["a"], laid["b"], laid["s"], laid["valid"], qq, lanes(org),
