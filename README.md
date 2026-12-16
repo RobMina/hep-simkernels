@@ -101,6 +101,7 @@ its own copy:
 | `device.sums` | `quantize`, `onehot_sum`, `seg_reduce`, `ordered_dot`: exact fixed-point and fixed-order sums |
 | `device.stdsort` | `std_sort`, `heap_sort`, `argmax_i32`: the exact permutation libstdc++'s `std::sort` gives (introsort, heap sort at the depth limit, final insertion sort), for ports that read elements in a C++ sort order |
 | `device.scans` | `segmented`: segmented inclusive scans in log depth for any associative combination |
+| `device.keysort` | `stable_order`: `jnp.argsort(key, stable=True)`'s permutation for integer keys with a static bound, by an int32 or a packed one-operand sort (the int64 stable argsort is slow on GPUs) |
 | `device.graph` | `closure`, `components`: connected components of batches of small dense graphs by boolean matrix squaring |
 | `device.audit` | `host_operations`, `check_device_only`: a traced program holds no host callbacks, infeed or outfeed |
 
