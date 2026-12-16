@@ -443,6 +443,9 @@ def test_material_beyond_z98_keeps_sternheimer_1971():
         assert cf.density_params() == GI.parameters("Cf", 15.1, {"Cf": 1.0}, 966.0, "solid", HM.ELEMENTS)[1]
         with pytest.raises(ValueError):
             GI.parameters("Es", 8.8, {"Es": 1.0}, 980.0, "solid", HM.ELEMENTS)
+        for m in (es, cf):
+            with pytest.raises(ValueError, match="density_model"):
+                replace(m, density_model="g4").density_params()
     finally:
         HM.ELEMENTS.clear()
         HM.ELEMENTS.update(saved)
