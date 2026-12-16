@@ -155,7 +155,7 @@ def main(argv=None) -> int:
            "pass": all(v["pass"] for v in res.values())}
     a.output.write_text(json.dumps(rec, indent=1) + "\n")
     for k, v in res.items():
-        print(f"{k:16s} {'PASS' if v['pass'] else 'FAIL'}  max {v.get('max_abs', v.get('max_rel', v.get('max')))!s:.10}"
+        print(f"{k:16s} {'PASS' if v['pass'] else 'FAIL'}  max {v.get('max_abs', v.get('max_rel', v.get('max'))):.3g}"
               f"  limit {v['limit']}")
     return 0 if rec["pass"] else 1
 

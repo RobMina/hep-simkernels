@@ -13,7 +13,16 @@ output, which `tests/test_mucorr.py` reads; `run.sbatch` builds the app, runs it
 
 ## Results
 
-RESULTS
+| Criterion | Largest deviation | Limit | |
+|---|---|---|---|
+| Shell, Barkas, Bloch, Mott terms vs G4EmCorrections (abs., bracket units) | 8.1e-05 | 0.0001 | pass |
+| Plan vs Geant4's functions as written (abs.) | 2.2e-16 | 1e-05 | pass |
+| dE/dx vs ComputeDEDX, cut DBL_MAX and 1 MeV (rel.) | 0.00027 | 0.001 | pass |
+| Delta cross section above 1 MeV (rel.) | 0.00025 | 0.001 | pass |
+| Device float64 vs NumPy (rel.) | 8.9e-16 | 1e-09 | pass |
+| Device float32 vs NumPy (rel.) | 2.2e-06 | 0.0001 | pass |
+
+12 materials compared (the other 3 are not yet kernel materials), 1488 rows, μ− and μ+. For scale, the kernel without the corrections departs from Geant4 by up to 24 % (0.3-10 MeV), 2.4 % (10-250 MeV), 0.81 % (250-10000 MeV), 1.9 % (10000-101000 MeV). Geant4's smoothing at the 0.2 MeV model boundary, which the kernel does not apply, changes the dE/dx by 1.7 % at most above 1 MeV and 0.17 % above 10 MeV. DUNE's Geant4 11.4.0 FTFP_BERT points (muIoni, μ−, 0.2-100 GeV/c, materials built in its own app) agree within 6e-05 for Mylar, polyethylene and SiO2.
 
 ### Run 1 (record_run1.json): the bracket_table criterion failed
 
