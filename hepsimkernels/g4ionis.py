@@ -1,13 +1,17 @@
-"""Ionisation constants of a material as Geant4 computes them when its definition gives none (G4IonisParamMat, Geant4
-11.4.0): the mean excitation energy I from the elements, and the Sternheimer density-effect parameters (C, X0, X1, a,
-m, delta0). A GDML material without an MEE element gets these in Geant4; `gdml.gdml_materials` uses them for such
-materials (hepsimkernels.materials.Material with the parameters as its `sternheimer`).
+"""Ionisation constants of a material as Geant4 computes them (G4IonisParamMat, Geant4 11.4.0): the mean excitation
+energy I and the Sternheimer density-effect parameters (C, X0, X1, a, m, delta0), for a material defined without an I
+and for one given an I (a GDML MEE, G4IonisParamMat::SetMeanExcitationEnergy). `gdml.gdml_materials`, `csg` and
+`materials.Material` (when no `sternheimer` is given) use them.
 
-Mean excitation energy (no chemical formula that Geant4 recognises): ln I = sum_i n_i Z_i ln I_i / sum_i n_i Z_i, with
-I_i the element's NIST value (G4NistManager::GetMeanIonisationEnergy) and n_i its atoms per volume.
+Mean excitation energy at construction: a material named like an entry of G4DensityEffectData (``NAME_DATA``,
+g4ionis_names) starts from that entry's I; otherwise (no chemical formula that Geant4 recognises) ln I = sum_i n_i Z_i
+ln I_i / sum_i n_i Z_i, with I_i the element's NIST value (G4NistManager::GetMeanIonisationEnergy) and n_i its atoms per
+volume.
 
 Density effect, in Geant4's order:
 
+* a material named like an entry of G4DensityEffectData (``NAME_DATA``; the GDML reader strips a 0x... suffix first):
+  the entry as it is, whatever the density (no correction) or composition;
 * one element (or one with more than 90 % of the atoms) whose G4DensityEffectData entry exists and whose nominal
   density rho_0 is within a factor e of the material's (|ln(rho_0 / rho)| <= 1): the entry (Sternheimer, Berger &
   Seltzer 1984), shifted by corr = ln(rho_0 / rho): C + corr, X0 + corr / (2 ln 10), X1 + corr / (2 ln 10). Liquid
@@ -20,15 +24,21 @@ Density effect, in Geant4's order:
 * then, when delta0 is 0 (non-conductors and every computed case), a = 2 ln 10 (C / (2 ln 10) - X0) / (X1 - X0)^m, so
   that the density correction joins its high-energy form at X1.
 
-A density below 1e-25 g/cm3 is raised to it, as G4Material does. Not ported: the density-effect lookup by NIST material
-name (a material named like one, e.g. G4_WATER, takes that table entry in Geant4; gdml_materials leaves such names out
-when they have no MEE). Geant4's chemical-formula table of I values is not needed: its GDML reader sets no formula.
+A given I (MEE) replaces the construction I_0 afterwards and shifts the parameters (SetMeanExcitationEnergy): C + d,
+X0 + d / (2 ln 10), X1 + d / (2 ln 10) with d = 2 ln(I / I_0); a, m and delta0 are kept. So a material with an MEE takes
+the element or name entries too, and a computed case keeps the X0, X1 branch of its I_0. Geant4 ignores an I <= 0.
+
+A density below 1e-25 g/cm3 is raised to it, as G4Material does. Geant4's chemical-formula table of I values is not
+needed: its GDML reader sets no formula. Not ported: the base-material case (G4Material built on another, not made by
+the GDML reader).
 
 ELEMENT_DATA: Z -> (I [eV], nominal density [g/cm3], G4DensityEffectData entry (C, X0, X1, a, m, delta0) or None),
 printed by Geant4 11.4.0 (G4NistManager, G4DensityEffectData) for Z = 1..98. `tests/test_g4ionis.py` checks this module
 against materials Geant4 11.4.0 built (off-nominal densities, dominant elements, gases, liquid hydrogen, compounds).
 """
 import numpy as np
+
+from .g4ionis_names import NAME_DATA
 
 TWOLN10 = 2.0 * np.log(10.0)
 CORR_MAX = 1.0           # largest |ln(rho_0 / rho)| for which an element entry is used
@@ -153,9 +163,12 @@ def _atoms(fractions, elements):
     return out
 
 
-def mean_excitation_eV(fractions, elements=None):
-    """Geant4's I [eV] of a material of mass fractions {symbol: w} (elements: {symbol: (Z, A)}, default
-    hepsimkernels.materials.ELEMENTS): the electron-weighted log average of the elements' NIST I."""
+def mean_excitation_eV(fractions, elements=None, name=None):
+    """Geant4's construction I [eV] of a material of mass fractions {symbol: w} (elements: {symbol: (Z, A)}, default
+    hepsimkernels.materials.ELEMENTS): the I of its G4DensityEffectData entry when ``name`` has one, else the
+    electron-weighted log average of the elements' NIST I."""
+    if name in NAME_DATA:
+        return NAME_DATA[name][0]
     if elements is None:
         from .materials import ELEMENTS as elements
     at = _atoms(fractions, elements)
@@ -164,16 +177,18 @@ def mean_excitation_eV(fractions, elements=None):
 
 
 def density_effect(rho, fractions, I_eV, state="solid", elements=None, temperature_K=NTP_TEMPERATURE,
-                   pressure_atm=1.0):
-    """Geant4's (C, X0, X1, a, m, delta0) of a material: density rho [g/cm3], mass fractions {symbol: w}, mean
-    excitation energy I_eV, state "solid", "liquid" or "gas", and for a gas its temperature and pressure (elements as
-    mean_excitation_eV)."""
+                   pressure_atm=1.0, name=None):
+    """Geant4's (C, X0, X1, a, m, delta0) of a material at construction: density rho [g/cm3], mass fractions
+    {symbol: w}, construction mean excitation energy I_eV (mean_excitation_eV), state "solid", "liquid" or "gas", for a
+    gas its temperature and pressure, and its name for the by-name entries (elements as mean_excitation_eV)."""
     if elements is None:
         from .materials import ELEMENTS as elements
     rho = max(float(rho), UNIVERSE_DENSITY)
     at = [(int(round(z)), n, z) for z, n in _atoms(fractions, elements)]
     entry, corr = None, 0.0
-    if len(at) == 1:
+    if name in NAME_DATA:
+        entry = NAME_DATA[name][1]
+    elif len(at) == 1:
         z0 = at[0][0]
         if not (z0 == 1 and state == "liquid"):
             entry, corr = _entry(z0, rho)
@@ -230,11 +245,32 @@ def _entry(z, rho):
     return entry, corr
 
 
-def material(name, rho, fractions, state="solid", elements=None, temperature_K=NTP_TEMPERATURE, pressure_atm=1.0):
-    """hepsimkernels Material with Geant4's I and density-effect parameters (state "liquid" is kept as "solid" in
-    the Material: the two differ only for hydrogen, which density_effect has already handled)."""
+def set_mean_excitation(params, I0_eV, I_eV):
+    """Parameters after G4IonisParamMat::SetMeanExcitationEnergy(I_eV) on a material built with I0_eV: C, X0, X1
+    shifted by d = 2 ln(I / I0) (X0, X1 by d / (2 ln 10)); unchanged for I <= 0 or I == I0."""
+    if I_eV is None or I_eV <= 0.0 or I_eV == I0_eV:
+        return tuple(float(v) for v in params)
+    c, x0, x1, a, m, d0 = params
+    d = 2.0 * float(np.log(I_eV / I0_eV))
+    return (float(c + d), float(x0 + d / TWOLN10), float(x1 + d / TWOLN10), float(a), float(m), float(d0))
+
+
+def parameters(name, rho, fractions, mee_eV=None, state="solid", elements=None, temperature_K=NTP_TEMPERATURE,
+               pressure_atm=1.0):
+    """(I [eV], (C, X0, X1, a, m, delta0)) Geant4 gives a material: built (mean_excitation_eV, density_effect), then
+    given its MEE ``mee_eV`` if any (set_mean_excitation)."""
+    I0 = mean_excitation_eV(fractions, elements, name=name)
+    params = density_effect(rho, fractions, I0, state, elements, temperature_K, pressure_atm, name=name)
+    if mee_eV is None or mee_eV <= 0.0:
+        return float(I0), params
+    return float(mee_eV), set_mean_excitation(params, I0, mee_eV)
+
+
+def material(name, rho, fractions, state="solid", elements=None, temperature_K=NTP_TEMPERATURE, pressure_atm=1.0,
+             mee_eV=None):
+    """hepsimkernels Material with Geant4's I and density-effect parameters (``parameters``; state "liquid" is kept as
+    "solid" in the Material: the two differ only for hydrogen, which density_effect has already handled)."""
     from .materials import Material
     rho = max(float(rho), UNIVERSE_DENSITY)
-    I = mean_excitation_eV(fractions, elements)
-    stern = density_effect(rho, fractions, I, state, elements, temperature_K, pressure_atm)
+    I, stern = parameters(name, rho, fractions, mee_eV, state, elements, temperature_K, pressure_atm)
     return Material(name, rho, I, dict(fractions), sternheimer=stern, state="gas" if state == "gas" else "solid")
