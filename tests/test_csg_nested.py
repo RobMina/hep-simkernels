@@ -715,7 +715,11 @@ def nd_step_transport_check(tmp_path):
     ulp = lambda v: np.spacing(np.abs(np.asarray(v, np.float32)))
     for va, vb, scale in ((a[1], b[1], np.linalg.norm(hi - lo)), (a[2], b[2], tp)):
         tol = 64 * ulp(scale) if dprec.SINGLE else 1e-6
-        assert np.all(np.abs(va - vb) <= tol), np.max(np.abs(va - vb) / tol)
+        r = np.abs(va - vb) / tol
+        i = int(np.argmax(r))
+        assert np.all(r <= 1), (f"lane {i}: {float(r[i]):.3g} x tol; nav {float(va[i])!r} pieces {float(vb[i])!r}, "
+                                f"p0 {float(tp[i]):.6g}, end |p| {float(a[2][i])!r}, path {float(a[1][i])!r}, "
+                                f"stopped {bool(a[3][i])}, segments {int(np.sum(a[0][0] == i))}")
     assert np.all(a[2] < tp) and np.any(a[3]) and not np.all(a[3])       # losses, some range out, some cross
     from hepsimkernels.device import audit
     st = TJ.StepTransport(None, mats, lo, hi, step=100.0, batch_size=64, navigator=dn)

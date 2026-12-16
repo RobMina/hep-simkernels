@@ -34,7 +34,7 @@ it to transport_jax.StepTransport(navigator=csg_jax.DeviceNestedNavigator(nest))
 
 ``read_gdml(path, envelopes)`` selects the named envelope volumes of a GDML file and every non-void material volume
 placed under them, and reads the materials they use (GDMLMaterial: composition, density and mean excitation from the
-GDML, with Z and A from its isotopes). The envelope names and any check on them (how many, which ones) belong to the
+GDML, with Z and A from its isotopes, and the density-effect parameters Geant4 gives them, g4ionis). The envelope names and any check on them (how many, which ones) belong to the
 experiment that calls it.
 """
 from dataclasses import dataclass, field
@@ -92,7 +92,9 @@ def gdml_material(ref, nodes):
     """GDMLMaterial of the GDML material ``ref``; ``nodes`` maps every name of the <materials> block to its element.
     Compositions are flattened to elements by mass fraction (nested materials allowed); Z and A come from the
     isotopes (abundance-weighted A) or the element's <atom>. A material given by Z and <atom> is one element, keyed
-    by the material's name."""
+    by the material's name. State, temperature and pressure as Geant4 reads them (a state left out: gas up to 10
+    mg/cm3, else solid; T in K, P in pascal or atmosphere), and the density-effect parameters Geant4 then gives the
+    material (g4ionis.parameters with the MEE)."""
     def atom(e):
         a = e.find('atom')
         if a is not None:
@@ -131,8 +133,17 @@ def gdml_material(ref, nodes):
     values = [rho, excitation, *fractions.values(), *np.asarray(list(elements.values())).ravel()]
     if not np.all(np.isfinite(values)) or min(values) <= 0:
         raise ValueError(f'invalid GDML material: {ref}')
-    return GDMLMaterial(_strip(ref), rho, excitation, fractions,
-                        state=e.get('state', 'solid'), elements=elements)
+    from . import g4ionis
+    from .gdml import GAS_THRESHOLD, _UNIT_P_ATM, _UNIT_T
+    state = e.get('state')
+    if state not in ('solid', 'liquid', 'gas'):
+        state = 'solid' if rho > GAS_THRESHOLD else 'gas'
+    t, p = e.find('T'), e.find('P')
+    temp = float(t.get('value')) * _UNIT_T[t.get('unit', 'K')] if t is not None else g4ionis.NTP_TEMPERATURE
+    pres = float(p.get('value')) * _UNIT_P_ATM[p.get('unit', 'pascal')] if p is not None else 1.0
+    _, stern = g4ionis.parameters(_strip(ref), rho, fractions, excitation, state, elements, temp, pres)
+    return GDMLMaterial(_strip(ref), rho, excitation, fractions, sternheimer=stern,
+                        state='gas' if state == 'gas' else 'solid', elements=elements)
 
 
 _ANGLE_UNITS = {'deg': 'deg', 'degree': 'deg', 'rad': 'rad', 'radian': 'rad'}
