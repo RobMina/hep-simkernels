@@ -155,15 +155,23 @@ class StepTransport:
     sampler: per-slice Urban sampler for slab_loss (default eloss_jax.sample_loss).
     grid: the steps' column through an x-z grid of pieces (world_jax.column_grid, cost follows the pieces near each
     step) instead of every piece (world_jax.column); None: the grid above GRID_MIN pieces. The straight-line
-    line_material always uses every piece."""
+    line_material always uses every piece.
+    navigator: in place of pieces (give pieces=None), a device navigator with ``names`` (its material keys) and
+    ``column_moments(o, d, length)`` -> (length, int s ds, int s^2 ds) [n, len(names)], e.g. csg_jax.
+    DeviceNestedNavigator for exact nested GDML volumes; the steps' and line_material's columns come from it."""
 
     GRID_MIN = 64
 
     def __init__(self, pieces, mats, lo, hi, step=500.0, batch_size=8192, seg_cap=None, max_iter=400,
-                 radiative=True, sampler=None, grid=None):
+                 radiative=True, sampler=None, grid=None, navigator=None):
         if batch_size < 1 or step <= 0:
             raise ValueError("batch_size and step must be positive")
-        if pieces is not None and len(pieces):
+        self.navigator = navigator
+        if navigator is not None:
+            if pieces is not None and len(pieces):
+                raise ValueError("step transport: give pieces or a navigator, not both")
+            self.world, self.names = None, list(navigator.names)
+        elif pieces is not None and len(pieces):
             self.world, self.names = WJ.pack(pieces)
         else:
             self.world, self.names = None, []
@@ -191,6 +199,8 @@ class StepTransport:
     # -- device programs -------------------------------------------------------------------------------------------
 
     def _column(self, world, o, d, length, dense=False):
+        if self.navigator is not None:
+            return self.navigator.column_moments(o, d, length)
         if self.world is None:
             z = jnp.zeros((len(o), 0), dprec.float_of(o))
             return z, z, z

@@ -18,8 +18,10 @@ Cut planes of cutTubes are ignored, polycone sections are tubes from their small
 world.signed_local). Unsupported solids return None and are counted as skipped.
 
 `subtree_pieces` flattens placed volumes into global pieces labelled 'volume|material' (volume: the leaf name, no
-pointer suffix or copy indices), each daughter subtracted from a non-vacuum mother, so mother minus daughters is exact.
-Vacuum materials (a regular expression, by default world.signed_subtree's) make no pieces.
+pointer suffix or copy indices), each daughter subtracted from a non-vacuum mother, so mother minus daughters is exact
+up to the polygons of round solids. Vacuum materials (a regular expression, by default world.signed_subtree's) make
+no pieces. For nests where round surfaces must stay exact, see hepsimkernels.csg (read_gdml_nested, NestedNavigator;
+its docstring says which path to use when).
 
 G4Regions: `region_of_volumes` assigns each volume the nearest ancestor whose name is one of the region roots (the
 caller's list: the logical volumes its Geant4 application makes regions of), else the world's default region.

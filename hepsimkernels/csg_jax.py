@@ -1,5 +1,9 @@
 """Device (JAX) twin of hepsimkernels.csg: envelope membership and exact straight-chord material columns.
 
+DeviceNestedNavigator(csg.NestedNavigator) is the twin of the nested navigator (innermost volume, own-region columns
+and moments, next boundary; StepTransport's ``navigator``), and NestedExactDevice the twin of csg.NestedExact for
+navigator_jax's exact model; they are described at their classes.
+
 DeviceNavigator(csg.Navigator) gives ``inside(x)`` and ``columns(x0, x1)`` / ``columns_d(x0, delta)`` -> (N, M) mm per
 material (M = the navigator's materials, in order), traceable inside jax.jit or dprec.jit. Plain full-phi tubes are
 computed together analytically (outer minus inner disk interval on the z slab, no sort); every other solid splits its
@@ -24,7 +28,7 @@ import jax.numpy as jnp
 from jax import lax
 
 from . import precision as dprec
-from .csg import BOOLEANS, FULL_PHI
+from .csg import BOOLEANS, CLASSIFY_MM, FULL_PHI
 
 jax.config.update("jax_enable_x64", True)
 dprec.register(__name__)
@@ -255,4 +259,195 @@ class DeviceNavigator:
             per = lax.cond(jnp.sum(anyc) <= kb, bucket, every, None)
         for k, (_, m, _, _) in enumerate(local):
             out = out.at[:, m].add(per[:, k])
+        return out
+
+
+# ---------------------------------------------------------------- nested material volumes (csg.NestedNavigator)
+
+def chord_intervals(s, o, d, snap=None):
+    """The intervals of generic_length for the chords o + u d, u in [0, 1], through one solid (local frame): (start
+    c [N, k], end nxt [N, k], valid [N, k], inside [N, k]); each distinct root opens an interval that ends at the next
+    larger root, classified by its midpoint. snap [N]: surface roots below it are moved to 0, the chord's ends are kept
+    (as csg.NestedNavigator.next_boundary)."""
+    n = o.shape[0]
+    dt = o.dtype
+    roots = cuts(s, o, d)
+    if snap is not None:                     # surface roots only: the chord's end stays, however short the chord
+        roots = jnp.where(roots < snap[:, None], 0.0, roots)
+    c = jnp.clip(jnp.concatenate([jnp.zeros((n, 1), dt), roots, jnp.ones((n, 1), dt)], axis=1), 0, 1)
+    k = c.shape[1]
+    ci, cj = c[:, :, None], c[:, None, :]
+    nxt = jnp.min(jnp.where(cj > ci, cj, 2.0), axis=2)
+    earlier = np.arange(k)[None, :] < np.arange(k)[:, None]          # [i, j]: j < i
+    first = ~jnp.any((cj == ci) & earlier[None], axis=2)
+    valid = first & (nxt <= 1.0)
+    mid = jnp.where(valid, 0.5 * (c + nxt), 0.0)
+    p = o[:, None, :] + mid[:, :, None] * d[:, None, :]
+    return c, nxt, valid, contains(s, p.reshape(-1, 3)).reshape(mid.shape)
+
+
+class DeviceNestedNavigator:
+    """Device twin of csg.NestedNavigator: inside(x) (as DeviceNavigator), locate(x) -> [N] labels, columns(x0, x1) /
+    columns_d(x0, delta) -> [N, M] mm per material (M = the navigator's materials, in order), volume_columns_d(x0,
+    delta, moments) -> [N, V] own regions, column_moments(o, d, length) -> (length, int s ds, int s^2 ds) [N, M] of the
+    segments o + s d, s in [0, length] (transport_jax.StepTransport's column), next_boundary(x, u, smax, push) ->
+    (label, distance). Plain JAX functions of their arrays (jax.jit / dprec.jit them), no host callbacks; they compute
+    in the floating dtype of the positions, as DeviceNavigator.
+
+    Every volume, plain tubes included, goes through the interval search of generic_length: k surface roots cost (N, k,
+    k) per lane and volume, on every lane (lanes whose chord box misses a volume's box get zero there). Right for nests
+    of tens of volumes; the own-region lengths are differences of whole-solid lengths, so in float32 a thin wall
+    crossed on a long chord carries ~1e-7 of the chord as rounding."""
+
+    inside = DeviceNavigator.inside
+
+    def __init__(self, nested):
+        self.names = list(nested.materials)
+        self.labels = list(nested.labels)
+        self.envelopes = list(nested.envelopes)
+        self.volumes = [(s, R, t, *s.bounds()) for s, R, t, *_ in nested.volumes]
+        self.parent = np.asarray(nested.parent, np.int64)
+        self.material_index = np.asarray(nested.material_index, np.int64)
+        n = len(self.volumes)
+        self.score = np.asarray(nested.depth, np.int64) * n + np.arange(1, n + 1)
+
+    def _local(self, x0, delta):
+        """Per volume: the chord in its frame and whether its box meets the chord's box."""
+        dt = x0.dtype
+        out = []
+        for s, R, t, lo, hi in self.volumes:
+            R = _c(R, dt)
+            o, d = _mm(x0 - _c(t, dt), R), _mm(delta, R)
+            out.append((s, o, d, jnp.all((jnp.maximum(o, o + d) >= _c(lo - 1e-9, dt))
+                                         & (jnp.minimum(o, o + d) <= _c(hi + 1e-9, dt)), axis=1)))
+        return out
+
+    def _pick(self, inside, n):
+        """[N] label of the deepest volume holding each point (inside: [N] per volume, ancestors applied)."""
+        if not inside:
+            return jnp.zeros(n, jnp.int64)
+        score = jnp.where(jnp.stack(inside, axis=1), self.score[None], 0)
+        return jnp.where(jnp.max(score, axis=1) > 0, jnp.argmax(score, axis=1) + 1, 0)
+
+    def locate(self, x):
+        """[N] label of the innermost volume holding each point (0: none)."""
+        x = jnp.asarray(x, _float(x))
+        dt = x.dtype
+        inside = []
+        for (s, R, t, _, _), p in zip(self.volumes, self.parent):
+            c = contains(s, _mm(x - _c(t, dt), _c(R, dt)))
+            inside.append(c & inside[p] if p >= 0 else c)
+        return self._pick(inside, x.shape[0])
+
+    def volume_columns_d(self, x0, delta, moments=False):
+        """[N, V] straight-chord length [mm] in each volume's own region, of the chord from x0 along the increment
+        delta; moments=True: (length, int s ds, int s^2 ds), s [mm] from x0, each [N, V] (csg.NestedNavigator.
+        volume_columns)."""
+        dt = _float(x0, delta)
+        x0, delta = jnp.asarray(x0, dt), jnp.asarray(delta, dt)
+        n = x0.shape[0]
+        length = jnp.linalg.norm(delta, axis=1)
+        per = [[] for _ in range(3 if moments else 1)]
+        for s, o, d, cand in self._local(x0, delta):
+            c, nxt, valid, mask = chord_intervals(s, o, d)
+            w = valid & mask & cand[:, None]
+            vals = [length * jnp.sum(jnp.where(w, nxt - c, 0.0), axis=1)]
+            if moments:
+                vals += [length ** 2 * jnp.sum(jnp.where(w, nxt * nxt - c * c, 0.0), axis=1) / 2,
+                         length ** 3 * jnp.sum(jnp.where(w, nxt ** 3 - c ** 3, 0.0), axis=1) / 3]
+            for acc, v in zip(per, vals):
+                acc.append(v)
+        if not self.volumes:
+            z = jnp.zeros((n, 0), dt)
+            return (z, z, z) if moments else z
+        out = []
+        for acc in per:
+            full = jnp.stack(acc, axis=1)
+            own = full
+            for i, p in enumerate(self.parent):
+                if p >= 0:
+                    own = own.at[:, p].add(-full[:, i])
+            out.append(own)
+        out[0] = jnp.maximum(out[0], 0.0)
+        out[1:] = [jnp.where(out[0] > 0, m, 0.0) for m in out[1:]]
+        return tuple(out) if moments else out[0]
+
+    def _per_material(self, own):
+        out = jnp.zeros((own.shape[0], len(self.names)), own.dtype)
+        for i, m in enumerate(self.material_index[1:]):
+            if m >= 0:
+                out = out.at[:, m].add(own[:, i])
+        return out
+
+    def columns(self, x0, x1):
+        """(N, M) straight-chord material lengths from x0 to x1 (columns_d of the increment x1 - x0)."""
+        return self.columns_d(x0, x1 - x0)
+
+    def columns_d(self, x0, delta):
+        """(N, M) straight-chord material lengths of the chord from x0 along the increment delta."""
+        return self._per_material(self.volume_columns_d(x0, delta))
+
+    def column_moments(self, o, d, length):
+        """(length, int s ds, int s^2 ds) [N, M] per material of the segments o + s d, s in [0, length] (d unit), as
+        world_jax.column(..., moments=True)."""
+        dt = _float(o, d, length)
+        o, d, length = jnp.asarray(o, dt), jnp.asarray(d, dt), jnp.asarray(length, dt)
+        return tuple(self._per_material(m) for m in self.volume_columns_d(o, d * length[:, None], moments=True))
+
+    def next_boundary(self, x, u, smax, push=None):
+        """(label [N], distance [N]) as csg.NestedNavigator.next_boundary: the volume a step from x along the unit
+        directions u enters and the distance to its own region's first boundary, at most smax (mm, scalar or [N]);
+        roots nearer than push (default 16 ulps of max(1, |x|_inf) in the positions' dtype) count as at x, and a
+        step shorter than max(4 push, csg.CLASSIFY_MM) takes the label of a chord that long."""
+        dt = _float(x, u)
+        x, u = jnp.asarray(x, dt), jnp.asarray(u, dt)
+        n = x.shape[0]
+        smax = jnp.broadcast_to(jnp.asarray(smax, dt), (n,))
+        if push is None:
+            push = 16 * jnp.finfo(dt).eps * jnp.maximum(1.0, jnp.max(jnp.abs(x), axis=1))
+        push = jnp.broadcast_to(jnp.asarray(push, dt), (n,))
+        delta = u * jnp.maximum(smax, jnp.maximum(4 * push, _c(CLASSIFY_MM, dt)))[:, None]  # short steps: longer chord
+        length = jnp.linalg.norm(delta, axis=1)
+        snap = push / jnp.where(length > 0, length, 1.0)
+        inside, enter, leave = [], [], []
+        for (s, o, d, cand), p in zip(self._local(x, delta), self.parent):
+            c, _, valid, mask = chord_intervals(s, o, d, snap)
+            first_in = jnp.min(jnp.where(valid & mask, c, _INF), axis=1)
+            first_out = jnp.min(jnp.where(valid & ~mask, c, _INF), axis=1)
+            a = cand & (first_in <= 0)
+            inside.append(a & inside[p] if p >= 0 else a)
+            enter.append(jnp.where(cand, first_in, _INF))
+            leave.append(jnp.where(cand, first_out, 0.0))
+        label = self._pick(inside, n)
+        if not self.volumes:
+            return label, smax
+        cur = label - 1
+        leave, enter = jnp.stack(leave, axis=1), jnp.stack(enter, axis=1)
+        out = jnp.where(label > 0, jnp.take_along_axis(leave, jnp.maximum(cur, 0)[:, None], axis=1)[:, 0], _INF)
+        out = jnp.minimum(out, jnp.min(jnp.where(self.parent[None] == cur[:, None], enter, _INF), axis=1))
+        return label, jnp.minimum(jnp.minimum(out, 1.0) * length, smax)
+
+
+class NestedExactDevice:
+    """Device twin of csg.NestedExact for navigator_jax.DeviceNavigator(..., exact_device=NestedExactDevice): the
+    factory signature (exact, origin, cell, shape, reach, dtype) of navigator_jax; the grid arguments are not needed
+    (every chord is resolved whole) and the computation follows the dtype of the positions."""
+
+    def __init__(self, exact, origin=None, cell=None, shape=None, reach=None, dtype=None):
+        self.nav = DeviceNestedNavigator(exact.nested)
+        self.label_layer = np.asarray(exact.label_layer, np.int64)
+        self.volume_key = np.asarray(exact.volume_key, np.int64)
+        self.n_keys = len(exact.keys)
+
+    def locate_layer(self, x):
+        """[N] 1 + the key index of the volume at x (0: none, or a void volume)."""
+        return jnp.asarray(self.label_layer)[self.nav.locate(x)]
+
+    def layer_columns(self, x0, x1):
+        """[N, len(keys)] own-region lengths [mm] per key along the chords x0 -> x1."""
+        own = self.nav.volume_columns_d(x0, x1 - x0)
+        out = jnp.zeros((own.shape[0], self.n_keys), own.dtype)
+        for i, k in enumerate(self.volume_key):
+            if k >= 0:
+                out = out.at[:, k].add(own[:, i])
         return out
