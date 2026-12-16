@@ -354,3 +354,95 @@ def test_material_without_table_takes_geant4s_parameters():
     w = _by_atoms({"C": 1, "H": 2}, HM.ELEMENTS)
     ch2 = HM.Material("CH2plain", 0.94, GI.mean_excitation_eV(w), w)
     assert ch2.density_params() == GI.density_effect(0.94, w, ch2.I_eV)
+
+
+# Geant4 11.4.0, materials built in code by mass fraction (NIST elements), then SetMeanExcitationEnergy(MEE): Mu2e's
+# dominant-element alloys (their MEE is the elements' own I: no shift), NIST's G4_CONCRETE by name, a gas
+ZA = dict(NIST, Mn=(25, 54.938045), Zn=(30, 65.38), Mg=(12, 24.305), Cu=(29, 63.546), Na=(11, 22.98977),
+          K=(19, 39.0983), Ca=(20, 40.078))
+SET_MEE_MASS = [
+    ("MildSteel", 7.86, {"Mn": 0.01, "Si": 0.0025, "C": 0.0025, "Fe": 0.985}, "solid", 284.511116716604,
+     (4.292879586, -0.0008135677926, 3.153486432, 0.1468, 2.9632, 0.12)),
+    ("Al7075", 2.81, {"Al": 0.903, "Zn": 0.056, "Mg": 0.025, "Cu": 0.016}, "solid", 173.678276646971,
+     (4.199196851, 0.1620482823, 3.003948282, 0.08024, 3.6345, 0.12)),
+    ("Al6061", 2.70, {"Al": 0.98, "Mg": 0.01, "Si": 0.006, "Fe": 0.004}, "solid", 166.28607227249,
+     (4.239129561, 0.1707195602, 3.01261956, 0.08024, 3.6345, 0.12)),
+    ("G4_CONCRETE", 2.3, {"H": 0.01, "C": 0.001, "O": 0.529107, "Na": 0.016, "Mg": 0.002, "Al": 0.033872,
+                          "Si": 0.337021, "K": 0.013, "Ca": 0.044, "Fe": 0.014}, "solid", 135.2,
+     (3.9464, 0.1301, 3.0466, 0.07515613109, 3.5467, 0)),
+    ("ArCO2gas", 0.001696, {"Ar": 0.784, "O": 0.157, "C": 0.059}, "gas", 158.62,
+     (11.56448812, 2.000020203, 4.000020203, 0.2942568384, 3, 0)),
+]
+
+
+@pytest.mark.parametrize("name,rho,w,state,mee,want", SET_MEE_MASS, ids=[r[0] for r in SET_MEE_MASS])
+def test_set_mean_excitation_energy_by_mass(name, rho, w, state, mee, want):
+    """Dominant-element alloys with an MEE keep the dominant element's density-corrected entry (Al7075's C is pure
+    aluminium's, not 1 + 2 ln(I / E_p)); a NIST name takes its entry; a gas keeps its X0 step and shifts. The same
+    through materials.Material's default."""
+    from hepsimkernels import materials as HM
+    i, params = GI.parameters(name, rho, w, mee, state, ZA)
+    assert i == mee
+    _check(params, want)
+    saved = dict(HM.ELEMENTS)
+    try:
+        HM.ELEMENTS.update(ZA)
+        _check(HM.Material(name, rho, mee, w, state="gas" if state == "gas" else "solid").density_params(), want)
+    finally:
+        HM.ELEMENTS.clear()
+        HM.ELEMENTS.update(saved)
+
+
+CSG_GDML = """<gdml><materials>
+<element Z="1" name="H0x1"><atom unit="g/mole" value="1.00794"/></element>
+<element Z="8" name="O0x2"><atom unit="g/mole" value="15.9994"/></element>
+<element Z="18" name="Ar0x3"><atom unit="g/mole" value="39.948"/></element>
+<element Z="26" name="Fe0x4"><atom unit="g/mole" value="55.845"/></element>
+<element Z="14" name="Si0x5"><atom unit="g/mole" value="28.0855"/></element>
+<material name="G4_WATER0x10" state="liquid"><MEE unit="eV" value="78"/><D unit="g/cm3" value="1"/>
+  <fraction n="0.111894" ref="H0x1"/><fraction n="0.888106" ref="O0x2"/></material>
+<material name="FeMEE3000x11" state="solid"><MEE unit="eV" value="300"/><D unit="g/cm3" value="7"/>
+  <fraction n="1" ref="Fe0x4"/></material>
+<material name="SiMEE1800x12"><MEE unit="eV" value="180"/><D unit="g/cm3" value="2.33"/>
+  <fraction n="1" ref="Si0x5"/></material>
+<material name="ArGasP2MEE0x13" state="gas"><T unit="K" value="293.15"/><P unit="atmosphere" value="2"/>
+  <MEE unit="eV" value="200"/><D unit="g/cm3" value="0.00332"/><fraction n="1" ref="Ar0x3"/></material>
+<material name="ArThin0x14"><MEE unit="eV" value="188"/><D unit="g/cm3" value="0.0099"/>
+  <fraction n="1" ref="Ar0x3"/></material>
+</materials></gdml>"""
+
+
+def test_csg_gdml_material_as_geant4():
+    """csg's GDML materials: name entries (suffix stripped), element entries shifted to the MEE, a gas's T and P, and a
+    material without a state taken as a gas below 10 mg/cm3."""
+    import xml.etree.ElementTree as ET
+
+    from hepsimkernels import csg
+    nodes = {e.get("name"): e for e in ET.fromstring(CSG_GDML).find("materials")}
+    m = {k: csg.gdml_material(k, nodes) for k in nodes if nodes[k].tag == "material"}
+    by = {v.name: v for v in m.values()}
+    _check(by["G4_WATER"].density_params(), MEE_G4["G4_WATER"][1])
+    _check(by["FeMEE300"].density_params(), MEE_G4["FeMEE300"][1])
+    _check(by["SiMEE180"].density_params(), MEE_G4["SiMEE180"][1])
+    _check(by["ArGasP2MEE"].density_params(), MEE_G4["ArGasP2MEE"][1])
+    assert by["ArGasP2MEE"].state == "gas" and by["ArThin"].state == "gas" and by["FeMEE300"].state == "solid"
+    _check(by["ArThin"].density_params(), GDML_G4["ArBelow10mg"][2])     # I 188 = the elements' own: no shift
+
+
+def test_material_beyond_z98_keeps_sternheimer_1971():
+    from dataclasses import replace
+
+    from hepsimkernels import materials as HM
+    saved = dict(HM.ELEMENTS)
+    try:
+        HM.ELEMENTS["Cf"] = (98, 251.0)
+        HM.ELEMENTS["Es"] = (99, 252.0)
+        es = HM.Material("Es", 8.8, 980.0, {"Es": 1.0})
+        assert es.density_params() == replace(es, density_model="sternheimer1971").density_params()
+        cf = HM.Material("Cf", 15.1, 966.0, {"Cf": 1.0})
+        assert cf.density_params() == GI.parameters("Cf", 15.1, {"Cf": 1.0}, 966.0, "solid", HM.ELEMENTS)[1]
+        with pytest.raises(ValueError):
+            GI.parameters("Es", 8.8, {"Es": 1.0}, 980.0, "solid", HM.ELEMENTS)
+    finally:
+        HM.ELEMENTS.clear()
+        HM.ELEMENTS.update(saved)

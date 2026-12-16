@@ -63,13 +63,16 @@ class Material:
         a material of this name, composition and density with I_eV as its MEE (g4ionis.parameters: by-name or element
         entries, or Sternheimer 1971 at the elements' I, then shifted to I_eV; the gas taken at 293.15 K and 1 atm);
         "sternheimer1971": Sternheimer 1971 at I_eV, solid branch or the gas branch for state "gas" (the default before
-        g4ionis.parameters; Geant4 would use the entries and the shift)."""
+        g4ionis.parameters; Geant4 would use the entries and the shift). A material with an element beyond Z = 98
+        (no NIST I in g4ionis) gets the latter either way. The name is looked up as given (no 0x... suffix)."""
         if self.sternheimer:
             return self.sternheimer
         if self.density_model == "geant4":
             from . import g4ionis
-            return g4ionis.parameters(self.name, self.rho, self.fractions, self.I_eV, self.state,
-                                      getattr(self, "elements", None) or ELEMENTS)[1]
+            za = getattr(self, "elements", None) or ELEMENTS
+            if all(int(round(za[e][0])) in g4ionis.ELEMENT_DATA for e in self.fractions):
+                return g4ionis.parameters(self.name, self.rho, self.fractions, self.I_eV, self.state, za)[1]
+            # an element beyond g4ionis' Z = 1..98: Sternheimer 1971 at I_eV, as before
         if self.density_model != "sternheimer1971":
             raise ValueError(f"density_model: 'geant4' or 'sternheimer1971', got {self.density_model!r}")
         hbarc_mm = 197.3269804e-12            # MeV mm
