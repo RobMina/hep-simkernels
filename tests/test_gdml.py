@@ -329,7 +329,8 @@ ENRICHED = """<gdml><materials>
 
 def test_enriched_elements_keep_their_mass(tmp_path):
     """An element whose A is more than ENRICHED_TOL from the table's for its Z keeps its own symbol and A (also one
-    named like a table symbol); a natural one takes the table's symbol; a material without MEE is left out."""
+    named like a table symbol); a natural one takes the table's symbol; a material without MEE gets Geant4's I and
+    density effect (test_g4ionis checks their values), or is left out with missing_mee="skip"."""
     p = tmp_path / "e.gdml"
     p.write_text(ENRICHED)
     m, added = G.gdml_materials(p)
@@ -339,4 +340,5 @@ def test_enriched_elements_keep_their_mass(tmp_path):
     for k in added:
         assert added[k][0] == 5.0 and added[k][1] == pytest.approx(a)
     assert m["Enriched"].fractions == pytest.approx({"B10Enriched": 0.5, f"B_A{a:.4f}": 0.5})
-    assert "NoMee" not in m
+    assert m["NoMee"].I_eV == pytest.approx(76.0) and m["NoMee"].fractions == {"B": 1.0}
+    assert "NoMee" not in G.gdml_materials(p, missing_mee="skip")[0]
