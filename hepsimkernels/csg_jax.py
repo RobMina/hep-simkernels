@@ -201,7 +201,8 @@ class DeviceNavigator:
         def disk(r):
             disc = b * b - a * (c0 - r * r)
             moving = a > 1e-30
-            root = jnp.sqrt(jnp.maximum(disc, 0.0))
+            pos = disc > 0                   # zero-safe derivative, as in cuts
+            root = jnp.where(pos, jnp.sqrt(jnp.where(pos, disc, 1.0)), 0.0)
             # an axial chord is inside the disk for c0 < r^2 (half-open shells [rmin, rmax), as csg.Solid.contains)
             s0 = jnp.where(moving, (-b - root) / jnp.where(moving, a, 1.0), jnp.where(c0 < r * r, -big, big))
             s1 = jnp.where(moving, (-b + root) / jnp.where(moving, a, 1.0), jnp.where(c0 < r * r, big, -big))
