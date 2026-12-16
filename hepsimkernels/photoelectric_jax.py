@@ -110,14 +110,16 @@ def vector_value(tab, v, e):
     start = tab.v_start[v]
     count = tab.v_count[v]
     vx = tab.vx
-    lo = jnp.zeros_like(count)
-    hi = count
-    for _ in range(int(np.ceil(np.log2(vx.shape[0] + 1))) + 1):    # lower bound of e in the vector's nodes
+    def halve(_, c):                                                 # lower bound of e in the vector's nodes
+        lo, hi = c
         mid = (lo + hi) // 2
         xm = vx[start + jnp.minimum(mid, count - 1)].astype(dt)
         live = lo < hi
         go = live & (xm < e)
-        lo, hi = jnp.where(go, mid + 1, lo), jnp.where(live & ~go, mid, hi)
+        return jnp.where(go, mid + 1, lo), jnp.where(live & ~go, mid, hi)
+
+    # a rolled loop: unrolled, these dependent gathers made XLA's CPU compile run for minutes under JAX >= 0.11
+    lo, _ = lax.fori_loop(0, int(np.ceil(np.log2(vx.shape[0] + 1))) + 1, halve, (jnp.zeros_like(count), count))
     i = start + jnp.clip(lo - 1, 0, count - 2)
     x1 = vx[i].astype(dt)
     x2 = vx[i + 1].astype(dt)
