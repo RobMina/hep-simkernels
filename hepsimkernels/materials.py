@@ -73,7 +73,7 @@ class Material:
             if all(int(round(za[e][0])) in g4ionis.ELEMENT_DATA for e in self.fractions):
                 return g4ionis.parameters(self.name, self.rho, self.fractions, self.I_eV, self.state, za)[1]
             # an element beyond g4ionis' Z = 1..98: Sternheimer 1971 at I_eV, as before
-        if self.density_model != "sternheimer1971":
+        if self.density_model not in ("geant4", "sternheimer1971"):
             raise ValueError(f"density_model: 'geant4' or 'sternheimer1971', got {self.density_model!r}")
         hbarc_mm = 197.3269804e-12            # MeV mm
         re_mm = 2.8179403262e-12
