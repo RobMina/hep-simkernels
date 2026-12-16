@@ -1,8 +1,8 @@
 """Device (JAX) twin of hepsimkernels.csg: envelope membership and exact straight-chord material columns.
 
 DeviceNestedNavigator(csg.NestedNavigator) is the twin of the nested navigator (innermost volume, own-region columns
-and moments, next boundary; StepTransport's ``navigator``), and NestedExactDevice the twin of csg.NestedExact for
-navigator_jax's exact model; they are described at their classes.
+and moments, next boundary; StepTransport's ``navigator``; box dimensions as traced parameters, for gradients), and
+NestedExactDevice the twin of csg.NestedExact for navigator_jax's exact model; they are described at their classes.
 
 DeviceNavigator(csg.Navigator) gives ``inside(x)`` and ``columns(x0, x1)`` / ``columns_d(x0, delta)`` -> (N, M) mm per
 material (M = the navigator's materials, in order), traceable inside jax.jit or dprec.jit. Plain full-phi tubes are
@@ -264,14 +264,27 @@ class DeviceNavigator:
 
 # ---------------------------------------------------------------- nested material volumes (csg.NestedNavigator)
 
-def chord_intervals(s, o, d, snap=None):
+def _box_contains(normals, offsets, p):
+    """contains of a box given as face normals [6, 3] (host) and offsets [6] (traced): n . p <= offset (+ the 1e-10 mm
+    of csg.Solid.contains)."""
+    return jnp.all(_mm(p, _c(normals.T, p.dtype)) <= offsets + 1e-10, axis=1)
+
+
+def _box_cuts(normals, offsets, o, d):
+    """cuts of a box given as face normals [6, 3] and offsets [6]: (N, 6) chord parameters of its faces."""
+    n = _c(normals.T, o.dtype)
+    return _ratio(offsets - _mm(o, n), _mm(d, n))
+
+
+def chord_intervals(s, o, d, snap=None, box=None):
     """The intervals of generic_length for the chords o + u d, u in [0, 1], through one solid (local frame): (start
     c [N, k], end nxt [N, k], valid [N, k], inside [N, k]); each distinct root opens an interval that ends at the next
     larger root, classified by its midpoint. snap [N]: surface roots below it are moved to 0, the chord's ends are kept
-    (as csg.NestedNavigator.next_boundary)."""
+    (as csg.NestedNavigator.next_boundary). box: (normals [6, 3], offsets [6]) in place of the box solid s's own
+    planes (DeviceNestedNavigator's box parameters)."""
     n = o.shape[0]
     dt = o.dtype
-    roots = cuts(s, o, d)
+    roots = cuts(s, o, d) if box is None else _box_cuts(*box, o, d)
     if snap is not None:                     # surface roots only: the chord's end stays, however short the chord
         roots = jnp.where(roots < snap[:, None], 0.0, roots)
     c = jnp.clip(jnp.concatenate([jnp.zeros((n, 1), dt), roots, jnp.ones((n, 1), dt)], axis=1), 0, 1)
@@ -282,8 +295,8 @@ def chord_intervals(s, o, d, snap=None):
     first = ~jnp.any((cj == ci) & earlier[None], axis=2)
     valid = first & (nxt <= 1.0)
     mid = jnp.where(valid, 0.5 * (c + nxt), 0.0)
-    p = o[:, None, :] + mid[:, :, None] * d[:, None, :]
-    return c, nxt, valid, contains(s, p.reshape(-1, 3)).reshape(mid.shape)
+    p = (o[:, None, :] + mid[:, :, None] * d[:, None, :]).reshape(-1, 3)
+    return c, nxt, valid, (contains(s, p) if box is None else _box_contains(*box, p)).reshape(mid.shape)
 
 
 class DeviceNestedNavigator:
@@ -293,6 +306,16 @@ class DeviceNestedNavigator:
     segments o + s d, s in [0, length] (transport_jax.StepTransport's column), next_boundary(x, u, smax, push) ->
     (label, distance). Plain JAX functions of their arrays (jax.jit / dprec.jit them), no host callbacks; they compute
     in the floating dtype of the positions, as DeviceNavigator.
+
+    Box parameters: the volumes whose solid is a box (``box_volumes``, volume indices) can take their dimensions as
+    arrays, so that jax.grad of a column length or a boundary distance with respect to a wall thickness or position
+    works. ``box_params()`` gives the pytree {"half": [B, 3] half-widths, "t": [B, 3] global centres} (mm, rows in
+    box_volumes order) as read; every method takes ``params=`` such a pytree (traced or not; None: the geometry as
+    read, by the same code). A box keeps its rotation and its daughters keep their own placements, so moving or
+    resizing a box moves no other volume: the caller keeps the nest free of overlaps (Geant4's rule, which the
+    mother-minus-daughter labelling assumes). Lengths and distances are piecewise linear in the parameters: the
+    gradient is exact between the kinks (a chord end, an edge or corner of a solid crossing a chord end) and is one
+    side's value on them.
 
     Every volume, plain tubes included, goes through the interval search of generic_length: k surface roots cost (N, k,
     k) per lane and volume, on every lane (lanes whose chord box misses a volume's box get zero there). Right for nests
@@ -310,16 +333,44 @@ class DeviceNestedNavigator:
         self.material_index = np.asarray(nested.material_index, np.int64)
         n = len(self.volumes)
         self.score = np.asarray(nested.depth, np.int64) * n + np.arange(1, n + 1)
+        self.box_volumes = [i for i, (s, *_) in enumerate(self.volumes) if s.tag == "box"]
+        self._box_row = {i: j for j, i in enumerate(self.box_volumes)}
+        self._box_faces = {}                       # volume -> (face normals [6, 3], axis of each face's offset [6])
+        for i in self.box_volumes:
+            q = np.concatenate(self.volumes[i][0].planes)
+            self._box_faces[i] = (q[:, :3], np.argmax(np.abs(q[:, :3]), axis=1))
 
-    def _local(self, x0, delta):
-        """Per volume: the chord in its frame and whether its box meets the chord's box."""
-        dt = x0.dtype
+    def box_params(self):
+        """{"half": [B, 3], "t": [B, 3]} (mm, float64) of the box volumes (box_volumes order), as read."""
+        half = [self.volumes[i][4] for i in self.box_volumes]
+        t = [self.volumes[i][2] for i in self.box_volumes]
+        return {"half": np.asarray(half, float).reshape(-1, 3), "t": np.asarray(t, float).reshape(-1, 3)}
+
+    def _geometry(self, dt, params):
+        """Per volume (solid, R, t, lo, hi, box) in the dtype dt: the placement, the local box widened by 1e-9 mm
+        (the chord box test) and box = (normals, offsets) for a box given by params (None: the solid's own planes)."""
+        if params is not None:
+            half, cen = jnp.asarray(params["half"], dt), jnp.asarray(params["t"], dt)
+            if half.shape != (len(self.box_volumes), 3) or cen.shape != half.shape:
+                raise ValueError(f"box params: half and t must be [{len(self.box_volumes)}, 3]")
         out = []
-        for s, R, t, lo, hi in self.volumes:
-            R = _c(R, dt)
-            o, d = _mm(x0 - _c(t, dt), R), _mm(delta, R)
-            out.append((s, o, d, jnp.all((jnp.maximum(o, o + d) >= _c(lo - 1e-9, dt))
-                                         & (jnp.minimum(o, o + d) <= _c(hi + 1e-9, dt)), axis=1)))
+        for i, (s, R, t, lo, hi) in enumerate(self.volumes):
+            j = None if params is None else self._box_row.get(i)
+            if j is None:
+                out.append((s, _c(R, dt), _c(t, dt), _c(lo - 1e-9, dt), _c(hi + 1e-9, dt), None))
+            else:
+                normals, axis = self._box_faces[i]
+                h = half[j]
+                out.append((s, _c(R, dt), cen[j], -h - 1e-9, h + 1e-9, (normals, h[axis])))
+        return out
+
+    def _local(self, x0, delta, params=None):
+        """Per volume: (solid, chord origin and increment in its frame, whether its box meets the chord's box, box)."""
+        out = []
+        for s, R, t, lo, hi, box in self._geometry(x0.dtype, params):
+            o, d = _mm(x0 - t, R), _mm(delta, R)
+            out.append((s, o, d, jnp.all((jnp.maximum(o, o + d) >= lo) & (jnp.minimum(o, o + d) <= hi), axis=1),
+                        box))
         return out
 
     def _pick(self, inside, n):
@@ -329,17 +380,17 @@ class DeviceNestedNavigator:
         score = jnp.where(jnp.stack(inside, axis=1), self.score[None], 0)
         return jnp.where(jnp.max(score, axis=1) > 0, jnp.argmax(score, axis=1) + 1, 0)
 
-    def locate(self, x):
+    def locate(self, x, params=None):
         """[N] label of the innermost volume holding each point (0: none)."""
         x = jnp.asarray(x, _float(x))
-        dt = x.dtype
         inside = []
-        for (s, R, t, _, _), p in zip(self.volumes, self.parent):
-            c = contains(s, _mm(x - _c(t, dt), _c(R, dt)))
+        for (s, R, t, _, _, box), p in zip(self._geometry(x.dtype, params), self.parent):
+            q = _mm(x - t, R)
+            c = contains(s, q) if box is None else _box_contains(*box, q)
             inside.append(c & inside[p] if p >= 0 else c)
         return self._pick(inside, x.shape[0])
 
-    def volume_columns_d(self, x0, delta, moments=False):
+    def volume_columns_d(self, x0, delta, moments=False, params=None):
         """[N, V] straight-chord length [mm] in each volume's own region, of the chord from x0 along the increment
         delta; moments=True: (length, int s ds, int s^2 ds), s [mm] from x0, each [N, V] (csg.NestedNavigator.
         volume_columns)."""
@@ -348,8 +399,8 @@ class DeviceNestedNavigator:
         n = x0.shape[0]
         length = jnp.linalg.norm(delta, axis=1)
         per = [[] for _ in range(3 if moments else 1)]
-        for s, o, d, cand in self._local(x0, delta):
-            c, nxt, valid, mask = chord_intervals(s, o, d)
+        for s, o, d, cand, box in self._local(x0, delta, params):
+            c, nxt, valid, mask = chord_intervals(s, o, d, box=box)
             w = valid & mask & cand[:, None]
             vals = [length * jnp.sum(jnp.where(w, nxt - c, 0.0), axis=1)]
             if moments:
@@ -379,22 +430,23 @@ class DeviceNestedNavigator:
                 out = out.at[:, m].add(own[:, i])
         return out
 
-    def columns(self, x0, x1):
+    def columns(self, x0, x1, params=None):
         """(N, M) straight-chord material lengths from x0 to x1 (columns_d of the increment x1 - x0)."""
-        return self.columns_d(x0, x1 - x0)
+        return self.columns_d(x0, x1 - x0, params)
 
-    def columns_d(self, x0, delta):
+    def columns_d(self, x0, delta, params=None):
         """(N, M) straight-chord material lengths of the chord from x0 along the increment delta."""
-        return self._per_material(self.volume_columns_d(x0, delta))
+        return self._per_material(self.volume_columns_d(x0, delta, params=params))
 
-    def column_moments(self, o, d, length):
+    def column_moments(self, o, d, length, params=None):
         """(length, int s ds, int s^2 ds) [N, M] per material of the segments o + s d, s in [0, length] (d unit), as
         world_jax.column(..., moments=True)."""
         dt = _float(o, d, length)
         o, d, length = jnp.asarray(o, dt), jnp.asarray(d, dt), jnp.asarray(length, dt)
-        return tuple(self._per_material(m) for m in self.volume_columns_d(o, d * length[:, None], moments=True))
+        return tuple(self._per_material(m)
+                     for m in self.volume_columns_d(o, d * length[:, None], moments=True, params=params))
 
-    def next_boundary(self, x, u, smax, push=None):
+    def next_boundary(self, x, u, smax, push=None, params=None):
         """(label [N], distance [N]) as csg.NestedNavigator.next_boundary: the volume a step from x along the unit
         directions u enters and the distance to its own region's first boundary, at most smax (mm, scalar or [N]);
         roots nearer than push (default 16 ulps of max(1, |x|_inf) in the positions' dtype) count as at x, and a
@@ -410,8 +462,8 @@ class DeviceNestedNavigator:
         length = jnp.linalg.norm(delta, axis=1)
         snap = push / jnp.where(length > 0, length, 1.0)
         inside, enter, leave = [], [], []
-        for (s, o, d, cand), p in zip(self._local(x, delta), self.parent):
-            c, _, valid, mask = chord_intervals(s, o, d, snap)
+        for (s, o, d, cand, box), p in zip(self._local(x, delta, params), self.parent):
+            c, _, valid, mask = chord_intervals(s, o, d, snap, box)
             first_in = jnp.min(jnp.where(valid & mask, c, _INF), axis=1)
             first_out = jnp.min(jnp.where(valid & ~mask, c, _INF), axis=1)
             a = cand & (first_in <= 0)
