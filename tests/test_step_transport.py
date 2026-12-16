@@ -332,7 +332,9 @@ def per_track(seg, dist, pc, stopped, order=None):
 
 def track_fate_check(rtol):
     """run(ids=...): a track's fate (stopped, segment count) and numbers do not depend on the batch size, on the
-    order of the tracks or on its batch's other tracks; other ids, other numbers; equal ids, equal numbers."""
+    order of the tracks or on its batch's other tracks (here to rtol: the slab world's dense columns round alike at
+    every batch shape); other ids, other numbers; equal ids, equal numbers; the batch streams of the same seed are
+    other numbers too."""
     ps = slab_world((EM.CONCRETE_MARS, -1800.0, -1000.0), (EM.MILD_STEEL, -2600.0, -2400.0))
     mats = mats_of(EM.CONCRETE_MARS, EM.MILD_STEEL)
     o, d, p = spread(700, 12)
@@ -340,7 +342,7 @@ def track_fate_check(rtol):
     ids = np.arange(n) * 7 + 3
     from hepsimkernels import transport_jax as TJ
     run = lambda b, order: TJ.StepTransport(ps, mats, LO, HI, step=300.0, batch_size=b).run(
-        o[order], d[order], p[order], 21, first_batch=5, ids=ids[order])
+        o[order], d[order], p[order], 21, ids=ids[order])
     base = per_track(*run(64, np.arange(n)))
     assert 0.1 < base[0].mean() < 0.9                                       # some stop, some cross
     perm = np.random.default_rng(3).permutation(n)
@@ -358,6 +360,8 @@ def track_fate_check(rtol):
     twin = TJ.StepTransport(ps, mats, LO, HI, step=300.0, batch_size=64).run(
         np.r_[o[:1], o[:1]], np.r_[d[:1], d[:1]], np.r_[p[:1], p[:1]], 21, ids=np.r_[ids[:1], ids[:1]])
     assert twin[1][0] == twin[1][1] and twin[2][0] == twin[2][1]
+    batch = TJ.StepTransport(ps, mats, LO, HI, step=300.0, batch_size=64).run(o, d, p, 21)
+    assert np.mean(batch[1] != base[2]) > 0.5                               # apart from the batch streams
 
 
 def test_device_track_keys_fate_is_batch_independent():
@@ -370,9 +374,16 @@ def test_device_track_keys_are_checked():
     ps = slab_world((EM.CONCRETE_MARS, -1800.0, -1000.0))
     st = _device(ps, mats_of(EM.CONCRETE_MARS), step=300.0, batch_size=64)
     o, d, p = spread(10, 1)
-    for bad in (np.arange(9), -np.arange(10), np.arange(10) + 2.0 ** 32, np.arange(10) * 1.0):
+    for bad in (np.arange(9), -np.arange(10), np.arange(10, dtype=np.int64) + 2 ** 32,
+                np.arange(10, dtype=np.uint64) + 2 ** 32, np.arange(10) * 1.0):
         with pytest.raises(ValueError, match="ids"):
             st.run(o, d, p, 1, ids=bad)
+    with pytest.raises(ValueError, match="first_batch"):
+        st.run(o, d, p, 1, first_batch=2, ids=np.arange(10))
+    seg, dist, _, _ = st.run(o[:0], d[:0], p[:0], 1, ids=[])                 # no tracks: any empty ids
+    assert len(dist) == 0 and len(seg[0]) == 0
+    np.testing.assert_array_equal(st.run(o, d, p, 1, ids=np.arange(10, dtype=np.uint32) + (2 ** 32 - 10))[1],
+                                  st.run(o, d, p, 1, ids=np.arange(10, dtype=np.int64) + (2 ** 32 - 10))[1])
 
 
 FLOAT32_CHECK = r'''
