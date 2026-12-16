@@ -118,9 +118,12 @@ def test_field_none_is_the_straight_transport():
 
 
 def test_log_mean():
-    a, b = np.array([1000.0, 500.0, 3.0, 7.0]), np.array([900.0, 499.9999999, 1.0, 7.0])
-    ref = np.where(a == b, a, (a - b) / np.log(a / np.where(a == b, 1.0, b)))
-    np.testing.assert_allclose(T._log_mean(a, b), ref, rtol=1e-9)
+    a, b = np.array([1000.0, 900.0, 3.0]), np.array([900.0, 1000.0, 1.0])
+    np.testing.assert_allclose(T._log_mean(a, b), (a - b) / np.log(a / b), rtol=1e-13)
+    # close values: log(a / b) cancels there, so the reference is (2 sqrt(ab) + (a + b) / 2) / 3, the log mean to
+    # fourth order in (a - b) / b
+    a, b = np.array([500.0, 1.0, 2000.0]), np.array([499.9999999, 1.0 + 3e-9, 2000.0 * (1 - 1e-5)])
+    np.testing.assert_allclose(T._log_mean(a, b), (2 * np.sqrt(a * b) + (a + b) / 2) / 3, rtol=1e-14)
     assert T._log_mean(np.array([7.0]), np.array([7.0]))[0] == 7.0
 
 
