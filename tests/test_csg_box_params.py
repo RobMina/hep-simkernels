@@ -201,8 +201,9 @@ FLUSH = [
     ("Argon", "LAr", ("box", 560, 460, 660), (10, 0, 0), None, "Cage"),
     ("Slab", "Iron", ("box", 100, 20, 300), (0, -200, 0), (0, 20, 0), "Argon"),
 ]
-FLUSH_PARAMS = [("Cage", "half", 0), ("Cage", "half", 2), ("Argon", "half", 1), ("Slab", "half", 1),
-                ("Slab", "t", 0), ("Det", "t", 2)]
+FLUSH_PARAMS = [("Argon", "half", 1), ("Slab", "half", 1), ("Slab", "t", 0)]
+# parameters of the flush pair: any change of them is a kink on the chords crossing the flush faces
+FLUSH_KINKS = [("Cage", "half", 0), ("Cage", "half", 2), ("Det", "half", 1), ("Det", "t", 2)]
 
 
 def _resized(nest, halves):
@@ -271,10 +272,9 @@ def test_rotated_and_flush_boxes(flush, tmp_path, dt, axis_aligned):
 @pytest.mark.parametrize("dt", DTYPES)
 @pytest.mark.parametrize("axis_aligned", [False, True])
 @pytest.mark.parametrize("name,key,k", FLUSH_PARAMS)
-def test_rotated_and_flush_gradients_equal_finite_differences(flush, dt, axis_aligned, name, key, k):
-    """Column and boundary-distance gradients in the rotated, flush nest (the flush cage's half-widths included:
-    the lengths stay linear across flush, as a daughter's solid is subtracted whole), random and axis-aligned
-    directions."""
+def test_rotated_gradients_equal_finite_differences(flush, dt, axis_aligned, name, key, k):
+    """Column and boundary-distance gradients in the rotated nest: boxes inside a rotated box, a rotated box, random
+    and axis-aligned directions."""
     nav, dn = flush
     j = rows(nav, dn)[name]
     p = {kk: jnp.asarray(v, dt) for kk, v in dn.box_params().items()}
@@ -284,6 +284,43 @@ def test_rotated_and_flush_gradients_equal_finite_differences(flush, dt, axis_al
               jax.jit(lambda q: dn.next_boundary(a, u, 2500.0, params=q)[1])):
         linear, moving = _fd_check(f, p, j, key, k, FD[dt])
         assert linear > 0.9 and moving >= 5, (linear, moving)
+
+
+def _kink_check(f, p, j, key, k, fd):
+    """At a kink in params[key][j, k] (a flush pair of faces): jax.jacfwd of f equals the left or the right one-sided
+    difference, or their mean, on the lanes linear on each side over 2 h; returns (the fraction of such lanes, the
+    number whose two sides differ)."""
+    g = np.asarray(jax.jacfwd(lambda e: f(_shifted(p, j, key, k, e)))(jnp.zeros((), p["half"].dtype)), float)
+    h = fd["h"]
+    fm2, fm, f0, fp, fp2 = (np.asarray(f(_shifted(p, j, key, k, e)), float) for e in (-2 * h, -h, 0.0, h, 2 * h))
+    flat = lambda v: v.reshape(len(v), -1)
+    side = (np.abs(f0 - 2 * fm + fm2) <= fd["lin"]) & (np.abs(fp2 - 2 * fp + f0) <= fd["lin"])
+    lane = np.all(flat(side), axis=1)
+    gl, gr = (f0 - fm) / h, (fp - f0) / h
+    close = lambda a, b: np.abs(a - b) <= fd["atol"] + fd["rtol"] * np.abs(b)
+    ok = close(g, gl) | close(g, gr) | close(g, 0.5 * (gl + gr))
+    bad = lane & ~np.all(flat(ok), axis=1)
+    assert not bad.any(), (np.flatnonzero(bad)[:5], flat(g)[bad][:3], flat(gl)[bad][:3], flat(gr)[bad][:3])
+    kinked = lane & np.any(flat(np.abs(gl - gr) > 0.1), axis=1)
+    return lane.mean(), int(kinked.sum())
+
+
+@pytest.mark.parametrize("dt", DTYPES)
+@pytest.mark.parametrize("axis_aligned", [False, True])
+@pytest.mark.parametrize("name,key,k", FLUSH_KINKS)
+def test_flush_gradients_are_one_sided_differences(flush, dt, axis_aligned, name, key, k):
+    """The cage flush with its mother on every face: growing the cage or shrinking the mother makes them overlap, so
+    every chord crossing a flush face has a kink there. The gradient is then one side's derivative or, at an exact
+    tie, the mean of the two (csg_jax.DeviceNestedNavigator); away from the flush faces, the finite difference."""
+    nav, dn = flush
+    j = rows(nav, dn)[name]
+    p = {kk: jnp.asarray(v, dt) for kk, v in dn.box_params().items()}
+    a, delta = (jnp.asarray(v, dt) for v in flush_chords(3000, 22, axis_aligned))
+    u = jnp.asarray(T.unit(np.asarray(delta, float)), dt)
+    linear, kinked = _kink_check(jax.jit(lambda q: dn.columns_d(a, delta, params=q)), p, j, key, k, FD[dt])
+    assert linear > 0.9 and kinked >= 5, (linear, kinked)            # the columns do cross the kink
+    linear, _ = _kink_check(jax.jit(lambda q: dn.next_boundary(a, u, 2500.0, params=q)[1]), p, j, key, k, FD[dt])
+    assert linear > 0.9, linear
 
 
 @pytest.mark.parametrize("dt", DTYPES)
