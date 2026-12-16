@@ -112,6 +112,7 @@ its own copy:
 | `device.compile_cache` | `enable`, `describe`: the JAX persistent compilation cache for every compile |
 | `device.budget` | `memory_budget`, `batch_bounds`: whole-event batches sized from the device's free memory |
 | `device.lanes` | `run_resident`: the resident lane pool (refill, compaction into power-of-two buckets, an optional pre-compiled bucket ladder, a tail chunk for small buckets); `rank_fit`, `gather` |
+| `device.masked` | `apply_masked`: a lane-wise function (e.g. a keyed rejection sampler) on the masked lanes only, gathered into fixed slots and looped over chunks so no lane is dropped; each lane gets what a full-width evaluation gives it |
 | `device.hoist` | `hoist`: device tables passed as operands instead of compiled constants |
 | `device.csr` | `prepare`, `layout`, `block`: complete variable-length groups expanded in fixed blocks, never truncated |
 | `device.rng` | `key_from`; `DeviceRandom`, `ReplayRandom`, `RecordRandom` for device-versus-reference replay; `poisson_chunks`, `gamma_kept`: `jax.random.poisson` / `gamma` bit for bit in less work on CPU; `splitmix64`, `row_keys`, `name_salts`, `counters`, `keyed_uniform`, `keyed_normal`: keyed counter streams, one code for NumPy and JAX, so an item draws the same numbers in any batch, subset or order (native precision: 53-bit float64 or 24-bit float32 uniforms, default the device float) |
