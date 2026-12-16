@@ -164,7 +164,17 @@ def walk(lat, x, u, length, dt, max_steps=400):
             out[name] += np.where(live & (m == i), d, 0.0)
         x = (x + u * d[:, None]).astype(dt)
         left = np.where(live, left - d, 0).astype(dt)
-    raise AssertionError("lines not done after max_steps")
+    raise AssertionError("lines not done after max_steps:\n" + stuck(lat, x, u, left))
+
+
+def stuck(lat, x, u, left):
+    """The lanes still going, for the failure message: position, direction, what is left, and one more step."""
+    i = np.flatnonzero(left > 0)[:6]
+    flat, label, d = (np.asarray(v) for v in lat.next_boundary(x[i], u[i], np.maximum(left[i], 1e-3)))
+    ijk, _, _ = lat.cell(x[i], u[i])
+    return "\n".join(f"lane {k}: x {x[k].tolist()!r} u {u[k].tolist()!r} left {float(left[k])!r} -> cell "
+                     f"{np.asarray(ijk)[n].tolist()} flat {flat[n]} label {lat.labels[label[n]]} d {float(d[n])!r}"
+                     for n, k in enumerate(i)) + f"\n({int(np.sum(left > 0))} lanes going)"
 
 
 @pytest.mark.parametrize("which,dt", [("host", np.float64), ("device", np.float64), ("device", np.float32)])
@@ -336,8 +346,9 @@ def test_device_stepping_loop_in_while_loop(filled, dt):
         cols = jnp.zeros((x.shape[0], n_mat), x.dtype)
         return jax.lax.while_loop(cond, body, (x, left, cols, 0))
 
-    _, left, cols, it = run(jnp.asarray(x0, dt), jnp.asarray(u, dt), jnp.asarray(length, dt))
-    assert int(it) < 400 and not np.any(np.asarray(left) > 0)
+    xe, left, cols, it = run(jnp.asarray(x0, dt), jnp.asarray(u, dt), jnp.asarray(length, dt))
+    left = np.asarray(left)
+    assert int(it) < 400 and not np.any(left > 0), stuck(lat, np.asarray(xe), np.asarray(u, dt), left)
     xs = np.asarray(np.asarray(x0, dt), float)
     want = full[dt].columns(xs, xs + u * length[:, None])
     got = {m: np.asarray(cols[:, i], float) for i, m in enumerate(cell.materials)}
@@ -386,7 +397,7 @@ def test_distance_tangents_equal_finite_differences(filled):
     # on a cell face, and snapped onto it from within push: the step's tangent, not half of it or none (the clip to
     # the cell box carries no derivative)
     xf = jnp.asarray([FILL_ORIGIN + [500.0, 0, 0], FILL_ORIGIN + [500.0 - 1e-12, 0, 0], FILL_ORIGIN + [500.0, 0, 0]])
-    uf = jnp.asarray([[1.0, 0, 0], [1.0, 0, 0], T.unit(np.array([1.0, 0.0, 1.0]))])
+    uf = jnp.asarray([[1.0, 0, 0], [1.0, 0, 0], T.unit(np.array([[1.0, 0.0, 1.0]]))[0]])
     d0, tan = jax.jvp(lambda a: lat.next_boundary(a, uf, 5000.0)[2], (xf,), (jnp.asarray([[1.0, 0, 0]] * 3),))
     np.testing.assert_allclose(np.asarray(d0)[:2], 980.0, atol=1e-9)        # across the next cell to its wall
     np.testing.assert_allclose(np.asarray(tan), [-1.0, -1.0, -np.sqrt(2)], rtol=1e-12)
