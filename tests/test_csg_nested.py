@@ -736,33 +736,44 @@ def nd_step_transport_check(tmp_path):
     to = np.c_[CRYO_C[0] + rng.uniform(-900, 900, n), np.full(n, 1150.0), CRYO_C[2] + rng.uniform(-1300, 1300, n)]
     td = unit(np.c_[rng.normal(0, 0.1, n), -np.ones(n), rng.normal(0, 0.1, n)])
     tp = rng.uniform(300.0, 3000.0, n)
-    # float32: mean losses and no radiative draws. The two geometries round each face crossing a few float32 ulps
-    # apart, so their step columns differ by that much; a sampled loss turns an occasional such difference into a
-    # whole collision (a Poisson count or a radiative draw whose uniform falls between the two means), a jump no ulp
-    # tolerance bounds. With mean losses the |p| difference follows the column differences, but for the slicing,
-    # range-straggling and stop thresholds, which two runs this close rarely straddle. float64 keeps the sampled
-    # physics: its columns differ by ~1e-12 mm, so a uniform landing between two counts is negligibly rare.
+    # float32: mean losses and no radiative draws. The two transports' positions and step columns differ by float32
+    # rounding, and a sampled loss could turn such a difference into a whole collision (a Poisson count or a radiative
+    # draw whose uniform falls between the two means), a jump no rounding bound covers. With mean losses the |p|
+    # difference follows the column differences (but for the slicing, range-straggling and stop thresholds, which
+    # two runs this close rarely straddle). float64 keeps the sampled physics: its columns differ by ~1e-12 mm.
     kw = dict(step=100.0, batch_size=256, sampler=mean_loss if dprec.SINGLE else None, radiative=not dprec.SINGLE)
     a = TJ.StepTransport(None, mats, lo, hi, navigator=dn, **kw).run(to, td, tp, 7)
     with pytest.raises(ValueError, match="not both"):
         TJ.StepTransport(ps, mats, lo, hi, navigator=dn)
     b = TJ.StepTransport(ps, mats, lo, hi, **kw).run(to, td, tp, 7)
-    # every lane: same stopped flag and segment count; path [mm] and |p| [MeV/c] at the end within 1e-6 in float64,
-    # and in float32 within 64 float32 ulps of the scale the arithmetic ran at: the transport box diagonal for the
-    # path, the lane's initial |p| for the momentum (the two geometries round each face crossing ~2 ulps apart and the
-    # steps carry it on; observed at most 2e-11 in float64; in float32, from the earlier runs with sampled losses, 12.5
-    # ulps for the path and 1.5e-3 MeV/c for |p| on most runs, at most 48 ulps of the smallest initial |p|, 300 MeV/c)
+    # every lane: same stopped flag and segment count; path [mm] and |p| [MeV/c] at the end within 1e-6 in float64.
+    # In float32 the path within 64 ulps of the transport box diagonal (observed 12.5). |p| within 64 ulps of the
+    # lane's initial |p| for the arithmetic, plus the loss over a shift of a material boundary along the path as large
+    # as the path tolerance: (dE/dx)(E/p) of the densest-loss material at the lane's lowest |p| (its end; and p0, for
+    # the relativistic rise) times the path tolerance. The positions of the two transports differ by a few ulps (their
+    # kinks come from moments that round differently), and a face met at incidence |u.n| moves the boundary along the
+    # path by that over |u.n|: a lane grazing the cryostat's steel side wall at |u.n| ~ 0.04 moves it ~25x as far
+    # (seen: ~8 um of steel, 0.013 MeV/c at 155 MeV/c, past the arithmetic term alone).
     np.testing.assert_array_equal(a[3], b[3])
     np.testing.assert_array_equal(np.bincount(a[0][0], minlength=n), np.bincount(b[0][0], minlength=n))
     ulp = lambda v: np.spacing(np.abs(np.asarray(v, np.float32)))
-    for va, vb, scale in ((a[1], b[1], np.linalg.norm(hi - lo)), (a[2], b[2], tp)):
-        tol = 64 * ulp(scale) if dprec.SINGLE else 1e-6
+    if dprec.SINGLE:
+        from hepsimkernels import eloss
+        tol_path = 64 * ulp(np.linalg.norm(hi - lo))
+        rate = lambda p: np.max([eloss.dedx_restricted(m, p, 1e9) * np.hypot(p, eloss.MMU) / np.maximum(p, 1.0)
+                                 for m in mats.values()], axis=0)              # dp/ds [MeV/c per mm], mean loss
+        pend = np.minimum(a[2], b[2])
+        tol_p = 64 * ulp(tp) + np.maximum(rate(np.where(a[3], tp, pend)), rate(tp)) * tol_path
+    else:
+        tol_path = tol_p = 1e-6
+    for va, vb, tol in ((a[1], b[1], tol_path), (a[2], b[2], tol_p)):
         r = np.abs(va - vb) / tol
         i = int(np.argmax(r))
         assert np.all(r <= 1), (f"lane {i}: {float(r[i]):.3g} x tol; nav {float(va[i])!r} pieces {float(vb[i])!r}, "
                                 f"p0 {float(tp[i]):.6g}, end |p| {float(a[2][i])!r}, path {float(a[1][i])!r}, "
                                 f"stopped {bool(a[3][i])}, segments {int(np.sum(a[0][0] == i))}, "
-                                f"lanes past tol {int(np.sum(r > 1))}\n" + nd_lane_report_or_error(i, a, b, nv, dn, world))
+                                f"lanes past tol {int(np.sum(r > 1))}\n"
+                                + nd_lane_report_or_error(i, a, b, nv, dn, world))
     assert np.all(a[2] < tp) and np.any(a[3]) and not np.all(a[3])       # losses, some range out, some cross
     from hepsimkernels.device import audit
     st = TJ.StepTransport(None, mats, lo, hi, step=100.0, batch_size=64, navigator=dn)
