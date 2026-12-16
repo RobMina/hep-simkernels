@@ -2,7 +2,8 @@
 
 Sources:
   * composition, density and mean excitation energy I: Geant4's NIST material database (G4NistMaterialBuilder);
-  * Sternheimer density-effect parameters: G4DensityEffectData.cc (NIST materials by name);
+  * Sternheimer density-effect parameters: G4DensityEffectData.cc (NIST materials by name); a material given without
+    them gets what Geant4 computes for it (g4ionis.parameters, Material.density_model);
   * Birks constant: G4EmSaturation::InitialiseG4materials (only G4_POLYSTYRENE has one: 0.07943 mm/MeV);
   * Urban fluctuation parameters: G4IonisParamMat::ComputeFluctModel (from Zeff and I).
 Electron densities are computed here from the composition (electrons per volume = rho N_A sum_i w_i Z_i / A_i).
@@ -42,6 +43,7 @@ class Material:
     birks_mm_per_MeV: float = 0.0
     cuts_e_MeV: dict = field(default_factory=dict)   # production threshold for delta electrons, by region tag
     state: str = "solid"        # "gas": Geant4's gas branch of the Sternheimer parametrisation (at STP)
+    density_model: str = "geant4"   # without sternheimer: "geant4" (g4ionis) or "sternheimer1971" (the old default)
 
     @cached_property
     def zeff(self):
@@ -57,11 +59,19 @@ class Material:
 
     @cached_property
     def _density_params(self):
-        """(C, X0, X1, a, m, delta0): the NIST table when given, else Sternheimer 1971
-        (G4IonisParamMat::ComputeDensityEffectParameters): solid branch, or the gas branch for state "gas" (no
-        pressure/temperature correction: the gas is taken at STP)."""
+        """(C, X0, X1, a, m, delta0): the table when given; else, density_model "geant4" (default), what Geant4 gives
+        a material of this name, composition and density with I_eV as its MEE (g4ionis.parameters: by-name or element
+        entries, or Sternheimer 1971 at the elements' I, then shifted to I_eV; the gas taken at 293.15 K and 1 atm);
+        "sternheimer1971": Sternheimer 1971 at I_eV, solid branch or the gas branch for state "gas" (the default before
+        g4ionis.parameters; Geant4 would use the entries and the shift)."""
         if self.sternheimer:
             return self.sternheimer
+        if self.density_model == "geant4":
+            from . import g4ionis
+            return g4ionis.parameters(self.name, self.rho, self.fractions, self.I_eV, self.state,
+                                      getattr(self, "elements", None) or ELEMENTS)[1]
+        if self.density_model != "sternheimer1971":
+            raise ValueError(f"density_model: 'geant4' or 'sternheimer1971', got {self.density_model!r}")
         hbarc_mm = 197.3269804e-12            # MeV mm
         re_mm = 2.8179403262e-12
         e_plasma = np.sqrt(4 * np.pi * hbarc_mm ** 2 * re_mm * self.electron_density_per_mm3)   # MeV
