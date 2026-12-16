@@ -314,8 +314,8 @@ class DeviceNestedNavigator:
     read, by the same code). A box keeps its rotation and its daughters keep their own placements, so moving or
     resizing a box moves no other volume: the caller keeps the nest free of overlaps (Geant4's rule, which the
     mother-minus-daughter labelling assumes). Lengths and distances are piecewise linear in the parameters: the
-    gradient is exact between the kinks (a chord end, an edge or corner of a solid crossing a chord end) and is one
-    side's value on them.
+    gradient is exact between the kinks (a chord end, an edge or corner of a solid crossing a chord end); on a kink
+    it is one side's value or, at an exact tie, the mean of the two.
 
     Every volume, plain tubes included, goes through the interval search of generic_length: k surface roots cost (N, k,
     k) per lane and volume, on every lane (lanes whose chord box misses a volume's box get zero there). Right for nests

@@ -149,7 +149,8 @@ def test_column_gradients_equal_finite_differences(nest, dt, name, key, k):
     f = jax.jit(lambda q: dn.columns_d(a, delta, params=q))
     linear, moving = _fd_check(f, p, j, key, k, FD[dt])
     assert linear > 0.9 and moving >= 5, (linear, moving)        # most lanes linear over +-h, the gradient not idle
-    # and the moments (StepTransport's column)
+    # and the moments (StepTransport's column): polynomial in the parameters, so lanes where they curve over +-h
+    # (steep crossings) count as not linear and are left out
     length = jnp.linalg.norm(delta, axis=1)
     u = delta / length[:, None]
     scale = jnp.array([1.0, 3e3, 1e7], dt)                     # each moment of order 1e3 at chords of ~3 m
@@ -164,7 +165,7 @@ def test_boundary_distance_gradients_equal_finite_differences(nest, dt, name, ke
     nav, dn = nest
     j = rows(nav, dn)[name]
     p = {kk: jnp.asarray(v, dt) for kk, v in dn.box_params().items()}
-    a, delta = chords(3000, 4)
+    a, delta = chords(6000, 4)                                  # more lanes: few points sit by the small boxes
     a, u = jnp.asarray(a, dt), jnp.asarray(T.unit(delta), dt)
     f = jax.jit(lambda q: dn.next_boundary(a, u, 3000.0, params=q)[1])
     labels = [np.asarray(dn.next_boundary(a, u, 3000.0, params=_shifted(p, j, key, k, e))[0])
