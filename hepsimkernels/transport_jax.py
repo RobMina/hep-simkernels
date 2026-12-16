@@ -2,10 +2,11 @@
 rules, and transport.step_transport (stepping through a world of convex pieces, straight or in a magnetic field) on
 the device.
 
-Physics follows transport.py; RNG streams differ (jax.random keys folded per batch, step and material), the
-distributions do not. step_transport runs as one jitted program per fixed-shape batch: every lane takes the same
-number of steps (lanes that left the box or stopped are masked), and each lane's polyline segments go to a
-fixed-capacity buffer that the host compacts. Float32 and float64 follow hepsimkernels.precision.
+Physics follows transport.py; RNG streams differ (jax.random keys folded per batch, step and material, or per
+track with StepTransport.run(ids=...): then a track draws the same random numbers whatever its batch, and its result
+agrees to rounding), the distributions do not. step_transport runs as one jitted program per fixed-shape batch:
+every lane takes the same number of steps (lanes that left the box or stopped are masked), and each lane's polyline
+segments go to a fixed-capacity buffer that the host compacts. Float32 and float64 follow hepsimkernels.precision.
 """
 from functools import partial
 
@@ -28,6 +29,32 @@ RAD_FOLD = 0x52414401      # radiative stream of a slab: fold_in(slab key, RAD_F
 MSC_FOLD = 0x4D534301      # scattering stream of a step: fold_in(step key, MSC_FOLD)
 DELTA_FOLD = 0x444C5401    # delta rays of a slice: fold_in(slice key, DELTA_FOLD)
 TAIL_FOLD = 0x5441494C     # single-scattering tail of an arc: fold_in(arc key, TAIL_FOLD), split per lane
+TRACK_FOLD = 0x54524B01    # per-track streams: fold_in(fold_in(key(seed), TRACK_FOLD), id), apart from batch keys
+
+# the track keys of a batch's ids (one compiled program for every run)
+_track_keys = jax.jit(jax.vmap(jax.random.fold_in, (None, 0)))
+
+
+def _lane_keys(key, p):
+    """True when key holds one key per lane of p (a typed key array shaped like p, or raw keys [*p.shape, 2])."""
+    return RJ._per_lane_keys(key, p)
+
+
+def _fold(key, data, p):
+    """fold_in(key, data) of one key, or of each lane's key (_lane_keys)."""
+    if _lane_keys(key, p):
+        return jax.vmap(jax.random.fold_in, (0, None))(key, data)
+    return jax.random.fold_in(key, data)
+
+
+def _per_lane(fn, key, *lanes):
+    """fn(key, *lanes) with one key for every lane; with one key per lane (_lane_keys), fn on each lane alone
+    (shape-1 slices of the lane arrays, vmapped), so a lane's draws come from its own key whatever the other lanes
+    are."""
+    if not _lane_keys(key, lanes[0]):
+        return fn(key, *lanes)
+    out = jax.vmap(lambda k, *a: fn(k, *(x[None] for x in a)))(key, *lanes)
+    return jax.tree_util.tree_map(lambda x: x[:, 0], out)
 
 
 def p_after(p, loss):
@@ -39,8 +66,9 @@ def p_after(p, loss):
 @partial(dprec.jit, static_argnames=("sampler", "tcut"))
 def slab_loss(key, c, p, length, sampler=None, tcut=1e9):
     """Ionisation part of transport.slab_loss (slicing, stopping and mean-tail rules) with fixed-shape lanes; c a
-    Material or eloss_jax.MatConsts. sampler(key, c, p, step, tcut): the per-slice Urban sampler, eloss_jax.sample_loss
-    by default (a faster execution twin with the same distribution may be passed). Radiative loss: after_ionisation.
+    Material or eloss_jax.MatConsts; key: one key, or one per lane (each lane's slices from its own key).
+    sampler(key, c, p, step, tcut): the per-slice Urban sampler, eloss_jax.sample_loss by default (a faster execution
+    twin with the same distribution may be passed). Radiative loss: after_ionisation.
     tcut [MeV] (static; default 1e9 = no cut, the original program): restricted Urban loss below it and the delta
     rays above it (eloss_jax.delta_sum, stream fold_in(slice key, DELTA_FOLD)), as transport.slab_loss."""
     if not tcut > 0:
@@ -64,11 +92,12 @@ def slab_loss(key, c, p, length, sampler=None, tcut=1e9):
         step = jnp.minimum(left, jnp.maximum(step, fine))
         step = jnp.where(left <= step * 1.0001, left, step)
         step = jnp.where(go, step, 0.)
-        ki = jax.random.fold_in(key, i)
-        dl = sampler(ki, c, pg, step, tcut if cut else 1e9)
+        ki = _fold(key, i, p)
+        dl = _per_lane(lambda k, pp, ss: sampler(k, c, pp, ss, tcut if cut else 1e9), ki, pg, step)
         dl = jnp.where(dl >= tk, (ej.dedx_restricted(c, pg, tcut) if cut else dd) * step, dl)
         if cut:
-            dl = dl + ej.delta_sum(jax.random.fold_in(ki, DELTA_FOLD), c, pg, step, tcut)
+            dl = dl + _per_lane(lambda k, pp, ss: ej.delta_sum(k, c, pp, ss, tcut), _fold(ki, DELTA_FOLD, p), pg,
+                                step)
         return i + 1, left - step, lost + jnp.where(go, dl, 0.)
 
     _, left, lost = lax.while_loop(cond, body, (0, length, jnp.zeros_like(p)))
@@ -185,8 +214,8 @@ class StepTransport:
     (field.FieldBank, field.ToroidalMap, field.UniformRegions; its device twin is passed to the compiled program as an
     argument, so its arrays follow the device float), a device field (field_jax.FieldBank, field_jax.UniformRegions)
     or a callable B(x) on device arrays (compiled in). substep [mm]: the helix arc of each iteration (at most step);
-    ambient: the material of the path not in the world (default air, None = vacuum). delta_cut and tail: as
-    transport.step_transport's (default: transport.DELTA_CUT and the tail on). run() then needs the charge of
+    ambient: the material of the path not in the world (default air, None = vacuum). delta_cut, tail and
+    displacement: as transport.step_transport's (default: transport.DELTA_CUT, the tail and the displacement on). run() then needs the charge of
     every track. One segment per arc (its chord's direction, its path length); seg_cap defaults from the box diagonal
     over the substep, capped at max_iter x ceil(step / substep) + 1.
 
@@ -205,12 +234,13 @@ class StepTransport:
 
     def __init__(self, pieces, mats, lo, hi, step=500.0, batch_size=8192, seg_cap=None, max_iter=400,
                  radiative=True, sampler=None, grid=None, navigator=None, field=None, substep=T.SUBSTEP,
-                 ambient=materials.AIR, delta_cut=None, tail=None):
+                 ambient=materials.AIR, delta_cut=None, tail=None, displacement=None):
         if batch_size < 1 or step <= 0:
             raise ValueError("batch_size and step must be positive")
         if field is None and (substep != T.SUBSTEP or ambient is not materials.AIR or delta_cut is not None
-                              or tail is not None):
-            raise ValueError("step transport: substep, ambient, delta_cut and tail apply only with a field")
+                              or tail is not None or displacement is not None):
+            raise ValueError("step transport: substep, ambient, delta_cut, tail and displacement apply only with a "
+                             "field")
         if field is not None and not (np.isfinite(substep) and substep > 0):
             raise ValueError("substep must be finite and positive [mm]")
         self.navigator = navigator
@@ -239,6 +269,7 @@ class StepTransport:
             cuts = T.delta_cuts(delta_cut, self.names)
             self.cuts = [cuts[m] for m in self.names]
             self.tail = True if tail is None else bool(tail)
+            self.displacement = True if displacement is None else bool(displacement)
             self.tail_c = [T.tail_constants(m) for m in self.mats]
             self.arc_cap = self.max_iter * int(np.ceil(self.step / self.h_sub))
             self.seg_cap = (int(seg_cap) if seg_cap is not None
@@ -308,7 +339,7 @@ class StepTransport:
 
         def step_body(st):
             (i, pos, dirn, pc, dist, xcum, stopped, active, s_start, s_dist, s_p, bufs, nseg, over) = st
-            k = jax.random.fold_in(key, i)
+            k = _fold(key, i, p)
             rem, open_ = box_exit_gap(pos, dirn, lo, hi)
             act = active & (rem > 1e-6) & open_
             L = jnp.where(act, jnp.minimum(rem, self.step), 0.)
@@ -319,7 +350,7 @@ class StepTransport:
             for j in range(M):
                 ln, a1, a2 = m0[:, j], m1[:, j], m2[:, j]
                 hit = (ln > 0) & live
-                kj = jax.random.fold_in(k, j)
+                kj = _fold(k, j, p)
 
                 def mat_step(args, j=j, ln=ln, a1=a1, hit=hit, kj=kj):
                     pc, live, stop_at = args
@@ -331,10 +362,11 @@ class StepTransport:
                     # left out of the slicing (each lane's loss law is unchanged; the loop no longer waits ~90 slices
                     # for the lanes about to stop)
                     li = jnp.where(near, 0., lh)
-                    loss = slab_loss(jax.random.fold_in(kj, 0), self.consts[j], pc, li, self.sampler)
+                    loss = slab_loss(_fold(kj, 0, p), self.consts[j], pc, li, self.sampler)
                     if self.radiative:
-                        loss = RJ.after_ionisation(jax.random.fold_in(kj, RAD_FOLD), rads[j], pc, li, loss)
-                    g = jnp.where(near, jax.random.normal(jax.random.fold_in(kj, 2), pc.shape), 0.)
+                        loss = RJ.after_ionisation(_fold(kj, RAD_FOLD, p), rads[j], pc, li, loss)
+                    g = jnp.where(near, _per_lane(lambda kk, x: jax.random.normal(kk, x.shape), _fold(kj, 2, p),
+                                                  pc), 0.)
                     loss = jnp.where(near, range_loss(tg[j], rg[j], pc, lh, g), loss)
                     out = hit & (loss >= tk0)
                     r = csda_range(tg[j], rg[j], pc) * jnp.maximum(1 + T.RANGE_STRAGGLE * g, 0.)
@@ -366,7 +398,7 @@ class StepTransport:
             xsafe = jnp.where(xs > 0, xs, 1.)
             c1, c2 = s1 / xsafe, s2 / xsafe
             var = highland_var_increment(jnp.sqrt(p_in * jnp.maximum(pc, 1.)), xcum, xcum + xs)
-            dth, dy = msc_sample(jax.random.fold_in(k, MSC_FOLD), var, zero, jnp.maximum(c2 - c1 ** 2, 0.))
+            dth, dy = _per_lane(msc_sample, _fold(k, MSC_FOLD, p), var, zero, jnp.maximum(c2 - c1 ** 2, 0.))
             xcum = jnp.where(sc, xcum + xs, xcum)
             kink = pos + dirn * c1[:, None]
             bufs, nseg, over = append(bufs, nseg, over, sc,
@@ -516,6 +548,8 @@ class StepTransport:
                                      jnp.where(kz > 0, thn, 1.))
                 dth = dth + tt
                 dy = dy + tt * e1[:, None]
+            if not self.displacement:
+                dy = jnp.zeros_like(dy)
             xk, uk = kick(xn, un, dth, dy)
             xn = jnp.where(sc[:, None], xk, xn)
             un = jnp.where(sc[:, None], uk, un)
@@ -563,17 +597,25 @@ class StepTransport:
                 out[k][start:start + m] = res[k][:m]
         return tuple(out)
 
-    def run(self, o, d, p, seed, first_batch=0, charge=None, return_end=False):
+    def run(self, o, d, p, seed, first_batch=0, ids=None, charge=None, return_end=False):
         """step_transport's (segments, path length, |p| at the end, stopped) for tracks o + s d with |p| p; seed: an
         integer (batch i draws from fold_in(key(seed), first_batch + i), so results depend on batch_size; a caller
-        that splits a sample into blocks passes the batches already used as first_batch). charge (scalar or (N,),
-        units of e): required with a field, not accepted without. return_end=True: also the end position and unit
-        direction of each track (transport.step_transport's)."""
+        that splits a sample into blocks passes the batches already used as first_batch).
+        ids: one integer in [0, 2**32) per track, unique over everything drawn with this seed (a caller that splits a
+        sample into blocks passes the sample-wide ids; first_batch must stay 0). Track t then draws only from its own
+        stream (fold_in(fold_in(key(seed), TRACK_FOLD), ids[t])): the same random numbers whatever the batch size,
+        its batch's other tracks or the order of the tracks, so its result agrees to rounding (column sums and
+        matmuls may round differently at another batch shape). Tracks with equal ids draw equal numbers.
+        charge (scalar or (N,), units of e): required with a field, not accepted without; ids are not yet supported
+        with a field. return_end=True: also the end position and unit direction of each track
+        (transport.step_transport's)."""
         if self.field is not None:
+            if ids is not None:
+                raise ValueError("step transport: ids are not yet supported with a field")
             return self._run_field(o, d, p, seed, first_batch, charge, return_end)
         if charge is not None:
             raise ValueError("step transport: charge applies only with a field")
-        out = self._run(o, d, p, seed, first_batch)
+        out = self._run(o, d, p, seed, first_batch, ids)
         return out + T._segment_ends(out[0], len(out[1]), o, d) if return_end else out
 
     def _run_field(self, o, d, p, seed, first_batch, charge, return_end):
@@ -614,12 +656,22 @@ class StepTransport:
         out = (seg, dist, pend, stopped)
         return out + (end, dend) if return_end else out
 
-    def _run(self, o, d, p, seed, first_batch=0):
+    def _run(self, o, d, p, seed, first_batch=0, ids=None):
+        """run() without a field."""
         o, d, p = (np.asarray(a, np.float64) for a in (o, d, p))
         n = len(p)
         if n and (not np.isfinite(o).all() or not np.isfinite(d).all() or not np.isfinite(p).all()):
             raise ValueError("step transport needs finite tracks")
         key = jax.random.key(int(seed) & 0xffffffff)
+        if ids is not None:
+            ids = np.asarray(ids)
+            if ids.shape != (n,) or (n and (not np.issubdtype(ids.dtype, np.integer) or ids.min() < 0
+                                             or ids.max() >= 2 ** 32)):
+                raise ValueError("step transport: ids must be one integer in [0, 2**32) per track")
+            if first_batch:
+                raise ValueError("step transport: first_batch is for batch streams; with ids pass sample-wide ids")
+            ids = ids.astype(np.uint32)
+            tkey = jax.random.fold_in(key, TRACK_FOLD)
         world, tg, rg = self._world_args()
         b = self.batch_size
         dist, pend, stopped = np.zeros(n), np.zeros(n), np.zeros(n, bool)
@@ -629,7 +681,12 @@ class StepTransport:
             ob = np.tile(self.lo - 1.0, (b, 1)); ob[:m] = o[start:start + m]
             db = np.tile([0., -1., 0.], (b, 1)); db[:m] = d[start:start + m]
             pb = np.zeros(b); pb[:m] = p[start:start + m]
-            res = self.kernel(jax.random.fold_in(key, first_batch + i), *dprec.dev((ob, db, pb)), jnp.arange(b) < m,
+            if ids is None:
+                bk = jax.random.fold_in(key, first_batch + i)
+            else:
+                ib = np.zeros(b, np.uint32); ib[:m] = ids[start:start + m]
+                bk = _track_keys(tkey, jnp.asarray(ib))
+            res = self.kernel(bk, *dprec.dev((ob, db, pb)), jnp.arange(b) < m,
                               *dprec.dev((world, tg, rg, self.lo, self.hi)))
             bufs, nseg, dd, pc, st, over, still = dprec.host(jax.device_get(res))
             if bool(over):

@@ -111,7 +111,8 @@ def test_field_none_is_the_straight_transport():
     seg = a[0]
     last = np.r_[seg[0][1:] != seg[0][:-1], True]
     np.testing.assert_array_equal(e[4][seg[0][last]], seg[1][last] + seg[2][last] * seg[3][last][:, None])
-    for kw in (dict(charge=-1.0), dict(substep=5.0), dict(ambient=None), dict(delta_cut=0.5), dict(tail=False)):
+    for kw in (dict(charge=-1.0), dict(substep=5.0), dict(ambient=None), dict(delta_cut=0.5), dict(tail=False),
+               dict(displacement=False)):
         with pytest.raises(ValueError, match="only with a field"):
             T.step_transport(np.random.default_rng(3), column_of(ps), mats, o, d, p, lo, hi, **kw)
     with pytest.raises(ValueError, match="charge"):
@@ -284,7 +285,7 @@ def test_device_field_is_reproducible_and_fails_closed():
     with pytest.raises(RuntimeError, match="still inside"):
         TJ.StepTransport(pieces, mats, lo, hi, batch_size=128, field=tms3(), step=10.0, max_iter=5).run(
             o, d, p, 5, charge=q)
-    for kw in (dict(ambient=None), dict(delta_cut=0.5), dict(tail=True)):
+    for kw in (dict(ambient=None), dict(delta_cut=0.5), dict(tail=True), dict(displacement=False)):
         with pytest.raises(ValueError, match="only with a field"):
             TJ.StepTransport(pieces, mats, lo, hi, **kw)
     with pytest.raises(ValueError, match="only with a field"):
@@ -361,7 +362,8 @@ def _tail_counts(th, theta0, k=5.0):
 
 def test_single_scattering_tail():
     """3 GeV/c through 40 mm iron, no field: the tail adds the single scatters beyond the Gaussian core (counts
-    beyond 5 theta0 against the screened-Rutherford estimate, with the form factor) and leaves the core width; the
+    beyond 5 theta0 against the screened-Rutherford estimate with the form factor, convolved with the core) and leaves
+    the core width; the
     device draws the same tail."""
     ps = W.PieceSet([zbox(FE, 0.0, 40.0)])
     lo, hi = box(40.0)
@@ -378,13 +380,18 @@ def test_single_scattering_tail():
     assert q(out[False]) == pytest.approx(th0, rel=0.06)
     chi = T.chi_c2(FE, 40.0, np.array([P - 25.0]), electrons=False)[0]
     tn = T.theta_nuclear(FE, np.array([P - 25.0]))[0]
-    # projected angle beyond k theta0 from single scatters: rate of space angles above theta with the form factor,
-    # chi_c^2 int 2 / t^3 (1 + t^2/tn^2)^-4 dt, times the fraction of a space angle whose projection exceeds the cut
-    # (integrated numerically over the azimuth)
-    t = np.geomspace(5 * th0, 1.0, 4000)
+    # projected angle beyond 5 theta0 from single scatters above the tail threshold (3.6 theta0 here), each added to
+    # the Gaussian core: rate of space angles t with the form factor, 2 chi_c^2 / t^3 (1 + t^2/tn^2)^-4, times the
+    # probability that t cos(phi) plus the core (plane width theta0) lands beyond 5 theta0, integrated numerically
+    # over t and the azimuth. The core shift matters near the threshold: without it the estimate is 35 % lower.
+    from math import erfc
+    t = np.geomspace(T.tail_threshold(chi, th0), 1.0, 2000)
     rate = 2 * chi / t ** 3 * (1 + (t / tn) ** 2) ** -4
-    frac = np.arccos(np.clip(5 * th0 / t, -1, 1)) * 2 / np.pi
-    expect = n * np.trapezoid(rate * frac, t) if hasattr(np, "trapezoid") else n * np.trapz(rate * frac, t)
+    phi = (np.arange(256) + 0.5) * np.pi / 256
+    xp = np.outer(t, np.cos(phi)) / th0
+    tail = np.frompyfunc(lambda z: 0.5 * erfc(z / np.sqrt(2)), 1, 1)
+    frac = (tail(5 - xp) + tail(5 + xp)).astype(float).mean(axis=1)
+    expect = n * (np.trapezoid(rate * frac, t) if hasattr(np, "trapezoid") else np.trapz(rate * frac, t))
     c0, c1 = _tail_counts(out[False], th0), _tail_counts(out[True], th0)
     assert c0 <= 3, c0
     assert 0.5 * expect < c1 < 2.0 * expect, (c1, expect)
@@ -395,6 +402,32 @@ def test_single_scattering_tail():
     cg = _tail_counts(thx(g[5]), th0)
     assert abs(cg - c1) < 5 * np.sqrt(cg + c1 + 1), (cg, c1)
     assert q(thx(g[5])) == pytest.approx(q(out[True]), rel=0.05)
+
+
+def test_lateral_displacement_switch():
+    """One 41 mm arc through 40 mm iron, no field: with the displacement (default) the exit spread is the PDG slab
+    value theta0 L / sqrt(3); displacement=False leaves the track where the helix ends (x = 0) with the same angle;
+    the device follows."""
+    ps = W.PieceSet([zbox(FE, 0.0, 40.0)])
+    lo, hi = box(40.0)
+    n, P = 4000, 3000.0
+    o, d, p = gun(n, P)
+    th0 = eloss.highland_theta0(np.array([P - 25.0]), 40.0 / eloss.radiation_length_mm(FE))[0]
+    r = {}
+    for disp in (None, False):
+        r[disp] = T.step_transport(np.random.default_rng(7), column_of(ps), {FE.name: FE}, o, d, p, lo, hi,
+                                   field=[0, 0, 0.0], charge=-1.0, substep=50.0, return_end=True, tail=False,
+                                   displacement=disp)
+    assert np.std(r[None][4][:, 0]) == pytest.approx(th0 * 40.0 / np.sqrt(3), rel=0.06)
+    assert np.max(np.abs(r[False][4][:, :2])) < 1e-6     # the exit-face snap moves along the new direction
+    np.testing.assert_allclose(r[False][5], r[None][5], rtol=0, atol=1e-12)
+    pytest.importorskip("jax")
+    from hepsimkernels import transport_jax as TJ
+    g = TJ.StepTransport([zbox(FE, 0.0, 40.0)], {FE.name: FE}, lo, hi, batch_size=1024, seg_cap=8,
+                         field=[0, 0, 0.0], substep=50.0, tail=False, displacement=False).run(
+        o, d, p, 3, charge=-1.0, return_end=True)
+    assert np.max(np.abs(g[4][:, :2])) < 1e-6
+    assert np.std(thx(g[5])) == pytest.approx(np.std(thx(r[False][5])), rel=0.06)
 
 
 def test_device_slab_loss_with_a_delta_cut():

@@ -624,7 +624,8 @@ def tail_constants(mat):
 
 
 def step_transport(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400, radiative=True, field=None,
-                   charge=None, substep=SUBSTEP, ambient=materials.AIR, return_end=False, delta_cut=None, tail=None):
+                   charge=None, substep=SUBSTEP, ambient=materials.AIR, return_end=False, delta_cut=None, tail=None,
+                   displacement=None):
     """Transport of tracks from o along d with |p| p through the material of `column` until they leave the box
     [lo, hi] or range out; straight lines (field=None) or helices in a magnetic field.
 
@@ -636,7 +637,10 @@ def step_transport(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400,
     arc's momentum; `ambient` is the material of the path not in `column` (default air, None = vacuum).
     delta_cut (field only; delta_cuts: None = DELTA_CUT, a number, or {material: MeV}): restricted Urban loss below
     the cut and single delta rays above it (slab_loss tcut). tail (field only; None = True): the nuclear
-    single-scattering tail above the Gaussian core of each arc (single_scatter_tail).
+    single-scattering tail above the Gaussian core of each arc (single_scatter_tail). displacement (field only; None =
+    True): the lateral displacement of each arc's scattering (msc_sample's dy and the tail's lever), as Geant4 with
+    G4EmParameters::SetMuHadLateralDisplacement(true) (Mu2e's ShieldingM setting); False keeps the end point on the
+    helix and applies the angle only, as Geant4's default muon EM physics (QGSP_BERT, FTFP_BERT: displacement off).
 
     Returns segments (track [s], start [s, 3], direction [s, 3], length [s], |p| at start [s], path offset [s]) in
     order per track, and per track: path length travelled, |p| at the end, stopped (ranged out inside the box); with
@@ -644,15 +648,17 @@ def step_transport(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400,
     where it left the box)."""
     if field is None:
         if (charge is not None or substep != SUBSTEP or ambient is not materials.AIR or delta_cut is not None
-                or tail is not None):
-            raise ValueError("step_transport: charge, substep, ambient, delta_cut and tail apply only with a field")
+                or tail is not None or displacement is not None):
+            raise ValueError("step_transport: charge, substep, ambient, delta_cut, tail and displacement apply only "
+                             "with a field")
         out = _step_transport_straight(rng, column, mats, o, d, p, lo, hi, step, max_iter, radiative)
         if return_end:
             out = out + _segment_ends(out[0], len(o), o, d)
         return out
     return _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, radiative, field, charge,
                                  substep, ambient, return_end, delta_cuts(delta_cut, mats),
-                                 True if tail is None else bool(tail))
+                                 True if tail is None else bool(tail),
+                                 True if displacement is None else bool(displacement))
 
 
 def _segment_ends(seg, n, o, d):
@@ -834,7 +840,7 @@ def _charges(charge, n):
 
 
 def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, radiative, field, charge, substep,
-                          ambient, return_end, cuts, tail):
+                          ambient, return_end, cuts, tail, displacement=True):
     """step_transport in a magnetic field (NumPy reference of transport_jax.StepTransport(field=...)).
 
     Each iteration moves every live track along one helix arc of path h = min(substep, step) (ehelix.helix, in the
@@ -967,6 +973,8 @@ def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, ra
                 tt = single_scatter_tail(rng, chi, tail_threshold(ccum[t], np.sqrt(vcum[t])), thn)
                 dth = dth + tt
                 dy = dy + tt * e1[:, None]
+            if not displacement:
+                dy = np.zeros_like(dy)
             xn[sc], un[sc] = kick(xn[sc], un[sc], dth, dy)
         extra = np.zeros(len(a))
         back = left & sc
