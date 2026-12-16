@@ -670,15 +670,16 @@ def nd_pieces():
 
 
 def mean_loss(key, c, p, step, tcut):
-    """A slab_loss sampler with no fluctuations: the mean restricted loss over the slice."""
+    """A slab_loss sampler with no fluctuations: dE/dx at the slice's starting |p| times its length (tcut as given)."""
     from hepsimkernels import eloss_jax
     return eloss_jax.dedx_restricted(c, p, tcut) * step
 
 
 def nd_lane_report(i, a, b, nv, dn, world):
     """One lane of the two ND transports, for a failure message: per segment its start, length and |p| at its start
-    in both, and where they differ by more than 1e-3 mm, the columns along the navigator transport's segment from
-    the device navigator, the device pieces and the host float64 nest."""
+    in both, how far apart the two transports' segment starts are (float32 ulps of the coordinate, largest axis), and
+    where they differ by more than 1e-3 mm, the columns along the navigator transport's segment from the device
+    navigator, the device pieces and the host float64 nest."""
     from hepsimkernels import world_jax as WJ
     sa = [np.asarray(v)[np.asarray(a[0][0]) == i] for v in a[0][1:]]
     sb = [np.asarray(v)[np.asarray(b[0][0]) == i] for v in b[0][1:]]
@@ -691,8 +692,9 @@ def nd_lane_report(i, a, b, nv, dn, world):
     for k in range(len(ln)):
         diffs = [f"{m} nav {nav[k, j]:.5f} pieces {pcs[k, j]:.5f} f64 {float(ref[m][k]):.5f}"
                  for j, m in enumerate(dn.names) if max(abs(nav[k, j] - ref[m][k]), abs(pcs[k, j] - ref[m][k])) > 1e-3]
+        apart = np.max(np.abs(np.asarray(sb[0][k], float) - x0[k]) / np.spacing(np.maximum(np.abs(x0[k]), 1.0).astype(np.float32)))
         lines.append(f"  seg {k}: x {np.round(x0[k], 3).tolist()} u {np.round(u[k], 4).tolist()} len {ln[k]:.4f} "
-                     f"|p| nav {float(sa[3][k])!r} pieces {float(sb[3][k])!r}"
+                     f"|p| nav {float(sa[3][k])!r} pieces {float(sb[3][k])!r} starts {apart:.3g} ulp apart"
                      + ("; " + ", ".join(diffs) if diffs else ""))
     return "\n".join(lines)
 
@@ -707,7 +709,8 @@ def nd_lane_report_or_error(*args):
 def nd_step_transport_check(tmp_path):
     """ND-LAr-like nest in transport_jax.StepTransport, in this process's device float: the navigator's step columns
     equal the same nest as pieces, and the two transports agree lane by lane (same RNG streams: both order the
-    materials alike). Returns the navigator transport's inputs, settings and result, for the float32 x64 check."""
+    materials alike). Returns the navigator and the transport's inputs, for the float32 x64 check (which runs the
+    sampled physics itself)."""
     import jax
     from hepsimkernels import csg_jax, materials as MA, transport_jax as TJ, world as W, world_jax as WJ
     nv = csg.NestedNavigator.from_gdml(write(tmp_path / "nd.gdml", nd_nest()), ("Hall",))
@@ -738,22 +741,24 @@ def nd_step_transport_check(tmp_path):
     tp = rng.uniform(300.0, 3000.0, n)
     # float32: mean losses and no radiative draws. The two transports' positions and step columns differ by float32
     # rounding, and a sampled loss could turn such a difference into a whole collision (a Poisson count or a radiative
-    # draw whose uniform falls between the two means), a jump no rounding bound covers. With mean losses the |p|
-    # difference follows the column differences (but for the slicing, range-straggling and stop thresholds, which
-    # two runs this close rarely straddle). float64 keeps the sampled physics: its columns differ by ~1e-12 mm.
+    # draw whose uniform falls between the two means), a jump no rounding margin covers. With mean losses the |p|
+    # difference follows the column differences smoothly, the straggled range loss of a step past RANGE_NEAR included
+    # (its normal draw is the same in both), except across the RANGE_NEAR, coarse/fine slicing and TK_STOP switches,
+    # which two runs this close rarely straddle. float64 keeps the sampled physics: its columns differ by ~1e-12 mm.
     kw = dict(step=100.0, batch_size=256, sampler=mean_loss if dprec.SINGLE else None, radiative=not dprec.SINGLE)
     a = TJ.StepTransport(None, mats, lo, hi, navigator=dn, **kw).run(to, td, tp, 7)
     with pytest.raises(ValueError, match="not both"):
         TJ.StepTransport(ps, mats, lo, hi, navigator=dn)
     b = TJ.StepTransport(ps, mats, lo, hi, **kw).run(to, td, tp, 7)
     # every lane: same stopped flag and segment count; path [mm] and |p| [MeV/c] at the end within 1e-6 in float64.
-    # In float32 the path within 64 ulps of the transport box diagonal (observed 12.5). |p| within 64 ulps of the
-    # lane's initial |p| for the arithmetic, plus the loss over a shift of a material boundary along the path as large
-    # as the path tolerance: (dE/dx)(E/p) of the densest-loss material at the lane's lowest |p| (its end; and p0, for
-    # the relativistic rise) times the path tolerance. The positions of the two transports differ by a few ulps (their
-    # kinks come from moments that round differently), and a face met at incidence |u.n| moves the boundary along the
-    # path by that over |u.n|: a lane grazing the cryostat's steel side wall at |u.n| ~ 0.04 moves it ~25x as far
-    # (seen: ~8 um of steel, 0.013 MeV/c at 155 MeV/c, past the arithmetic term alone).
+    # In float32 the path within 64 ulps of the transport box diagonal (~0.031 mm; observed 12.5 ulps). |p| within 64
+    # ulps of the lane's initial |p| for the arithmetic, plus the momentum lost over a material boundary moved along
+    # the path by that same 0.031 mm: the largest mean dp/ds = (dE/dx)(E/p) of the three materials at the lane's
+    # lowest |p| (its end; and p0, for the relativistic rise). The second term is a margin, not a bound: the two
+    # transports' positions drift a few ulps apart (their kinks come from moments that round differently), and a face
+    # met at incidence |u.n| moves the boundary along the path by that over |u.n|. A lane grazing the cryostat's steel
+    # side wall at |u.n| ~ 0.05 (~20x) moved it by ~8 um (0.011 MeV/c at 200 MeV/c, growing to 0.013 at the end), ~4x
+    # inside the margin; the margin shrinks as |u.n| does.
     np.testing.assert_array_equal(a[3], b[3])
     np.testing.assert_array_equal(np.bincount(a[0][0], minlength=n), np.bincount(b[0][0], minlength=n))
     ulp = lambda v: np.spacing(np.abs(np.asarray(v, np.float32)))
@@ -779,7 +784,7 @@ def nd_step_transport_check(tmp_path):
     st = TJ.StepTransport(None, mats, lo, hi, step=100.0, batch_size=64, navigator=dn)
     args = (jax.random.key(0), to[:64], td[:64], tp[:64], np.ones(64, bool), *st._world_args(), st.lo, st.hi)
     audit.check_device_only(jax.make_jaxpr(st._batch)(*args))
-    return dn, mats, lo, hi, (to, td, tp), kw, a
+    return dn, mats, lo, hi, (to, td, tp)
 
 
 def test_nd_nest_step_transport(tmp_path):
@@ -796,7 +801,7 @@ import jax
 from hepsimkernels import precision as dprec, transport_jax as TJ
 import test_csg_nested as T
 assert dprec.SINGLE
-dn, mats, lo, hi, (to, td, tp), kw, a = T.nd_step_transport_check(pathlib.Path(sys.argv[2]))
+dn, mats, lo, hi, (to, td, tp) = T.nd_step_transport_check(pathlib.Path(sys.argv[2]))
 # float32 with x64 off (the precision contract) gives the same lanes, bit for bit, with the sampled physics (Urban and
 # radiative draws, whose integer dtypes follow x64): the navigator's transport against itself, no rounding between
 # two geometries (jax.enable_x64 from JAX 0.7; jax.experimental.enable_x64 at the JAX floor, 0.6.2)
