@@ -105,8 +105,10 @@ def test_bound_electron_in_aluminium():
     K = float(S.k_level_energy(13))
     T, d = S.bound_electron(rng, np.full(n, K))
     assert T.min() >= 0
-    # the boost averages out to first order: the mean is the Michel mean (0.7 of m/2 on [0, 1]) less m_e and 2K
-    assert abs(T.mean() - (0.7 * MMU / 2 - ME - 2 * K)) < 0.15
+    # an isotropic boost scales the mean energy by gamma = 1 + K / m: gamma x the Michel mean (0.7 of m/2 on [0, 1];
+    # the cut at XMIN_BOUND and XMAX > 1 move it by < 1e-4) less m_e and 2K
+    gamma = 1 + K / MMU
+    assert abs(T.mean() - (gamma * 0.7 * MMU / 2 - ME - 2 * K)) < 4 * T.std() / np.sqrt(n)
     pmu = np.sqrt(K * (K + 2 * MMU))
     gb = pmu / MMU
     assert T.max() <= (S.XMAX * MMU / 2) * (np.sqrt(1 + gb * gb) + gb) - ME - 2 * K + 1e-9
