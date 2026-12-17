@@ -1,0 +1,909 @@
+{
+ "arrays": {
+  "factors": {
+   "dtype": "<f8",
+   "shape": [
+    2,
+    99,
+    31,
+    3
+   ]
+  },
+  "rej": {
+   "dtype": "<f8",
+   "shape": [
+    2,
+    99,
+    31,
+    32
+   ]
+  },
+  "sha256": {
+   "dtype": "<U64",
+   "shape": [
+    2,
+    99
+   ]
+  },
+  "source": {
+   "dtype": "<U72",
+   "shape": []
+  },
+  "spline": {
+   "dtype": "<f8",
+   "shape": [
+    2,
+    99,
+    31,
+    4
+   ]
+  }
+ },
+ "axes": [],
+ "config_hash": null,
+ "content_hash": "b7fc49ad1665262aadfbc90598e1adbe125cbc80249c4703c9f718732a888e82",
+ "description": "Per-element data of G4GSMottCorrection (Goudsmit-Saunderson msc with Mott correction, EM option 4) from G4EMLOW 8.6.1 msc_GS/MottCor, values unchanged: factors[p, Z, iek, (screening, first moment, G2/G1)] and the delta = 0 rejection function rej[p, Z, iek, 32] with the cubic of its last bin spline[p, Z, iek, 4]; p = 0 e-, 1 e+; Z = 1..98; 31 energies (1 keV-100 keV in ln E, then beta^2 to 0.9999).",
+ "domain": {
+  "coverage": "Z 1..98 (Geant4 caps Z at 98)",
+  "fallbacks": []
+ },
+ "dtype": {
+  "compute": [
+   "float32",
+   "float64"
+  ],
+  "notes": "host in float64; device tables (eslab_jax, emsc_jax) are built from it in the compute dtype",
+  "storage": {
+   "factors": "float64",
+   "rej": "float64",
+   "spline": "float64"
+  }
+ },
+ "generator": {
+  "configuration": "G4EMLOW 8.6.1 msc_GS/MottCor",
+  "name": "Geant4",
+  "physics_list": "FTFP_BERT_EMZ",
+  "release": "11.3.2"
+ },
+ "geometry": {
+  "hash": null,
+  "tag": "none (element data)"
+ },
+ "kind": "parametric",
+ "name": "core.gsmott.g4emlow_8_6_1",
+ "outputs": [
+  {
+   "description": "correction factors per energy",
+   "dtype": "float64",
+   "name": "factors",
+   "unit": "1"
+  },
+  {
+   "description": "Mott/Rutherford rejection function, delta 0",
+   "dtype": "float64",
+   "name": "rej",
+   "unit": "1"
+  },
+  {
+   "description": "a + b x + c x^2 + d x^3, last bin",
+   "dtype": "float64",
+   "name": "spline",
+   "unit": "1"
+  }
+ ],
+ "release": {
+  "commit": "emsc-option4",
+  "entry_point": "hepsimkernels.emsc.convert_gs_mott",
+  "repository": "RobMina/hep-simkernels"
+ },
+ "rng": {
+  "device": "none",
+  "host": "none"
+ },
+ "schema": 1,
+ "seeds": {},
+ "source": {
+  "description": "G4EMLOW 8.6.1 msc_GS/MottCor (shipped with Geant4 11.3.2)",
+  "files": [
+   {
+    "file": "msc_GS/MottCor/el/rej_H.z",
+    "sha256": "96be846e025562824f5ca74cf565061a83f0f1b82ff759751c943f390a81516e"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_He.z",
+    "sha256": "19ba8375ec6ead9a28cae03a6e155d1ce756807c8f0e91056a5fb232504dfc6c"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Li.z",
+    "sha256": "44555b15ac9a289b5d01bb440a5ec0604aee4cbcbf5b4995b4898d2be63a3ef6"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Be.z",
+    "sha256": "e44f7d95c4ce5f49096898d1339c75e531a26718a3efda4e55a61ccef7cf5330"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_B.z",
+    "sha256": "20ac3fed5d067e0c3eb97b35dfc5c662a8bf41dc229eb560a71a24705173fe9e"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_C.z",
+    "sha256": "48688bef4b1a03fd5385087c97597ac04ec0d1843a2e63dcce7b89deb3e0e3f7"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_N.z",
+    "sha256": "383d1ff230ead9b0cabfa91c65a3bbae30e7d1aa966d06087b5b4d79a2474400"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_O.z",
+    "sha256": "4a983b2cb18850564b5e80152761aea85a65e1eaa1c292875b68d10c26752680"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_F.z",
+    "sha256": "ba0871d8783174f1a1c87fc679c723517e4b468e7d4df5dd63f89990b283bd8e"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Ne.z",
+    "sha256": "5dd05317a157f26ba95b31a777ffe04a851ed363c9a9a79c89b8fd7bf74635f4"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Na.z",
+    "sha256": "e6ee2b90db6ed9c1a7b015a9dcf4fb4aa1ce598f9b26d94498b229c271d40706"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Mg.z",
+    "sha256": "df4eef96de6c1fb22c539b61d18ccb8bca5db2dc6820a63e3cd75b5f996378c2"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Al.z",
+    "sha256": "13fa638bd23f85d734c82edc0015b3bee625e263658413c5fff400ed8bdc74a1"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Si.z",
+    "sha256": "384a9afa7b4b3c7115faef231fbbfbf2c8cc81b369db373bbbfe66ceab2b30ca"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_P.z",
+    "sha256": "5c2460029c22af22390286a0fa7cf75bcd3879628bd1739bf75e87c1d23a3b98"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_S.z",
+    "sha256": "b0db9d36b4b18b92b418e0aea6ed1a9d87145cb1532c5d6afe0d3e6a193c78a4"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Cl.z",
+    "sha256": "9d7a39d47dfbef75de61235d76ac2e46c97fa457fd04dd73ddf75f3c85185c25"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Ar.z",
+    "sha256": "7e64d44ed23e956cbf3a596e64432969c2ae0e17553f68c86719c53911d55818"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_K.z",
+    "sha256": "f10917ed06c98d730eb6a70bbf9c793e5ded28cf33234971c0461306a959eb2b"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Ca.z",
+    "sha256": "d3945499d0ea6b39186487dd31cf21eb1f96f1013ad68fb67666cbc84da81d7d"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Sc.z",
+    "sha256": "4dcc18b9f86ed7fa8b5e9198bf3074cdf94935e6b4cef89d92a58e1d3cd64aaf"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Ti.z",
+    "sha256": "d930364bf24c75ce1a544106136383da36a0121fc9816cef95d9875a507f8db3"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_V.z",
+    "sha256": "a9815dc31b40e96633f34696b9ef2d89556323b56df64161d7598bce09ca00eb"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Cr.z",
+    "sha256": "b9556f6bbf9e8883b5f03883fc690cb76f4bd98f8584ede76342a2dc7c292dbc"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Mn.z",
+    "sha256": "d22989043b25a590bad32aebdeceb598ebb064e249613aeb1397b6aa2be7ef41"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Fe.z",
+    "sha256": "cec2f77d470335735a3f703c3715dca9f431253a8e5102dc41f0fe05b25e7eb0"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Co.z",
+    "sha256": "6a9c8094b111da2059036739cb5821c074a1a54873e1d1d1777ab6eec5c54c3e"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Ni.z",
+    "sha256": "84dfd672e752f513fd408e728ecea109911c13267cf0f50e613bb3f9beb4ac5d"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Cu.z",
+    "sha256": "bad8b0dad828b39028155d6a45f3724e8c0418e8537aed131559c58bb749542a"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Zn.z",
+    "sha256": "4579b1c07db5774f57b710fe69a2f55d87242f388060d235778fef7dae3bcbe1"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Ga.z",
+    "sha256": "947d00cd668d5a37f5588d997e054c10d0d7f7061d1063e9f4824715c70a1338"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Ge.z",
+    "sha256": "a08e60956fdac22308cbffe67a63bf7bc9f93d73e96217763e80ec5183bdbda4"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_As.z",
+    "sha256": "c5c187a14cb6c390cbe0149c2b9ecd02ca286a75fed245159486c47bbfc46562"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Se.z",
+    "sha256": "c4c694281b44d4bbd6a8935396f8af8a251b86ba00fd5163a16eeceb58bfe5bd"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Br.z",
+    "sha256": "b326c118f23f634cf18a563dfd31bc9d269a465956daaaabc57c6996273cae44"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Kr.z",
+    "sha256": "bf66d68fe9d3846061dd750b8aec0ab8e1076e8c7cd5266051d3f51a6b8f026c"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Rb.z",
+    "sha256": "102133809b1ebf4085b58f58b05439ece2a0446c319a4982af9ee9b014892aa2"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Sr.z",
+    "sha256": "4d4677fcca65a4f758f8ddec4c425efdc55580559960815b1b490c606625a8e2"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Y.z",
+    "sha256": "d1a48f9dd58a83ed1a4542e78423f99f50ca5ca6a36b05a0604dcbda27b5de8b"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Zr.z",
+    "sha256": "1f86f64de4729936b87e13e9668b5a01286b2cfc156e9d4b7c692fd84d0f4a78"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Nb.z",
+    "sha256": "930fa7384578fa908c898f802fea54861de85e5b6b638d805d8d03bdbdea8ca9"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Mo.z",
+    "sha256": "477a9fcc213afe1b472ffa912db6ae9aee1d093585540e6a55f3814d3f62a94c"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Tc.z",
+    "sha256": "47969f2ab075af927ac1598837f1c9c85c832730226f8a512ffe50d145b934cd"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Ru.z",
+    "sha256": "52703cd07ae84be4db405cd7c672ba75f045dedbb105ba1f8be43434c27a8f86"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Rh.z",
+    "sha256": "7cf3bfabf009f36d6759abad49f5239a667063eada06bbe303c30a7595f32db3"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Pd.z",
+    "sha256": "9d04ff8423681482ca970560238a994000c9b6431b59bb4fa7edd821b238ff86"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Ag.z",
+    "sha256": "7f643ca41ef49bb50aa5425541c2c7a08b54eaf8a7646b941c36ad48e97b726f"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Cd.z",
+    "sha256": "af0682deca09115d4d109eed706a2e1c803e930484d359b32453c0ad23b1d98f"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_In.z",
+    "sha256": "60f6e8ac08d77c5f6181df029e43fda361c6a79075b7839aec81f7592cf98505"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Sn.z",
+    "sha256": "d36288b10079ac2ae5e81ddb5051b656af9c60dcd0f352b76e3bcb8bd2862426"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Sb.z",
+    "sha256": "73ae829d676657347a30619200273bb3bf888a4c18ffce827436a99226aea331"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Te.z",
+    "sha256": "21e71f595f2b4baf50f18fc2a462f2e0e9638eeea5ecb7584659521d821990a7"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_I.z",
+    "sha256": "f43c922ff3610c837a65378b038dc82ae9b19d23f3deddf7533718f9600c184a"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Xe.z",
+    "sha256": "ad0086634abcec931dc394bef71539e2a766b4e0fbb9337ec4cf6ba98f2f8359"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Cs.z",
+    "sha256": "1e9663bc94bce9db514572f6247029dea2b605c210d148945e537a07f9decfe7"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Ba.z",
+    "sha256": "011b79ae002f303ab47ebb49114febc5045b08484235dc1f3c8b49bf20dc38b8"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_La.z",
+    "sha256": "f3fc73fd9743af4efb7d20b2e03eaf05b26a31a07f3fa14a82e486af3d0cabb4"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Ce.z",
+    "sha256": "8ed82384406114f0ca6323af82d474ef45c58066f461ea8d166112ba4a7e9020"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Pr.z",
+    "sha256": "e88b4519cdde2a52c74b24c9ab4710701b5ae87a68af8c7aa448f08c38baad0e"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Nd.z",
+    "sha256": "1d0b75eb765f22de0b6bd7789a6f48d35ed3b49b838b0b21c4fa07074940f54e"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Pm.z",
+    "sha256": "ee05e41fd17ae4c910bcebaa13afc0129e069de032a56c3264bf46cc2fe4101c"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Sm.z",
+    "sha256": "6e9fbf4925a8b9f49367a1498bca17b981d3b2098b6aeea779380ac983d5e22e"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Eu.z",
+    "sha256": "ba3115bef54351bd82837a971432dcb93dd0461dc95a04a3e8228b98b8d92797"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Gd.z",
+    "sha256": "3c462a5dc1744255221eb135e80ea72c8d47646824971d7c2fe705b80504ba20"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Tb.z",
+    "sha256": "06b706fe87f5634fad3cdb36a76dc0c8eb81250953e4dee5f9dd86e0ce104f5a"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Dy.z",
+    "sha256": "27b54f82ed32a03cd84880dda2fa55a1a737ef0db5688aecaf03dd8f6c4354b5"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Ho.z",
+    "sha256": "218bada85c63273a1369d2db9af16e3d8d1eb6cdc42f908aaa0a3f313ed8d935"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Er.z",
+    "sha256": "f27b2a57cb49191c1997901be307bfea1d371603c7765d44f176ba007f468a6c"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Tm.z",
+    "sha256": "617dc13069c675152ad4cdccb0edf416009b52f00078bed4fefa5498545d4e42"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Yb.z",
+    "sha256": "e22ce4f99974fa033aaa31a131380f84f9514039fe021184e3cb59ef9d0ad30f"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Lu.z",
+    "sha256": "bec03984efd524dd971692f8ccfbc881471963c65fedfdcc89dfc1178382fd78"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Hf.z",
+    "sha256": "48b7254f3f3f9d0959ad8f3222852cbf0b90ded5a9fa43d63170dd9d2ea6905a"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Ta.z",
+    "sha256": "ed15f71b8f13cd2ba991159c2e4eedb742af28cb5f5c7a08b59eee3b9822b2fe"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_W.z",
+    "sha256": "a061cf765161ff0b982b34c0c32c5ddd39e9e725acbb3c0f9d629d3ced06e2aa"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Re.z",
+    "sha256": "96961fb8616e184d558e73d471c534a254db3131527d2b898a99d1d320136c77"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Os.z",
+    "sha256": "d246a440d6bbb809d606659d17fdcca97c0f9a41f42d6f0a5ae54210748396b2"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Ir.z",
+    "sha256": "d0d7d0082159aabb96f932cf8212c7e614f252233cddbcd0b5b7a89557f8dbdf"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Pt.z",
+    "sha256": "b8cbb3729eebb6eafd371842f66aff73b997bba8f65bb4888d60c4aa1b011b2d"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Au.z",
+    "sha256": "c86978da6557608a71f5188357da529b804de7600abacc9b2be2eb0bbbae546c"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Hg.z",
+    "sha256": "0661d974c8e08d49776cc94b1a0891fb53961034d0cf03ff97abab4ee350234c"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Tl.z",
+    "sha256": "abda08f61e7ce300f9ff333189132780e6dc38bc340d08e51e60bf508adb4043"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Pb.z",
+    "sha256": "d179e26f96d923b064f8365551be1f3c42a9e81968ec955cff6baa0d8c1c6032"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Bi.z",
+    "sha256": "61072cf6a1613f74f03b2325076322e9bc0150897ec29b37d791003532cf6304"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Po.z",
+    "sha256": "1eaa39d8aa940e5beab2063cec31949a3cdb78dcd5479f78a90cecf6957fc2b3"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_At.z",
+    "sha256": "2869b74ab087a7e267940ddca6ab69415ea5c036c70005e7d6999224eb702218"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Rn.z",
+    "sha256": "0d3040b1b8f0f74eab6e9082ebc3a71ba4308524bc5ba77c26d37490cd1cecdd"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Fr.z",
+    "sha256": "36e047c8cfa208adcc463246d8aa22359fb866f39c50e19346fcadb035ac0b2e"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Ra.z",
+    "sha256": "3a7ccfd15c9c35aca3bc138adf843db96c1aced9d8d13df8b0f8e79ed52e63ea"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Ac.z",
+    "sha256": "e685ad5c026e58d3fa0513060949081a9feccf5b9328f66dc47f6a4c511fd571"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Th.z",
+    "sha256": "d68d84e4cfc16c30d0f4c7fbd3230c504aa922486b1a6cbfd11fc6c47a6548c3"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Pa.z",
+    "sha256": "e572eba7a72896a9189ee5d77e5bae712be225483832e7ef32f10961e66e2aa9"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_U.z",
+    "sha256": "e1302cbdcd599fbcfd9aa2f6fced730dc812ff8fddc39aabd252a22841daa5dc"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Np.z",
+    "sha256": "e1ebc97c1176a467df975741aa669c7c74d0ee7dd5f100b1583cb4d2d0f19529"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Pu.z",
+    "sha256": "09d2ab3b432b5e6ea3bc622469159fd18df97d59ce7b4e7415c6c8e1786bae7b"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Am.z",
+    "sha256": "1984b92852509defee53e95203ab3dcacf355fcafdf6d9f3a6a107aa1f2c9520"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Cm.z",
+    "sha256": "416b76024ad4de7614e0a1af5c60e75be62b95a81cd76cf23c7ba8f5940e0177"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Bk.z",
+    "sha256": "79aab4f3137eac7231586fd7eb138bc66509977410557dc97733b7ad8228d8b0"
+   },
+   {
+    "file": "msc_GS/MottCor/el/rej_Cf.z",
+    "sha256": "f1038be1a3a256740ef17f24f590b432b9b5c3ef8d2e3f9648712b29f1ad952b"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_H.z",
+    "sha256": "e081eef6ef536a51cfcb9d61546b02dc78abb0b4a30b0fca76a1999da2560507"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_He.z",
+    "sha256": "be3439f6e09615bbfbf687b7577cb8918398799ee661e5175ac07db6c6d5da7c"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Li.z",
+    "sha256": "14d5beca8bd99da9a523c052df3529f087cd317b3907d9452840a1a75842e73e"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Be.z",
+    "sha256": "2cd8c06a182237ee6bdfd3a537d8a5329a368f2e9f63725b371f5b79d7ecca48"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_B.z",
+    "sha256": "a7bdad314a626645a00e6cee9d42f624ce020be06ecbcdd7fe63d16c7d89cba0"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_C.z",
+    "sha256": "fe5aa7d068873267d79fe040a9fe33204ec84f14e8c4b3fea6e8e5cdde34beb8"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_N.z",
+    "sha256": "e7b248b8d108f45a70024d68e1e78be77e8f35fa9bcc396512d4a9db442938ea"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_O.z",
+    "sha256": "7787b1baf5d272aa1e98bc0889564c8322a97e1712a0c6893226ef7e99b07895"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_F.z",
+    "sha256": "2772c508ac4e024ca6ebeefce569d5ca74b6bae4e4baebf8664909d0ade7b395"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Ne.z",
+    "sha256": "dd63c97a154998961bdd666ddc94b2512619581f67eeb7f0d5d78f20790ed4f9"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Na.z",
+    "sha256": "02068123c1666bd776313a3f4614e85ba814a3210af6b2535f57f9b57e04c61b"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Mg.z",
+    "sha256": "5bca25cfa538b2ee450d0ee93088c2fecf43b48a95a4fef638355ace8aaad631"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Al.z",
+    "sha256": "5c32c5749d287ffadb11d4fbd2c928ba0e04f71c1ca315d1db47e5bb6fff9e5d"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Si.z",
+    "sha256": "017cf14013d8998994530c568d60ef6b4eb52f7ebb6fabdd8bc95d288b4963f5"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_P.z",
+    "sha256": "66b085266dbbe4c9dac88609e094c991e36c0db7a4fde267fe6298a024382b04"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_S.z",
+    "sha256": "98309643ac2dd6afcdf4862e91e20d211e41d5d65d32815a50b17045eb1078fd"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Cl.z",
+    "sha256": "6f27a16608b80ab0fb98c178e34d1f1d0a32b170cf5011b24c616c452f3cd995"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Ar.z",
+    "sha256": "d00116687549850083df514a0db4819e196cc465935bde964ecaf48253d723eb"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_K.z",
+    "sha256": "f3dd3323fa4bd7e434b70f9d691538a29bdf1073f5a319a1ab2057da80a5481c"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Ca.z",
+    "sha256": "f2dbd4ae503975c6052b6e7befde856dd3bb725b4c1f68fd836c28859efe8c4a"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Sc.z",
+    "sha256": "8dcc956a24e62c2add768ba5675036a2cefe571c54e398d326998dac6773d6b6"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Ti.z",
+    "sha256": "b0c73661749f8089e2da41310e3f9a20a8a574f267e3f0b853b66f96809ca46d"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_V.z",
+    "sha256": "0fc2c4ea6fd1a6b2599251813ff95bbf784f8ce9cf36e6e76b78f52facef6859"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Cr.z",
+    "sha256": "6be5c38751d6eac92206d91b882ba58b50531108dd6b147a11c325fbce83900f"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Mn.z",
+    "sha256": "f7e5403318669083b61ebc298e717e4d90f00e962db951614bcb3a337dd8f3cd"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Fe.z",
+    "sha256": "21783dc74ed06d20dadf0c542d548c568c72dfa788c61ede0e8010a37a50bdf8"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Co.z",
+    "sha256": "4c9f1dcf993a4e4ce9027476bd704a11476014486d9d86677e61d26e2976d62f"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Ni.z",
+    "sha256": "1dbf3540e1e36c19c67cd6f22e86dbf521d7abc5426ae8df99a86a08c131c8fe"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Cu.z",
+    "sha256": "edc9bd709c45554d1f2b052a5be6701cf25e3c18d098d6b2c69c9d39c85f5195"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Zn.z",
+    "sha256": "c23a201c8e34fcc00cb887d0a640e5e1b4106c1426243dc7f500bffa918859b3"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Ga.z",
+    "sha256": "f1b45cb16ed893fb12308ab4362ea01cc21f9e09ada09aa650ddab7fc087110e"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Ge.z",
+    "sha256": "ba8fd391f217cba5df7e4c7e64463ec25b550a5178a37c9dab64d020f60d15c7"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_As.z",
+    "sha256": "843752ed50698a4a3722f324609cabecfcfdecd3435e8de1bdb78989b4b59571"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Se.z",
+    "sha256": "05a0f7bf92c4e53e2eaf0ba4b308d42ac1992f5078409542e46cfcab1e2c8e30"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Br.z",
+    "sha256": "c8d7c2f07656144d0d2ab9fd47622ed121660531ac2cd2c6ba32ea74e8ca1f57"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Kr.z",
+    "sha256": "34996de8c9f47eb3f78a04be104a42ebef2efcea711456fe01046ab0f60a519c"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Rb.z",
+    "sha256": "68c559753c5c3fd7c544889c73c3532d078affbc0f11b9ca694153c3395d771a"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Sr.z",
+    "sha256": "38abaa8cf1e2d50cf26ec30543e8fcac0eb5267418245eb489cb377ee813daf6"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Y.z",
+    "sha256": "ffc1e861ad8310b21ca14798794efb09a108d1741a8e0bf9054f4d82d27c1cf2"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Zr.z",
+    "sha256": "e80cc5a207462d58e3fa7b7967c209a963e6cf5ca708ac96a20e5af52d18a387"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Nb.z",
+    "sha256": "61747bf458520e15f31a28706c45b508d0cdd4b924ec90bad571afb4ee1342a7"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Mo.z",
+    "sha256": "4e8b9778903920c540c78d16e29778d1e0b4f6a054d1cfacfbade57ff3f92ca1"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Tc.z",
+    "sha256": "55dc7f7963ff07bf16b940a96564ff08b54d25e847ea0bc2ec4aeb33472b52eb"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Ru.z",
+    "sha256": "89e6f69a3123d36d1e2ca5756929792a9eb13a8b08c2b80933dfa5cc0c793194"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Rh.z",
+    "sha256": "497543a14a996cd52bd293dd622b7eb21680d5031e282a5d505590d8728ea5f8"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Pd.z",
+    "sha256": "97ca5e1b9428d619e25d87b72bdd1d03b44c7ac602399cc14a0a47b59052e1d1"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Ag.z",
+    "sha256": "8389b5ab6c48c71ddf4340c64060d0b69176a4eefe9d99319c08965cae3472f1"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Cd.z",
+    "sha256": "f8af9956490045a2736a81e6d3d7f41387a687909f17ce04e4594cc8b43fb707"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_In.z",
+    "sha256": "ca3430853e8537bf55783d3941c1bf46d02bb94415b41b6036b10f69817d64b2"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Sn.z",
+    "sha256": "94715462280e5a5e980cca6436a5711faf6a5b82152055d86b9dc3be66d7756c"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Sb.z",
+    "sha256": "e1583682844213b5392f362d48f54949dcc4ac9653161ae69191334aa1dbabc9"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Te.z",
+    "sha256": "9974cc0a7a33b47e5f2385425a23b2a88bc32b126234bf901476cf13805b81d6"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_I.z",
+    "sha256": "09cbc8bc772da0e6580e0e38297873fb37782120997c37ef86961d252fb396b1"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Xe.z",
+    "sha256": "e37093a85a069e869e1f449cd7c0926159524d82e78bdd63f8d811304bedb9db"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Cs.z",
+    "sha256": "b0324357e6701a8a4dc53714c3564b275c7da89bd8efd3d7a7df70f3a206ad1c"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Ba.z",
+    "sha256": "f68a6361a69897b4f01630a9c19e3c4973dd37579acd8b165714f5208e64be68"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_La.z",
+    "sha256": "e798ddd2946e9a46484767467d2e81e2689c8f67dea8416599aff8b21d48f6e3"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Ce.z",
+    "sha256": "3f89ce99676f1c47468dca4c42a293e511fd8a7a01d69bf2e03fef7001d856de"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Pr.z",
+    "sha256": "cb8f9f7e8e7f9a4c9df4e011a542decbf9203d5989e42abca2d42256bb97f9e9"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Nd.z",
+    "sha256": "8dd3f4a9921616a04c0724bb6165bd95e789dbeb0cb9b92be957a01d1411a2bb"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Pm.z",
+    "sha256": "85c854ea7908f8f1e1172be0536c5321bf44452478569abc8e709e3b8a3dbbf0"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Sm.z",
+    "sha256": "8f67e76fcb04966bedb00f556dbf04fc159341860b5856eadb1d361a3fffca1d"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Eu.z",
+    "sha256": "50e6dfdd2f80d556ff0799c4abe25068dfaefeb42fb89d50c1b15dab4932a363"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Gd.z",
+    "sha256": "76b0a82e89c348705aada15b28eb6e0506a294a57621c023c02864fbf518e9f8"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Tb.z",
+    "sha256": "8679e3a8feb1e34e18553c3d6e7aef37a77a4812d0f696830fc2fb0de4a1eac3"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Dy.z",
+    "sha256": "286306d0a76df5bd77559c7dca2cb07c4db59df777db374b5304ba694d546983"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Ho.z",
+    "sha256": "3abef55f5c728af9b912cc18da0f52fb215fd008284885ce864064bbfe36d101"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Er.z",
+    "sha256": "678a50670f03d294ee3ee2c161632220b39966f2d4f05eceaff2adb10ae0d80b"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Tm.z",
+    "sha256": "d6c69fd9e7c5ea152182acf74e9d11da14821eb37c90c43e1f283496c973c9d1"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Yb.z",
+    "sha256": "bb72203527797fdd3cf79a28013d8e7a74213857823d742fd3dd3456218e84a4"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Lu.z",
+    "sha256": "590620f9e832f8bacc4c4c43580f12aba1455c8071c5c9d2059a5df9c49f891a"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Hf.z",
+    "sha256": "c9dc5a80e60dab9d581860b357c4c14385dd27bfd7045c82f8b9e62548a56125"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Ta.z",
+    "sha256": "9ddb8d2bdfc1023ef729ffb6c82d405efa9f2e36c6a90d729d81fba0347aa660"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_W.z",
+    "sha256": "0c4deaba78d34cc253137a11240f7225eedde07807f74e5a6ae873b5efd2fb32"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Re.z",
+    "sha256": "c1c7dba871e1914b79fd87b28fd0b528c6aaaf6c67ef266aed4d65b0ccd3dd2b"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Os.z",
+    "sha256": "9fe4f58b4b880df57ed344a884a39d46f20859186573e78171d06a6939a0c2dd"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Ir.z",
+    "sha256": "06c531bc5e3c3d232e039710a4f3805d74376ec42c8e57d78029203e80a2d96b"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Pt.z",
+    "sha256": "eee43bbabc3c5ed01dc2d6b6562ed537de0ddb7e3f965c1cc7e9b2caaa92d50f"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Au.z",
+    "sha256": "40c95ddb81c7c13b18a297e5f0988a1513250cf85600edff9e8066e7a044877b"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Hg.z",
+    "sha256": "81f1677caccb662060d0a79a4469b30cd460bd7c6d8058c7e9effeacfca1829d"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Tl.z",
+    "sha256": "0112b552d061457b4e2882ee875f7f363215d1a77b91a55e3446001ebca9d4c0"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Pb.z",
+    "sha256": "5f2c7a58bff90c1a5d71dfb74590d7f070550155eb5cc70c3aa60970c3e8c134"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Bi.z",
+    "sha256": "bcc4f7ec6991cf71bb99c7ea714b405b87c0648859f9013f2fb0a8c75bb630a4"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Po.z",
+    "sha256": "eb2728262c870f44d5084eaf0f682c2e82c7083577e06ff9a317f2eb6a89d17b"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_At.z",
+    "sha256": "e9dbe4fa9568ad18e99824be2019bb7593a2a200a0ef132bfbd66572cb68ce3f"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Rn.z",
+    "sha256": "648bb53f653bf8c4967ed4efa92c18be7c9495846b801a2615848f7853c40dc8"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Fr.z",
+    "sha256": "ffff6908ded01d22c453b62e2111ca76d556327eb91d924fa8b2621c66e37c3a"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Ra.z",
+    "sha256": "61cfb704563cdbb2d31fbbc0b79f701b4a4311a45c37dab8f7884a6e67e58031"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Ac.z",
+    "sha256": "be70ace3aafaa706a4c095e4d65450bb78d292a27b41f42b55965785a5fdc03a"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Th.z",
+    "sha256": "7c856d67dc38793d7764a52a4675d590811fd736f033dc5690316ae4171ed19b"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Pa.z",
+    "sha256": "59f1c4505b1a3e96136385c7c8ac26308df7cb01e482a97abb39c39c29c01338"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_U.z",
+    "sha256": "c430a34affd8540146d972ae780a1dd986fceb724032628e10c7d4fe880575b0"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Np.z",
+    "sha256": "2e9a6db30a320a77e1eb19648f636ed600684594fa57283fda0c7e0143092462"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Pu.z",
+    "sha256": "b38a8642615cb1fa63bbbfc5985164ab0c05f316f8fe8ad3b65e3722db57f216"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Am.z",
+    "sha256": "5f6417ede57b8ecd5d76a0a0f6f06b569a791231aeb817cc4c13f10a4cd787c0"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Cm.z",
+    "sha256": "d9470d195865283eadfe6cec993517e7ccf0bd9557528e3d28c8da54dc520c89"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Bk.z",
+    "sha256": "bb5169831d79ea42f3f912a365dc93ec0cc31395867dd36b96294a3e957cbdf2"
+   },
+   {
+    "file": "msc_GS/MottCor/pos/rej_Cf.z",
+    "sha256": "033eb52ba4cfc4bd04cdf173acf9ca2e96e132610ba7167a098c3e21f08b049f"
+   }
+  ],
+  "samples": []
+ },
+ "split": {
+  "held_out": null,
+  "rule": "not trained: Geant4 data converted unchanged",
+  "training": null
+ },
+ "subsystem": "core",
+ "unrecorded": {
+  "config_hash": "no build configuration beyond the data files"
+ },
+ "validation": {
+  "record": "validation/g4slab (electron slabs against Geant4 option 4)",
+  "status": "tested, not closed"
+ },
+ "version": 1
+}

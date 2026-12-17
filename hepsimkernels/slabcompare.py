@@ -71,6 +71,17 @@ def cuts_from_log(text, material):
     raise ValueError(f"no couple for {material}")
 
 
+def positron_cut_from_log(text, material):
+    """e+ production threshold [MeV] of the couple of `material` in a Geant4 /run/verbose 2 couple table (it sets the
+    GS scattering-power correction of positrons, emsc pcut)."""
+    for block in text.split("Index :")[1:]:
+        if re.search(rf"Material\s*:\s*{re.escape(material)}\b", block):
+            m = re.search(r"Energy thresholds\s*:.*?e\+\s+([\d.eE+-]+)\s*(\w+)", block, re.S)
+            if m:
+                return float(m[1]) * UNIT[m[2]]
+    raise ValueError(f"no couple for {material}")
+
+
 class Sample(dict):
     """Per-primary arrays (fate, T_exit, theta, r) and per-secondary arrays (track, energy, angle to +z) of one arm."""
 
