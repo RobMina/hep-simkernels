@@ -258,7 +258,7 @@ import jax, jax.numpy as jnp
 from hepsimkernels.device import compile_cache
 mode = sys.argv[2]
 path = compile_cache.enable(sys.argv[1], by_device=(mode == "by_device")) if mode != "env" else None
-start = compile_cache.describe()
+start = compile_cache.snapshot()
 with compile_cache.measure() as m:
     jax.jit(lambda x: jnp.cos(x) * 2.0 - x.sum())(jnp.arange(19.0)).block_until_ready()
 print(json.dumps({"path": path, "start": start, "m": m, "sub": compile_cache.device_subdir()}))
@@ -274,20 +274,23 @@ def _account(cache, mode, extra_env=None):
 
 
 def test_compile_cache_cold_then_warm_accounting(tmp_path):
-    """describe() says cold then warm; measure() counts the miss, then the hit (and the compile seconds it saved)."""
+    """snapshot() says cold then warm; measure() counts the miss and the entry written, then the hit."""
     cache = tmp_path / "cache"
     first, second = _account(cache, "dir"), _account(cache, "dir")
     assert first["start"]["source"] == "enable" and first["start"]["state"] == "cold"
     assert first["start"]["at_enable"]["entries"] == 0
     assert first["m"]["misses"] >= 1 and first["m"]["hits"] == 0 and first["m"]["compiles"] >= 1
+    assert first["m"]["writes"] >= 1 and first["m"]["lookups"] == first["m"]["misses"]
     assert second["start"]["state"] == "warm" and second["start"]["at_enable"]["entries"] > 0
-    assert second["m"]["hits"] >= 1 and second["m"]["misses"] == 0 and second["m"]["saved_s"] > 0
+    assert second["start"]["entries"] == second["start"]["at_enable"]["entries"]
+    assert second["m"]["hits"] >= 1 and second["m"]["misses"] == 0 and second["m"]["writes"] == 0
+    assert second["m"]["cache_hit"] and not first["m"]["cache_hit"]
 
 
 def test_compile_cache_by_device_subdirectory(tmp_path):
     r = _account(tmp_path / "cache", "by_device")
     assert r["path"] == str((tmp_path / "cache").resolve() / r["sub"])
-    assert r["sub"].startswith(jax.default_backend() + "-") and f"-jax{jax.__version__}-" in r["sub"]
+    assert r["sub"].startswith(jax.default_backend() + "-") and f"-jax{compile_cache._safe(jax.__version__)}-" in r["sub"]
     assert r["start"]["state"] == "cold" and r["m"]["misses"] >= 1
 
 
@@ -296,6 +299,55 @@ def test_compile_cache_from_the_environment_is_reported(tmp_path):
     r = _account(tmp_path / "unused", "env", {"JAX_COMPILATION_CACHE_DIR": str(tmp_path / "envcache")})
     assert r["path"] is None and r["start"]["source"] == "env" and r["start"]["state"] == "cold"
     assert r["start"]["dir"] == str(tmp_path / "envcache") and r["start"]["at_enable"] is None
+
+
+MOVE = """
+import json, sys
+import jax, jax.numpy as jnp
+from hepsimkernels.device import compile_cache
+compile_cache.enable(sys.argv[1])
+jax.jit(lambda x: jnp.sin(x) + 1.0)(jnp.arange(29.0)).block_until_ready()
+compile_cache.enable(sys.argv[2])                      # after the cache was set up on the first directory
+with compile_cache.measure() as m:
+    jax.jit(lambda x: jnp.cos(x) - 2.0)(jnp.arange(31.0)).block_until_ready()
+print(json.dumps({"m": m, "a": compile_cache.contents(sys.argv[1]), "b": compile_cache.contents(sys.argv[2]),
+                  "dir": compile_cache.describe()["dir"]}))
+"""
+
+
+def test_compile_cache_enable_moves_an_initialized_cache(tmp_path):
+    """A second enable() in one process takes effect: entries go to the new directory, not the first one."""
+    a, b = tmp_path / "a", tmp_path / "b"
+    env = {k: v for k, v in os.environ.items() if k != "JAX_COMPILATION_CACHE_DIR"}
+    env["PYTHONPATH"] = str(ROOT)
+    r = json.loads(subprocess.run([sys.executable, "-c", MOVE, str(a), str(b)], check=True, env=env,
+                                  capture_output=True, text=True).stdout.strip().splitlines()[-1])
+    assert r["dir"] == str(b.resolve()) and r["m"]["writes"] >= 1 and r["b"][0] >= 1
+
+
+AOT = """
+import json, sys
+import jax, jax.numpy as jnp
+from hepsimkernels.device import compile_cache
+compile_cache.enable(sys.argv[1])
+x = jnp.arange(23.0)                                   # helper arrays before the logged compile
+log = []
+c = compile_cache.compile_logged(jax.jit(lambda v: jnp.tanh(v) * 4.0 + v.max()).lower(x), log, program="p")
+print(json.dumps({"log": log, "y": float(c(x)[5])}))
+"""
+
+
+def test_compile_cache_ahead_of_time_compile_reads_the_cache(tmp_path):
+    """jit(f).lower().compile() goes through the persistent cache: a second process reads the first one's executable
+    and JAX reports it with the hit event compile_logged counts (a guard against a renamed event)."""
+    env = {k: v for k, v in os.environ.items() if k != "JAX_COMPILATION_CACHE_DIR"}
+    env["PYTHONPATH"] = str(ROOT)
+    run = lambda: json.loads(subprocess.run([sys.executable, "-c", AOT, str(tmp_path / "cache")], check=True,  # noqa
+                                            env=env, capture_output=True, text=True).stdout.strip().splitlines()[-1])
+    first, second = run(), run()
+    (a,), (b,) = first["log"], second["log"]
+    assert a["program"] == "p" and not a["cache_hit"] and a["misses"] >= 1 and a["hits"] == 0
+    assert b["cache_hit"] and b["hits"] >= 1 and b["misses"] == 0 and first["y"] == second["y"]
 
 
 def test_compile_cache_second_process_hits(tmp_path):
