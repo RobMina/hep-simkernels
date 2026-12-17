@@ -122,6 +122,7 @@ def test_hard_sampler_follows_rutherford_times_rejection():
                                         / E.hard_xsec(W, np.array([T]), 0.05, TCUT))[0], rel=0.01)
 
 
+@pytest.mark.slow
 def test_mean_cosine_follows_lewis():
     # fixed energy, no loss: soft steps plus Poisson hard collisions give <cos theta> = exp(-s Sigma_1)
     rng = np.random.default_rng(3)

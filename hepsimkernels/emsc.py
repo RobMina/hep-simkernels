@@ -463,8 +463,24 @@ def _atan_diff(x2, x1):
     return np.arctan((x2 - x1) / (1.0 + x1 * x2))
 
 
+_SERIES_X = 0.1          # below x = a / sqrt(A) the moments come from their power series (closed forms cancel)
+_SERIES_N = 9
+
+
+def _moments_series(x1, x2, m):
+    """int_x1^x2 t^m / (1 + t^2)^2 dt for 0 <= x1 <= x2 <= _SERIES_X: sum_n (n+1) (-1)^n t^(m+2n+1) / (m+2n+1)
+    (truncation x^(2 _SERIES_N) relative, < 1e-18)."""
+    out = np.zeros(np.broadcast(x1, x2).shape)
+    for n in range(_SERIES_N):
+        e = m + 2 * n + 1
+        out += (n + 1) * (-1) ** n * (x2 ** e - x1 ** e) / e
+    return out
+
+
 def _moments_lin(a1, a2, A):
-    """int_a1^a2 a^m / (a^2 + A)^2 da for m = 1, 2, 3, 4 (closed forms)."""
+    """int_a1^a2 a^m / (a^2 + A)^2 da for m = 1, 2, 3, 4: closed forms, and the power series in a / sqrt(A) where
+    a2 << sqrt(A), where the closed forms of m = 2, 3, 4 lose everything to cancellation (m3 there is a difference
+    of two terms ~ a^2 / 2A whose sum is ~ a^4 / 4A^2)."""
     sa = np.sqrt(A)
     q1, q2 = a1 * a1 + A, a2 * a2 + A
     at = _atan_diff(a2 / sa, a1 / sa)
@@ -472,6 +488,13 @@ def _moments_lin(a1, a2, A):
     m2 = 0.5 * at / sa - 0.5 * (a2 / q2 - a1 / q1)
     m3 = 0.5 * np.log(q2 / q1) + 0.5 * A * (1.0 / q2 - 1.0 / q1)
     m4 = (a2 - a1) - 1.5 * sa * at + 0.5 * A * (a2 / q2 - a1 / q1)
+    x1, x2 = a1 / sa, a2 / sa
+    small = x2 < _SERIES_X
+    if np.any(small):
+        xs1, xs2 = np.where(small, x1, 0.0), np.where(small, x2, 0.0)
+        m2 = np.where(small, _moments_series(xs1, xs2, 2) / sa, m2)
+        m3 = np.where(small, _moments_series(xs1, xs2, 3), m3)
+        m4 = np.where(small, _moments_series(xs1, xs2, 4) * sa, m4)
     return m1, m2, m3, m4
 
 

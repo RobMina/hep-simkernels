@@ -2,10 +2,10 @@
 11.3.2's EM option 4 (with its Mott correction, see emsc), for fixed-shape lanes inside a caller's jitted step.
 
 ``table(mats, tcuts, pcuts=None)`` takes from emsc, on the host, per material and charge: the soft/hard boundary
-table and the first transport cross section (emsc's own tables), the soft share of Sigma_1 on (ln T, ln u_c), ln A
-and ln(Sigma_0 / N) on ln T, and the material's Mott rejection function on its 31 energies. The device functions
-interpolate those tables, compute the Geant4 energy node of the rejection function (G4GSMottCorrection) and evaluate
-it as emsc does:
+table and the first transport cross section (emsc's own tables), the log of the soft share of Sigma_1 on
+(ln T, ln u_c), ln A and ln(Sigma_0 / N) on ln T, and the material's Mott rejection function on its 31 energies.
+The device functions interpolate those tables, compute the Geant4 energy node of the rejection function
+(G4GSMottCorrection) and evaluate it as emsc does:
     u_cut(tab, m, pos, T, max_hard_path=inf)    soft/hard boundary u_c (hard collisions every C1 lambda_1)
     soft_transport_xsec(tab, m, pos, T, uc)    Sigma_1 of the soft collisions (u < uc) [mm-1]
     hard_xsec(tab, m, pos, T, uc)              trial rate of hard collisions [mm-1] (accepted with R)
@@ -15,7 +15,7 @@ it as emsc does:
     deflect(key, d, u)                         new directions, polar angle from u = 1 - cos (no cosine rounding)
 Lanes: m (material index into ``mats``), pos (True for e+), T, length and uc are 1-D arrays of one length. Draws use
 jax.random keys, so they differ from the NumPy samplers; the distributions do not. Computes in the dtype of T.
-The interpolation in (ln T, ln u_c) of the soft share agrees with emsc's closed form to ~1e-3 (float64).
+The interpolation in (ln T, ln u_c) of the log soft share agrees with emsc's closed form to ~1e-4 (float64).
 """
 from typing import NamedTuple
 
@@ -38,7 +38,7 @@ class Table(NamedTuple):
     """Device tables of materials m and charges p (0 e-, 1 e+)."""
     lnuc: jax.Array         # [M, 2, NR, NT] ln u_c on (ln rate, ln T)
     lsig1: jax.Array        # [M, 2, NT] ln Sigma_1 (full first transport cross section) on ln T
-    soft: jax.Array         # [M, 2, NT, NU] Sigma_1(u < u_c) / Sigma_1 on (ln T, ln u_c)
+    soft: jax.Array         # [M, 2, NT, NU] ln(Sigma_1(u < u_c) / Sigma_1) on (ln T, ln u_c)
     lna: jax.Array          # [M, 2, NT] ln A (GS screening parameter)
     lsn: jax.Array          # [M, 2, NT] ln(Sigma_0 / N)
     rej: jax.Array          # [M, 2, 31, 32] Mott rejection function on (energy node, sin(theta/2) node)
@@ -68,7 +68,8 @@ def table(mats, tcuts, pcuts=None, dtype=np.float64):
             lna[i, p], lsn[i, p] = np.log(A), np.log(s0 / norm)
             for j, t in enumerate(E._TGRID):
                 tt = np.full(nu, t)
-                soft[i, p, j] = E.transport_xsec(mat, tt, uu, ecut, positron) / np.exp(lsig1[i, p, j])
+                frac = E.transport_xsec(mat, tt, uu, ecut, positron) / np.exp(lsig1[i, p, j])
+                soft[i, p, j] = np.log(np.maximum(frac, 1e-300))
             _, rej[i, p], spl[i, p] = E.gs_material(mat, positron)
     f = lambda a: jnp.asarray(a, dtype)                                        # noqa: E731
     return Table(f(lnuc), f(lsig1), f(soft), f(lna), f(lsn), f(rej), f(spl))
@@ -169,8 +170,8 @@ def soft_transport_xsec(tab, m, pos, T, uc):
     i, x = _cell(lt, _LG0, _DLG, _NT)
     j, y = _cell(lu, _LU0, _DLU, _NU)
     g = lambda ii, jj: tab.soft[m, p, ii, jj]                                 # noqa: E731
-    frac = (1 - x) * ((1 - y) * g(i, j) + y * g(i, j + 1)) + x * ((1 - y) * g(i + 1, j) + y * g(i + 1, j + 1))
-    return jnp.exp(_lin_t(tab.lsig1[m, p], T)) * frac
+    lnf = (1 - x) * ((1 - y) * g(i, j) + y * g(i, j + 1)) + x * ((1 - y) * g(i + 1, j) + y * g(i + 1, j + 1))
+    return jnp.exp(_lin_t(tab.lsig1[m, p], T) + lnf)
 
 
 def _a_sn(tab, m, p, T):
