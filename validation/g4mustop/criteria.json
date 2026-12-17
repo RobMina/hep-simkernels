@@ -1,0 +1,23 @@
+{
+ "declared": "2026-12-16, before any Geant4 output",
+ "geant4": "11.3.2, ShieldingM at its defaults",
+ "materials": [
+  "G4_Al",
+  "G4_C",
+  "G4_POLYSTYRENE",
+  "G4_MYLAR"
+ ],
+ "events_per_half": 500000,
+ "kernel_draws": 1000000,
+ "z_max": 2.0,
+ "p_min": 0.01,
+ "p_floor": 0.0001,
+ "min_class": 1000,
+ "T_max_MeV": 56.0,
+ "T_bins": 40,
+ "iso_bins": 20,
+ "min_bin_count": 10,
+ "rule": "an arm (the null included) passes if its number of failures is at most the 99% Poisson quantile of the failures expected by chance (the sum of its tests' alphas: 0.0455 per |z| < 2 test, 0.01 per p > 0.01 test) and no test has p < p_floor; tests that duplicate another (one-element or one-nucleus materials) are not run; a single failure is rerun with a fresh seed and reported",
+ "count_quantile": 0.99,
+ "revised": "2026-12-16, before any Geant4 output: the first rule (null failures + 2 sqrt) failed a dry run in which the 'Geant4' sample was drawn from mustop itself, because one noisy null count set the threshold"
+}

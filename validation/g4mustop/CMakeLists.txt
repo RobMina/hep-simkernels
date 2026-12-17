@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.16)
+project(hepsimkernels_g4mustop CXX)
+find_package(Geant4 REQUIRED)
+add_executable(g4mustop mustop.cc)
+target_compile_features(g4mustop PRIVATE cxx_std_17)
+target_link_libraries(g4mustop PRIVATE ${Geant4_LIBRARIES})
+target_include_directories(g4mustop PRIVATE ${Geant4_INCLUDE_DIRS})
