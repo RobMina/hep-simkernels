@@ -13,6 +13,10 @@ Same physics branches as eloss.py; the numpy module stays the default. How the e
     truncates with P < 1e-10.
 Materials: a Material (closed over, constants folded) or MatConsts (pytree of scalars or per-step arrays).
 delta_rate / delta_sum: delta electrons above a cut (eloss.delta_rate_per_mm, eloss.sample_deltas summed per track).
+corrections (opt-in, as eloss): dedx_restricted / sample_loss take corrections=True (Material) or a mucorr_jax plan
+(any materials; MatConsts callers pass the plan of the same material, mixed-material MatConsts a mucorr_jax.Lanes)
+and charge; delta_rate / delta_sum
+take corrections=True for the radiative factor (mucorr_jax).
 sample_loss_rounds: the same sampler with its random rounds batched (no K-trip loop), paired to rounding.
 Precision: every kernel computes in the dtype of its inputs (precision.float_of; the device float inside a
 precision.jit kernel). With float32 inputs the traced program holds no float64 operation, also with per-step MatConsts
@@ -31,6 +35,7 @@ from jax import lax
 from jax.scipy.special import ndtr, ndtri
 
 from .eloss import ME, MMU, P_FLOOR, TWOLN10, TWOPI_MC2_RCL2, _A0, _BOHR_MIN, _FW, _MINLOSS, _NMAXCONT, _RATE
+from . import mucorr_jax as MC
 from . import precision as dprec
 
 jax.config.update("jax_enable_x64", True)
@@ -96,22 +101,44 @@ def _density_correction(c, bg2):
     return jnp.where(x < c.X0, low, y)
 
 
-def _dedx(c, p, tcut, mass):
+def _dedx(c, p, tcut, mass, corr=None, charge=None):
     tkin, beta2, bg2, gam, tmax = kinematics(p, mass)
     cut = jnp.minimum(tcut, tmax)
     d = jnp.log(2 * ME * bg2 * cut / (c.I * c.I)) - (1 + cut / tmax) * beta2
     d = d + (0.5 * cut / (tkin + mass)) ** 2
     d = d - _density_correction(c, bg2)
+    if corr is not None:
+        d = d + MC.bracket(corr, jnp.maximum(p, P_FLOOR), tcut, charge, mass)
     return jnp.maximum(d * TWOPI_MC2_RCL2 * c.ne / beta2, 0.0)
 
 
 _dedx_jit = jax.jit(_dedx)   # shared kernel: computes in the dtype of its inputs (dprec.float_of)
 
 
-def dedx_restricted(mat, p, tcut, mass=MMU):
-    """Restricted mean energy loss [MeV/mm] for delta electrons below tcut [MeV] (jit-able; jnp array out)."""
+def _corr_plan(mat, corrections):
+    """corrections -> plan or None: False/None -> None, True -> mucorr_jax.plan(mat) (a Material), a plan passes
+    through. A plan belongs to one material; mixed-material MatConsts (stack_consts) take a mucorr_jax.Lanes."""
+    if corrections is None or corrections is False:
+        return None
+    if corrections is True:
+        if isinstance(mat, MatConsts):
+            raise ValueError("corrections=True needs a Material; with MatConsts pass mucorr_jax.plan(material)")
+        return MC.plan(mat)
+    return corrections
+
+
+def dedx_restricted(mat, p, tcut, mass=MMU, corrections=False, charge=None):
+    """Restricted mean energy loss [MeV/mm] for delta electrons below tcut [MeV] (jit-able; jnp array out).
+    corrections: False, True (mat a Material) or a mucorr_jax plan: adds the G4MuBetheBlochModel corrections
+    (eloss.dedx_restricted); charge in units of e, None for the charge-even terms only."""
     dt = dprec.float_of(p)
-    return _dedx_jit(_consts_as(consts(mat), dt), jnp.asarray(p, dt), jnp.asarray(tcut, dt), jnp.asarray(mass, dt))
+    corr = _corr_plan(mat, corrections)
+    if corr is None:
+        return _dedx_jit(_consts_as(consts(mat), dt), jnp.asarray(p, dt), jnp.asarray(tcut, dt),
+                         jnp.asarray(mass, dt))
+    corr = MC.cast(corr, dt)
+    return _dedx_jit(_consts_as(consts(mat), dt), jnp.asarray(p, dt), jnp.asarray(tcut, dt), jnp.asarray(mass, dt),
+                     corr, None if charge is None else jnp.asarray(charge, dt))
 
 
 def _gauss_clipped(u, eav, sig2):
@@ -271,13 +298,19 @@ def sample_loss_electron(key, mat, T, length, cut, mean, positron=False, K=K_POI
                    **({"unroll": True} if unroll else {}))
 
 
-def sample_loss(key, mat, p, length, tcut, mass=MMU, K=K_POISSON, mean=None):
+def sample_loss(key, mat, p, length, tcut, mass=MMU, K=K_POISSON, mean=None, corrections=False, charge=None):
     """Sampled restricted energy loss [MeV] over `length` [mm] (arrays broadcast to p's shape), G4 Urban model.
 
     key: jax.random key; mat: Material or MatConsts. jit-able (close over a Material, or pass MatConsts as arrays).
     mean: optional mean loss [MeV] replacing dE/dx(p) * length (the fluctuation width still uses p, length, tcut).
+    corrections, charge: as dedx_restricted, for the mean (not with mean=: a caller-supplied mean carries its own
+    corrections).
     """
     dt = dprec.float_of(p)
+    if mean is not None and _corr_plan(mat, corrections) is not None:
+        raise ValueError("sample_loss: pass corrections or mean, not both")
+    if _corr_plan(mat, corrections) is not None:
+        mean = dedx_restricted(mat, p, tcut, mass, corrections, charge) * jnp.asarray(length, dt)
     return _sample(key, _consts_as(consts(mat), dt), p, length, jnp.asarray(tcut, dt), jnp.asarray(mass, dt), K=K,
                    mean=mean)
 
@@ -409,19 +442,24 @@ def _sample_rounds(key, c, p, length, tcut, mass, K=K_POISSON, gamma_rounds=GAMM
     return jnp.where(u, loss * scaling, out).astype(dt)
 
 
-def sample_loss_rounds(key, mat, p, length, tcut, mass=MMU, K=K_POISSON, mean=None):
+def sample_loss_rounds(key, mat, p, length, tcut, mass=MMU, K=K_POISSON, mean=None, corrections=False, charge=None):
     """sample_loss with the random rounds batched (see the section comment): the same draws, paired to rounding. Same
     arguments; usable as transport_jax.slab_loss(sampler=) and StepTransport(sampler=)."""
     dt = dprec.float_of(p)
+    if mean is not None and _corr_plan(mat, corrections) is not None:
+        raise ValueError("sample_loss_rounds: pass corrections or mean, not both")
+    if _corr_plan(mat, corrections) is not None:
+        mean = dedx_restricted(mat, p, tcut, mass, corrections, charge) * jnp.asarray(length, dt)
     return _sample_rounds(key, _consts_as(consts(mat), dt), p, length, jnp.asarray(tcut, dt), jnp.asarray(mass, dt),
                           K=K, mean=mean)
 
 
 # --- delta electrons above a cut --------------------------------------------------------------------------------------
 
-def delta_rate(mat, p, tcut, mass=MMU):
+def delta_rate(mat, p, tcut, mass=MMU, corrections=False):
     """Mean number of delta electrons with T in [tcut, tmax] per mm: eloss.delta_rate_per_mm on the device (the total
-    energy from p directly, sqrt(p^2 + m^2)). mat: Material or MatConsts."""
+    energy from p directly, sqrt(p^2 + m^2)). mat: Material or MatConsts; corrections=True adds Kokoulin's radiative
+    correction (mucorr_jax.delta_rate_correction)."""
     dt = dprec.float_of(p)
     c = _consts_as(consts(mat), dt)
     p, tcut, mass = jnp.asarray(p, dt), jnp.asarray(tcut, dt), jnp.asarray(mass, dt)
@@ -429,21 +467,25 @@ def delta_rate(mat, p, tcut, mass=MMU):
     tot = jnp.sqrt(p * p + mass ** 2)
     t2 = jnp.where(tmax > tcut, tmax, 2 * tcut)
     integral = (1 / tcut - 1 / t2) - beta2 / tmax * jnp.log(t2 / tcut) + (t2 - tcut) / (2 * tot * tot)
+    if corrections:
+        integral = integral + MC.delta_rate_correction(jnp.maximum(p, P_FLOOR), tcut, mass)
     return jnp.where(tmax > tcut, TWOPI_MC2_RCL2 * c.ne / beta2 * integral, 0.)
 
 
-def delta_sum(key, mat, p, length, tcut, mass=MMU, batch=32):
+def delta_sum(key, mat, p, length, tcut, mass=MMU, batch=32, corrections=False):
     """Summed kinetic energy [MeV] of the delta electrons above tcut along `length` [mm] per track: the device twin of
     eloss.sample_deltas followed by a per-track sum. A Poisson count (no cap), then 1/T^2 proposals with the
     spin-1/2 rejection weight (1 - beta^2 T/Tmax + T^2/(2E^2)) drawn `batch` at a time per track until every track
-    has its count (no tail cap). Same law as sample_deltas, other random numbers."""
+    has its count (no tail cap). Same law as sample_deltas, other random numbers; corrections=True adds the radiative
+    factor and the corrected rate (sample_deltas(corrections=True))."""
     dt = dprec.float_of(p)
     p, tcut, mass = jnp.asarray(p, dt), jnp.asarray(tcut, dt), jnp.asarray(mass, dt)
     p, length = jnp.broadcast_arrays(p, jnp.asarray(length, dt))
     _, beta2, _, _, tmax = kinematics(p, mass)
     tot = jnp.sqrt(p * p + mass ** 2)
     kn, ke = jax.random.split(key)
-    count = jax.random.poisson(kn, jnp.maximum(delta_rate(mat, p, tcut, mass) * length, 0.), dtype=jnp.int32)
+    count = jax.random.poisson(kn, jnp.maximum(delta_rate(mat, p, tcut, mass, corrections) * length, 0.),
+                               dtype=jnp.int32)
 
     def cond(state):
         return jnp.any(state[0] < count)
@@ -455,7 +497,11 @@ def delta_sum(key, mat, p, length, tcut, mass=MMU, batch=32):
         r = jax.random.uniform(kr, shape, dt)
         value = tcut * tmax / (tmax * (1 - r) + tcut * r)
         weight = 1 - beta2 * value / tmax + value * value / (2 * tot * tot)
-        accept = jax.random.uniform(ka, shape, dt) * (1 + tmax * tmax / (2 * tot * tot)) <= weight
+        major = 1 + tmax * tmax / (2 * tot * tot)
+        if corrections:
+            f, grej = MC.delta_weight(value, tot, tmax, mass)
+            weight, major = weight * f, major * grej
+        accept = jax.random.uniform(ka, shape, dt) * major <= weight
         take = accept & (jnp.cumsum(accept, axis=0) <= (count - done)[None])
         energy = energy + jnp.sum(jnp.where(take, value, 0.), axis=0)
         return done + jnp.sum(take, axis=0, dtype=done.dtype), energy, stream

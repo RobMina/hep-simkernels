@@ -1,0 +1,283 @@
+{
+ "criteria_sha256": "f9104a02f628e153fac46ad5da7057c2a3ac9f2054fbb1df57107f8e69d7de45",
+ "geant4": "$Name: geant4-11-03-patch-02 [MT]$",
+ "physics_list": "QGSP_BERT",
+ "cut_MeV": 1.0,
+ "materials_compared": [
+  "G4_AIR",
+  "G4_Al",
+  "G4_Au",
+  "G4_CESIUM_IODIDE",
+  "G4_Cu",
+  "G4_MYLAR",
+  "G4_POLYETHYLENE",
+  "G4_POLYSTYRENE",
+  "G4_Pb",
+  "G4_SILICON_DIOXIDE",
+  "G4_Si",
+  "G4_W"
+ ],
+ "materials_not_in_kernel": [
+  "G4_Fe",
+  "G4_PLASTIC_SC_VINYLTOLUENE",
+  "G4_STAINLESS-STEEL"
+ ],
+ "rows_compared": 1488,
+ "results": {
+  "terms": {
+   "per_term": {
+    "shell": {
+     "max": 8.087318733829285e-05,
+     "signed": -8.087318733829285e-05,
+     "material": "G4_POLYETHYLENE",
+     "particle": "mu-",
+     "T_MeV": 0.3,
+     "n": 1488
+    },
+    "barkas": {
+     "max": 1.4058427743560142e-05,
+     "signed": 1.4058427743560142e-05,
+     "material": "G4_POLYETHYLENE",
+     "particle": "mu-",
+     "T_MeV": 0.3,
+     "n": 1488
+    },
+    "bloch": {
+     "max": 4.39487939096761e-10,
+     "signed": -4.39487939096761e-10,
+     "material": "G4_AIR",
+     "particle": "mu-",
+     "T_MeV": 0.3,
+     "n": 1488
+    },
+    "mott": {
+     "max": 1.689595616194417e-10,
+     "signed": 1.689595616194417e-10,
+     "material": "G4_AIR",
+     "particle": "mu-",
+     "T_MeV": 30.0,
+     "n": 1488
+    }
+   },
+   "max_abs": 8.087318733829285e-05,
+   "limit": 0.0001,
+   "pass": true
+  },
+  "bracket_table": {
+   "max": 0.0003552690642877332,
+   "signed": -0.0003552690642877332,
+   "material": "G4_Pb",
+   "particle": "mu-",
+   "T_MeV": 0.948683,
+   "n": 1488,
+   "limit": 1e-05,
+   "pass": false
+  },
+  "dedx": {
+   "per_cut": {
+    "cut_DBL_MAX": {
+     "max": 0.00026656880303566055,
+     "signed": 0.00026656880303566055,
+     "material": "G4_POLYETHYLENE",
+     "particle": "mu-",
+     "T_MeV": 0.3,
+     "n": 1488
+    },
+    "cut_1_MeV": {
+     "max": 0.00026656880303566055,
+     "signed": 0.00026656880303566055,
+     "material": "G4_POLYETHYLENE",
+     "particle": "mu-",
+     "T_MeV": 0.3,
+     "n": 1488
+    }
+   },
+   "max_rel": 0.00026656880303566055,
+   "limit": 0.001,
+   "pass": true
+  },
+  "delta_rate": {
+   "max": 0.00024603377832921325,
+   "signed": 0.00024603377832921325,
+   "material": "G4_POLYETHYLENE",
+   "particle": "mu-",
+   "T_MeV": 47.5468,
+   "n": 960,
+   "limit": 0.001,
+   "pass": true
+  },
+  "device_float64": {
+   "per_quantity": {
+    "dedx": {
+     "max": 9.992007221626409e-16,
+     "signed": -9.992007221626409e-16,
+     "material": "G4_Au",
+     "particle": "mu+",
+     "T_MeV": 0.598579,
+     "n": 1488
+    },
+    "dedx_cut": {
+     "max": 9.992007221626409e-16,
+     "signed": -9.992007221626409e-16,
+     "material": "G4_Au",
+     "particle": "mu+",
+     "T_MeV": 0.598579,
+     "n": 1488
+    },
+    "rate": {
+     "max": 8.881784197001252e-16,
+     "signed": 8.881784197001252e-16,
+     "material": "G4_SILICON_DIOXIDE",
+     "particle": "mu-",
+     "T_MeV": 94.8683,
+     "n": 960
+    }
+   },
+   "max_rel": 9.992007221626409e-16,
+   "limit": 1e-09,
+   "pass": true
+  },
+  "device_float32": {
+   "per_quantity": {
+    "dedx": {
+     "max": 4.4898923867719986e-07,
+     "signed": -4.4898923867719986e-07,
+     "material": "G4_Cu",
+     "particle": "mu+",
+     "T_MeV": 94.8683,
+     "n": 1488
+    },
+    "dedx_cut": {
+     "max": 4.453021326122908e-07,
+     "signed": -4.453021326122908e-07,
+     "material": "G4_Cu",
+     "particle": "mu+",
+     "T_MeV": 94.8683,
+     "n": 1488
+    },
+    "rate": {
+     "max": 2.2445285311478713e-06,
+     "signed": -2.2445285311478713e-06,
+     "material": "G4_AIR",
+     "particle": "mu-",
+     "T_MeV": 47.5468,
+     "n": 960
+    }
+   },
+   "max_rel": 2.2445285311478713e-06,
+   "limit": 0.0001,
+   "pass": true
+  }
+ },
+ "information_only": {
+  "smoothing": {
+   "above_1_MeV": {
+    "max": 0.01718947140349658,
+    "signed": 0.01718947140349658,
+    "material": "G4_CESIUM_IODIDE",
+    "particle": "mu-",
+    "T_MeV": 1.19432,
+    "n": 1680
+   },
+   "above_10_MeV": {
+    "max": 0.001718947141203797,
+    "signed": 0.001718947141203797,
+    "material": "G4_CESIUM_IODIDE",
+    "particle": "mu-",
+    "T_MeV": 11.9432,
+    "n": 1380
+   }
+  },
+  "kernel_without_corrections": {
+   "0.3-10_MeV": {
+    "max": 0.23526325921449986,
+    "signed": 0.23526325921449986,
+    "material": "G4_CESIUM_IODIDE",
+    "particle": "mu-",
+    "T_MeV": 0.3,
+    "n": 384
+   },
+   "10-250_MeV": {
+    "max": 0.024333766425409298,
+    "signed": 0.024333766425409298,
+    "material": "G4_Pb",
+    "particle": "mu-",
+    "T_MeV": 11.9432,
+    "n": 384
+   },
+   "250-10000_MeV": {
+    "max": 0.008139213490991115,
+    "signed": -0.008139213490991115,
+    "material": "G4_SILICON_DIOXIDE",
+    "particle": "mu+",
+    "T_MeV": 9486.83,
+    "n": 480
+   },
+   "10000-101000_MeV": {
+    "max": 0.01928823518966183,
+    "signed": -0.01928823518966183,
+    "material": "G4_Cu",
+    "particle": "mu+",
+    "T_MeV": 94868.3,
+    "n": 240
+   }
+  },
+  "dune_geant4_11_4": {
+   "G4_MYLAR": [
+    {
+     "p_MeV": 200.0,
+     "rel": 1.1032539547262132e-05
+    },
+    {
+     "p_MeV": 1000.0,
+     "rel": 2.8711056951902236e-06
+    },
+    {
+     "p_MeV": 10000.0,
+     "rel": 1.7252388033739408e-06
+    },
+    {
+     "p_MeV": 100000.0,
+     "rel": 1.6216588518691566e-06
+    }
+   ],
+   "G4_POLYETHYLENE": [
+    {
+     "p_MeV": 200.0,
+     "rel": 3.791118105711533e-05
+    },
+    {
+     "p_MeV": 1000.0,
+     "rel": 7.139903469344233e-06
+    },
+    {
+     "p_MeV": 10000.0,
+     "rel": 2.8153343685222154e-06
+    },
+    {
+     "p_MeV": 100000.0,
+     "rel": 2.4252181483053192e-06
+    }
+   ],
+   "G4_SILICON_DIOXIDE": [
+    {
+     "p_MeV": 200.0,
+     "rel": -6.384514920909634e-05
+    },
+    {
+     "p_MeV": 1000.0,
+     "rel": -1.0888667403508023e-05
+    },
+    {
+     "p_MeV": 10000.0,
+     "rel": -3.4412813462170178e-06
+    },
+    {
+     "p_MeV": 100000.0,
+     "rel": -2.770252459871614e-06
+    }
+   ]
+  }
+ },
+ "pass": false
+}

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "hep-simkernels"
 version = "0.1.0"
-description = "Geant4-matched particle-matter kernels for fast simulation: energy loss with fluctuations, electron ionisation, multiple scattering, bremsstrahlung, annihilation, muon radiative losses, slab propagation and straight-line transport through GDML geometry; NumPy references with JAX twins in float32 and float64"
+description = "Geant4-matched particle-matter kernels for fast simulation: energy loss with fluctuations, electron ionisation, multiple scattering, bremsstrahlung, annihilation, photoelectric absorption, muon radiative losses, slab propagation and straight-line transport through GDML geometry; NumPy references with JAX twins in float32 and float64"
 readme = "README.md"
 license = {text = "Apache-2.0"}
 requires-python = ">=3.10"

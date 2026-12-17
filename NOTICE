@@ -14,9 +14,16 @@ The bundled tables are compact copies of Geant4 data: data/brem_sb_G4EMLOW8.6.1.
 Seltzer-Berger bremsstrahlung cross sections) and data/mott_G4MottData_11.3.2.npz (the Mott/Rutherford fit coefficients of
 Geant4 11.3.2's G4MottData.hh, used by G4ScreeningMottCrossSection). Geant4 and its data are distributed under the Geant4 Software License
 (https://geant4.web.cern.ch/license); each table's manifest records its source files and their SHA-256.
+hepsimkernels/g4emcorr_data.py holds numeric tables copied from Geant4 11.3.2's G4EmCorrections.cc (shell and Barkas
+correction coefficients) and G4AtomicShells.cc (shell occupancies), used by mucorr; Geant4 code and data, under the
+Geant4 Software License.
 
 The photon attenuation (xcom, xcom_jax), the bremsstrahlung source buffer (photon_source_jax) and the straight-ray
 annular-slab exit (geometry.annulus_exit, annulus_exit_jax) were extracted from mu2e-fastsim's beam package
 (beamfastsim.flash_attenuation, flash_source_jax, flash_exit) and made material- and experiment-neutral.
+tests/data/epics2017_phot/ holds argon's (Z = 18) five photoelectric files from G4EMLOW 8.8 epics2017/phot, unchanged,
+as the test fixture of photoelectric and photoelectric_jax; Geant4 data, under the Geant4 Software License (the
+fixture's README.md carries the licence, the acknowledgement and each file's SHA-256).
+
 tests/data/xcom_al_MDATX3.013.csv is the aluminium total attenuation converted from NIST XCOM v3.1 (MDATX3.013),
 NIST public data (https://physics.nist.gov/PhysRefData/Xcom/XCOM.tar.gz).
