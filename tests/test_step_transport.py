@@ -252,13 +252,14 @@ def test_device_scatters_as_highland():
     assert np.std(seg[2][last][:, 0]) == pytest.approx(th0, rel=0.1)
 
 
-def test_device_transport_has_the_numpy_distributions():
+@pytest.mark.parametrize("keyed", [False, True])
+def test_device_transport_has_the_numpy_distributions(keyed):
     pytest.importorskip("jax")
     ps = slab_world((EM.CONCRETE_MARS, -1800.0, -1000.0), (EM.MILD_STEEL, -2600.0, -2400.0))
     mats = mats_of(EM.CONCRETE_MARS, EM.MILD_STEEL)
     o, d, p = spread(6000, 7)
     ref = T.step_transport(np.random.default_rng(8), column_of(ps), mats, o, d, p, LO, HI, step=300.0)
-    got = _device(ps, mats, step=300.0, batch_size=2048).run(o, d, p, 8)
+    got = _device(ps, mats, step=300.0, batch_size=2048).run(o, d, p, 8, ids=np.arange(len(p)) if keyed else None)
     n = len(p)
     for seg, dist, pc, stopped in (ref, got):
         contiguous(seg, range(0, n, 509))
@@ -316,6 +317,73 @@ def test_device_is_reproducible_and_fails_closed():
     # the default buffer never exceeds what max_iter steps can fill (one segment per step plus the exit)
     huge = _device(ps, mats, lo=np.array([-1e5, -1e5, -1e5]), step=5.0, max_iter=50)
     assert huge.seg_cap == 51
+
+
+def per_track(seg, dist, pc, stopped, order=None):
+    """Per track (in order[t] -> t, the tracks' run order undone): (stopped, nseg, dist, |p| end, its segments)."""
+    n = len(dist)
+    inv = np.arange(n) if order is None else np.argsort(order)
+    nseg = np.bincount(seg[0], minlength=n)
+    first = np.r_[0, np.cumsum(nseg)[:-1]]
+    rows = [np.arange(first[k], first[k] + nseg[k]) for k in range(n)]
+    segs = [np.concatenate([seg[1][r], seg[2][r], np.c_[seg[3][r], seg[4][r], seg[5][r]]], 1) for r in rows]
+    return stopped[inv], nseg[inv], dist[inv], pc[inv], [segs[k] for k in inv]
+
+
+def track_fate_check(rtol):
+    """run(ids=...): a track's fate (stopped, segment count) and numbers do not depend on the batch size, on the
+    order of the tracks or on its batch's other tracks (here to rtol: the slab world's dense columns round alike at
+    every batch shape); other ids, other numbers; equal ids, equal numbers; the batch streams of the same seed are
+    other numbers too."""
+    ps = slab_world((EM.CONCRETE_MARS, -1800.0, -1000.0), (EM.MILD_STEEL, -2600.0, -2400.0))
+    mats = mats_of(EM.CONCRETE_MARS, EM.MILD_STEEL)
+    o, d, p = spread(700, 12)
+    n = len(p)
+    ids = np.arange(n) * 7 + 3
+    from hepsimkernels import transport_jax as TJ
+    run = lambda b, order: TJ.StepTransport(ps, mats, LO, HI, step=300.0, batch_size=b).run(
+        o[order], d[order], p[order], 21, ids=ids[order])
+    base = per_track(*run(64, np.arange(n)))
+    assert 0.1 < base[0].mean() < 0.9                                       # some stop, some cross
+    perm = np.random.default_rng(3).permutation(n)
+    rev = np.arange(n)[::-1]
+    for b, order in ((256, perm), (1000, rev), (37, perm[::-1])):
+        got = per_track(*run(b, order), order=order)
+        np.testing.assert_array_equal(got[0], base[0])
+        np.testing.assert_array_equal(got[1], base[1])
+        for x, y in zip(got[2:4], base[2:4]):
+            np.testing.assert_allclose(x, y, rtol=rtol, atol=rtol)
+        for x, y in zip(got[4], base[4]):
+            np.testing.assert_allclose(x, y, rtol=rtol, atol=1e3 * rtol)
+    other = TJ.StepTransport(ps, mats, LO, HI, step=300.0, batch_size=64).run(o, d, p, 21, ids=ids + 1)
+    assert np.mean(other[1] != base[2]) > 0.5                               # other streams
+    twin = TJ.StepTransport(ps, mats, LO, HI, step=300.0, batch_size=64).run(
+        np.r_[o[:1], o[:1]], np.r_[d[:1], d[:1]], np.r_[p[:1], p[:1]], 21, ids=np.r_[ids[:1], ids[:1]])
+    assert twin[1][0] == twin[1][1] and twin[2][0] == twin[2][1]
+    batch = TJ.StepTransport(ps, mats, LO, HI, step=300.0, batch_size=64).run(o, d, p, 21)
+    assert np.mean(batch[1] != base[2]) > 0.5                               # apart from the batch streams
+
+
+def test_device_track_keys_fate_is_batch_independent():
+    pytest.importorskip("jax")
+    track_fate_check(1e-12)
+
+
+def test_device_track_keys_are_checked():
+    pytest.importorskip("jax")
+    ps = slab_world((EM.CONCRETE_MARS, -1800.0, -1000.0))
+    st = _device(ps, mats_of(EM.CONCRETE_MARS), step=300.0, batch_size=64)
+    o, d, p = spread(10, 1)
+    for bad in (np.arange(9), -np.arange(10), np.arange(10, dtype=np.int64) + 2 ** 32,
+                np.arange(10, dtype=np.uint64) + 2 ** 32, np.arange(10) * 1.0):
+        with pytest.raises(ValueError, match="ids"):
+            st.run(o, d, p, 1, ids=bad)
+    with pytest.raises(ValueError, match="first_batch"):
+        st.run(o, d, p, 1, first_batch=2, ids=np.arange(10))
+    seg, dist, _, _ = st.run(o[:0], d[:0], p[:0], 1, ids=[])                 # no tracks: any empty ids
+    assert len(dist) == 0 and len(seg[0]) == 0
+    np.testing.assert_array_equal(st.run(o, d, p, 1, ids=np.arange(10, dtype=np.uint32) + (2 ** 32 - 10))[1],
+                                  st.run(o, d, p, 1, ids=np.arange(10, dtype=np.int64) + (2 ** 32 - 10))[1])
 
 
 FLOAT32_CHECK = r'''
@@ -377,6 +445,25 @@ ref = ps.column(o, d, t)
 assert max(np.abs(got[:, j] - ref[m]).max() for j, m in enumerate(names)) < 0.05
 print("ok")
 '''
+
+
+FLOAT32_FATE = r'''
+import sys
+sys.path.insert(0, sys.argv[1])
+from hepsimkernels import precision as dprec
+from test_step_transport import track_fate_check
+assert dprec.SINGLE
+track_fate_check(1e-5)
+print("ok")
+'''
+
+
+def test_device_track_keys_fate_is_batch_independent_float32():
+    pytest.importorskip("jax")
+    env = dict(os.environ, HEPSIMK_DEVICE_FLOAT="float32", PYTHONPATH=os.pathsep.join([str(ROOT), str(ROOT / "tests")]))
+    out = subprocess.run([sys.executable, "-c", FLOAT32_FATE, str(ROOT / "tests")], env=env, capture_output=True,
+                         text=True, timeout=900)
+    assert out.returncode == 0 and out.stdout.strip().endswith("ok"), out.stderr[-3000:]
 
 
 def test_device_float32():
