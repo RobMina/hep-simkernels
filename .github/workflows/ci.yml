@@ -21,7 +21,7 @@ jobs:
   pytest:
     name: pytest (${{ matrix.name }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 35  # TEMPORARY profiling run; back to 15 before review
     strategy:
       fail-fast: false
       matrix:
@@ -64,7 +64,7 @@ jobs:
           restore-keys: |
             jax-${{ matrix.cache }}-${{ hashFiles(matrix.pins) }}-
       - name: Test
-        run: python -m pytest -q -p no:cacheprovider -n 4 --dist worksteal --durations=0 --durations-min=1.0
+        run: python -m pytest -v -p no:cacheprovider -n 4 --dist worksteal --durations=0 --durations-min=2.0
       - name: Save the JAX compilation cache (main only)
         if: always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/cache/save@v4
