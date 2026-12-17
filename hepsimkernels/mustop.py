@@ -8,23 +8,28 @@ radiative corrections); its direction is isotropic (the decay plane is turned by
 
 mu- (G4MuonMinusCapture, a G4HadronStoppingProcess, whose at-rest step length is 0, so it always wins over decay):
 1. the nucleus: G4ElementSelector, the Fermi-Teller Z law (weight Z n_i per element, 0.66 Z n_i for the halogens,
-   0.56 Z n_i for oxygen), then an isotope by natural abundance (``ISOTOPES``);
+   0.56 Z n_i for oxygen), then an isotope by natural abundance (``ISOTOPES``, Geant4's NIST abundances);
 2. the K-shell binding energy K: G4EmCaptureCascade's sum of the cascade transitions, which telescopes to its K-level
-   energy of Z (``k_level_energy``, the 28-point table interpolated in E / Z^2);
+   energy of Z (``k_level_energy``, the 28-point table interpolated in E / Z^2). The cascade emits that energy
+   exactly once per stop, at the stop time, as X-rays and Auger electrons (0.45 MeV in Al; 10.4 MeV in Pb, whose
+   2p -> 1s X-ray alone is about 5.7 MeV);
 3. G4MuonMinusBoundDecay: capture rate lambda_c (Suzuki, Measday, Roalsvig 1987 table by (Z, A), else the
    Goulard-Primakoff formula with the Ford-Wills Zeff) and bound decay rate lambda_d (Huff factor: von Baeyer-Leiter
    for Z < 14, the empirical fit above); time exponential in lambda_c + lambda_d; capture with probability
    lambda_c / (lambda_c + lambda_d), else decay;
 4. the decay electron: x uniform on [2 m_e / m_mu, 1 + m_e^2 / m_mu^2], kept with probability (3 - 2x) x^2, energy
    x m_mu / 2 in the rest frame of a muon moving with kinetic energy K in a random direction, isotropic there, boosted,
-   kinetic energy E - m_e - 2K; repeated while that energy or the neutrino pair's mass squared is negative.
+   kinetic energy E - m_e - 2K; repeated (muon direction, x and electron direction all redrawn, so the same
+   distribution) while that energy or the neutrino pair's mass squared is negative. The 2K deficit is Geant4's and
+   balances the stop: the neutrino pair takes E_mu - E_b = m_mu - T - m_e - K, so m_mu = K (cascade) + T + m_e +
+   neutrinos; G4MuonMinusBoundDecay deposits nothing locally and ignores the nuclear recoil.
 
 Not produced (the caller decides what they are worth): the cascade's X-rays and Auger electrons (each below about
 0.5 MeV in Al), the neutrinos, and the nuclear-capture products (Bertini in Geant4's G4MuonMinusCapture). The
 nuclear mass in the Z < 14 Huff term is A atomic mass units, not G4NucleiProperties' mass: the term it enters moves
-lambda_d by less than 1e-6. Isotope abundances are IUPAC values (``ISOTOPES``), not read from Geant4's
-G4NistElementBuilder. Energies in MeV, times in ns. Draws use numpy Generators, so they differ from Geant4's; the
-distributions do not."""
+lambda_d by less than 1e-6. Isotope abundances are G4NistElementBuilder's (Geant4 11.3.2) for every element of
+materials.ELEMENTS; a material with an element outside ``ISOTOPES`` is refused. Energies in MeV, times in ns. Draws
+use numpy Generators, so they differ from Geant4's; the distributions do not."""
 from typing import NamedTuple
 
 import numpy as np
@@ -96,28 +101,25 @@ def _k_levels():
 
 _K_LEVEL = _k_levels()
 
-# Natural isotopic abundances (IUPAC) of the elements of materials.ELEMENTS: Z -> ((A, abundance), ...)
+# Natural isotopic abundances as Geant4 11.3.2 builds its NIST elements (G4NistElementBuilder: the isotopes with a
+# nonzero abundance, in percent, normalised to their sum at use), for every element of materials.ELEMENTS:
+# Z -> ((A, abundance %), ...)
 ISOTOPES = {
-    1: ((1, .999885), (2, .000115)), 5: ((10, .199), (11, .801)), 6: ((12, .9893), (13, .0107)),
-    7: ((14, .99636), (15, .00364)), 8: ((16, .99757), (17, .00038), (18, .00205)), 9: ((19, 1.),),
-    11: ((23, 1.),), 12: ((24, .7899), (25, .1000), (26, .1101)), 13: ((27, 1.),),
-    14: ((28, .92223), (29, .04685), (30, .03092)), 15: ((31, 1.),),
-    16: ((32, .9499), (33, .0075), (34, .0425), (36, .0001)), 17: ((35, .7576), (37, .2424)),
-    18: ((36, .003336), (38, .000629), (40, .996035)), 19: ((39, .932581), (40, .000117), (41, .067302)),
-    20: ((40, .96941), (42, .00647), (43, .00135), (44, .02086), (46, .00004), (48, .00187)),
-    22: ((46, .0825), (47, .0744), (48, .7372), (49, .0541), (50, .0518)), 23: ((50, .0025), (51, .9975)),
-    24: ((50, .04345), (52, .83789), (53, .09501), (54, .02365)), 25: ((55, 1.),),
-    26: ((54, .05845), (56, .91754), (57, .02119), (58, .00282)),
-    28: ((58, .68077), (60, .26223), (61, .011399), (62, .036346), (64, .009255)), 29: ((63, .6915), (65, .3085)),
-    30: ((64, .4917), (66, .2773), (67, .0404), (68, .1845), (70, .0061)), 39: ((89, 1.),), 41: ((93, 1.),),
-    42: ((92, .1453), (94, .0915), (95, .1584), (96, .1667), (97, .0960), (98, .2439), (100, .0982)),
-    47: ((107, .51839), (109, .48161)),
-    50: ((112, .0097), (114, .0066), (115, .0034), (116, .1454), (117, .0768), (118, .2422), (119, .0859),
-         (120, .3258), (122, .0463), (124, .0579)),
-    51: ((121, .5721), (123, .4279)), 53: ((127, 1.),), 55: ((133, 1.),),
-    58: ((136, .00185), (138, .00251), (140, .88450), (142, .11114)), 71: ((175, .97401), (176, .02599)),
-    74: ((180, .0012), (182, .2650), (183, .1431), (184, .3064), (186, .2843)), 79: ((197, 1.),),
-    82: ((204, .014), (206, .241), (207, .221), (208, .524))}
+    1: ((1, 99.9885), (2, 0.0115)), 5: ((10, 19.9), (11, 80.1)), 6: ((12, 98.93), (13, 1.07)), 7: ((14, 99.632),
+    (15, 0.368)), 8: ((16, 99.757), (17, 0.038), (18, 0.205)), 9: ((19, 100),), 11: ((23, 100),), 12: ((24, 78.99),
+    (25, 10), (26, 11.01)), 13: ((27, 100),), 14: ((28, 92.2297), (29, 4.6832), (30, 3.0872)), 15: ((31, 100),), 16:
+    ((32, 94.93), (33, 0.76), (34, 4.29), (36, 0.02)), 17: ((35, 75.78), (37, 24.22)), 18: ((36, 0.3365), (38,
+    0.0632), (40, 99.6003)), 19: ((39, 93.2581), (40, 0.0117), (41, 6.7302)), 20: ((40, 96.941), (42, 0.647), (43,
+    0.135), (44, 2.086), (46, 0.004), (48, 0.187)), 22: ((46, 8.25), (47, 7.44), (48, 73.72), (49, 5.41), (50,
+    5.18)), 23: ((50, 0.25), (51, 99.75)), 24: ((50, 4.345), (52, 83.789), (53, 9.501), (54, 2.365)), 25: ((55,
+    100),), 26: ((54, 5.845), (56, 91.754), (57, 2.119), (58, 0.282)), 28: ((58, 68.0769), (60, 26.2231), (61,
+    1.1399), (62, 3.6345), (64, 0.9256)), 29: ((63, 69.17), (65, 30.83)), 30: ((64, 48.63), (66, 27.9), (67, 4.1),
+    (68, 18.75), (70, 0.62)), 39: ((89, 100),), 41: ((93, 100),), 42: ((92, 14.84), (94, 9.25), (95, 15.92), (96,
+    16.68), (97, 9.55), (98, 24.13), (100, 9.63)), 47: ((107, 51.839), (109, 48.161)), 50: ((112, 0.97), (114,
+    0.66), (115, 0.34), (116, 14.54), (117, 7.68), (118, 24.22), (119, 8.59), (120, 32.58), (122, 4.63), (124,
+    5.79)), 51: ((121, 57.21), (123, 42.79)), 53: ((127, 100),), 55: ((133, 100),), 58: ((136, 0.185), (138, 0.251),
+    (140, 88.45), (142, 11.114)), 71: ((175, 97.41), (176, 2.59)), 74: ((180, 0.12), (182, 26.5), (183, 14.31),
+    (184, 30.64), (186, 28.43)), 79: ((197, 100),), 82: ((204, 1.4), (206, 24.1), (207, 22.1), (208, 52.4))}
 
 
 def muon_zeff(Z):
@@ -143,12 +145,12 @@ def capture_rate(Z, A):
     """Nuclear capture rate of a mu- in the 1s orbit of (Z, A) [1/ns]: the table (1/us) where it has (Z, A), else
     Goulard-Primakoff, whose constant 875e-9 makes the formula's value a rate in Geant4's internal 1/ns."""
     Z, A = np.broadcast_arrays(np.asarray(Z, int), np.asarray(A, int))
-    out = np.empty(Z.shape)
-    for idx in np.ndindex(Z.shape):
-        z, a = int(Z[idx]), int(A[idx])
-        rate = CAPTURE_RATES.get((z, a))
-        out[idx] = rate * 1e-3 if rate is not None else float(_goulard_primakoff(z, float(a)))
-    return out
+    pairs, inv = np.unique(np.stack([Z.ravel(), A.ravel()], axis=1), axis=0, return_inverse=True)
+    rates = np.empty(len(pairs))
+    for k, (z, a) in enumerate(pairs):
+        rate = CAPTURE_RATES.get((int(z), int(a)))
+        rates[k] = rate * 1e-3 if rate is not None else float(_goulard_primakoff(int(z), float(a)))
+    return rates[np.ravel(inv)].reshape(Z.shape)
 
 
 def bound_decay_rate(Z, A):
@@ -161,13 +163,19 @@ def bound_decay_rate(Z, A):
 
 
 def nucleus_weights(mat):
-    """(Z, A, cumulative probability) of every isotope of a material's elements under G4ElementSelector."""
+    """(Z, A, cumulative probability) of every isotope of a material's elements under G4ElementSelector. The elements'
+    Z and molar mass come from the material's own ``elements`` table when it has one, else materials.ELEMENTS."""
+    za = getattr(mat, "elements", None) or ELEMENTS
     zs, As, ps = [], [], []
     for sym, w in mat.fractions.items():
-        z, amass = ELEMENTS[sym]
+        z, amass = za[sym]
+        z = int(round(z))
         n = w / amass                                     # atoms per unit mass, up to a constant
         f = 0.66 if z in (9, 17, 35, 53, 85) else 0.56 if z == 8 else 1.0
-        isos = ISOTOPES.get(z, ((int(round(amass)), 1.0),))
+        if z not in ISOTOPES:
+            raise KeyError(f"material {getattr(mat, 'name', mat)!r}: element {sym} (Z = {z}) has no isotopes in "
+                           "mustop.ISOTOPES (add Geant4's G4NistElementBuilder abundances)")
+        isos = ISOTOPES[z]
         tot = sum(ab for _, ab in isos)
         for a, ab in isos:
             zs.append(z)
@@ -284,7 +292,9 @@ def mu_minus_at_rest(rng, mat, n=None, Z=None, A=None):
     """n mu- stopping in material mat (or on given nuclei Z, A): nucleus, time, decay or capture, decay electron."""
     if Z is None:
         Z, A = select_nucleus(rng, mat, n)
-    Z, A = np.asarray(Z, int), np.asarray(A, int)
+    Z, A = np.broadcast_arrays(np.atleast_1d(np.asarray(Z, int)), np.atleast_1d(np.asarray(A, int)))
+    if n is not None and Z.size == 1 and n > 1:
+        Z, A = np.full(n, Z[0]), np.full(n, A[0])
     lc = capture_rate(Z, A)
     ld = bound_decay_rate(Z, A)
     lam = lc + ld
@@ -309,7 +319,9 @@ class AtRest(NamedTuple):
 
 def at_rest(rng, charge, mat):
     """Muons stopped in material mat with charges +1 / -1 (array): decay or capture as Geant4 11.3.2."""
-    charge = np.asarray(charge)
+    charge = np.atleast_1d(np.asarray(charge))
+    if np.any((charge != 1) & (charge != -1)):
+        raise ValueError("at_rest: charges must be +1 or -1")
     n = charge.size
     out = AtRest(np.zeros(n), np.zeros(n, bool), np.zeros(n, int), np.zeros(n), np.zeros((n, 3)),
                  np.zeros(n, int), np.zeros(n, int))

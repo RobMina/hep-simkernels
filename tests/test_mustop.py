@@ -3,6 +3,7 @@ here and the measured values they reproduce, the K-level table, G4ElementSelecto
 spectrum of G4MuonDecayChannel, and the mu- bound decay and capture."""
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -136,3 +137,52 @@ def test_at_rest_mixed_charges():
     assert np.all(np.isin(r.Z[q < 0], (1, 6)))
     # in scintillator nearly every mu- decays (C capture 0.038/us, H 0.0007/us)
     assert r.electron[q < 0].mean() > 0.9
+
+
+def test_geant4_reference_numbers():
+    """Values Geant4 11.3.2 itself gives (G4MuonMinusBoundDecay, G4EmCaptureCascade), written out."""
+    tau_al = 1 / float(S.capture_rate(13, 27) + S.bound_decay_rate(13, 27))
+    assert tau_al == pytest.approx(868.3, rel=2e-4)
+    assert float(S.k_level_energy(13)) == pytest.approx(0.4530, rel=1e-3)
+    assert float(S.k_level_energy(82)) == pytest.approx(10.398, rel=1e-3)
+
+
+def test_isotopes_match_geant4():
+    """Every element of materials.ELEMENTS has G4NistElementBuilder's abundances (spot values, percent)."""
+    for z, _ in M.ELEMENTS.values():
+        assert int(round(z)) in S.ISOTOPES
+    iso = {z: dict(v) for z, v in S.ISOTOPES.items()}
+    assert iso[7] == {14: 99.632, 15: 0.368}
+    assert iso[29] == {63: 69.17, 65: 30.83}
+    assert iso[42][92] == 14.84 and iso[42][98] == 24.13
+    assert iso[71] == {175: 97.41, 176: 2.59}
+    assert iso[13] == {27: 100}
+
+
+def test_cesium_iodide_halogen_factor():
+    zs, As, cum = S.nucleus_weights(M.CESIUM_IODIDE)
+    p = np.diff(np.concatenate([[0], cum]))
+    w = {s: M.CESIUM_IODIDE.fractions[s] / M.ELEMENTS[s][1] for s in ("Cs", "I")}
+    tot = 55 * w["Cs"] + 0.66 * 53 * w["I"]
+    assert p[zs == 53].sum() == pytest.approx(0.66 * 53 * w["I"] / tot)
+    assert set(As[zs == 53]) == {127} and set(As[zs == 55]) == {133}
+
+
+def test_element_tables():
+    mat = SimpleNamespace(name="own", fractions={"X": 1.0}, elements={"X": (13, 26.98)})
+    zs, As, cum = S.nucleus_weights(mat)
+    assert list(zs) == [13] and list(As) == [27] and cum[-1] == 1.0
+    with pytest.raises(KeyError, match="no isotopes"):
+        S.nucleus_weights(SimpleNamespace(name="u", fractions={"X": 1.0}, elements={"X": (95, 243.0)}))
+
+
+def test_argument_shapes():
+    rng = np.random.default_rng(7)
+    r = S.mu_minus_at_rest(rng, None, Z=13, A=27)
+    assert r.Z.shape == (1,) and r.time.shape == (1,)
+    r = S.mu_minus_at_rest(rng, None, n=5, Z=13, A=27)
+    assert r.Z.shape == (5,)
+    rates = S.capture_rate(np.array([[13, 6], [13, 82]]), np.array([[27, 12], [27, 208]]))
+    assert rates.shape == (2, 2) and rates[0, 0] == rates[1, 0] == pytest.approx(0.6985e-3)
+    with pytest.raises(ValueError):
+        S.at_rest(rng, np.array([1, 0, -1]), M.ALUMINIUM)

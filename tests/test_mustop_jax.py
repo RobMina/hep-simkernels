@@ -42,7 +42,7 @@ def test_bound_electron_matches_numpy():
     assert _ks(T, Tr) > 1e-3
 
 
-@pytest.mark.parametrize("mat", [M.ALUMINIUM, M.POLYSTYRENE], ids=["al", "ps"])
+@pytest.mark.parametrize("mat", [M.ALUMINIUM, M.POLYSTYRENE, M.TUNGSTEN, M.LEAD], ids=["al", "ps", "w", "pb"])
 def test_mu_minus_matches_numpy(mat):
     tab = SJ.nucleus_tables(mat)
     r = jax.jit(SJ.mu_minus_at_rest, static_argnums=2)(jax.random.key(3), tab, N)

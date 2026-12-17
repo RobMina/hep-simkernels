@@ -11,7 +11,10 @@ lookups by (Z, A). Accept-reject loops run a fixed number of rounds and report t
 - the bound-decay x from (3 - 2x) x^2 on [xmin, xmax] (acceptance about 1/2) in ``inner`` rounds, and the
   kinematic condition (T >= 0, neutrino-pair mass^2 >= 0) in ``outer`` rounds.
 
-With the defaults (32 and 8) a lane fails with probability below 1e-9. Compute in the dtype of the device float
+A lane fails after ``outer`` rounds with probability about q^outer, q being the share of the boosted Michel
+spectrum below T = 0 (electron energy below m_e + 2K): q ~ 1e-5 in Al, ~0.1 in Pb and W, so the failure probability
+grows steeply with Z. With the defaults (inner 32, outer 12) it is below about 1e-11 per lane up to Pb (the inner
+loop adds 2^-32 per round). Compute in the dtype of the device float
 (precision); draws use jax.random keys, so they differ from the NumPy sampler; the distributions do not."""
 from typing import NamedTuple
 
@@ -85,7 +88,7 @@ def _boost(E, p, beta):
     return gamma * (E + bp), p + (gamma2 * bp + gamma * E)[..., None] * beta
 
 
-def bound_electron(key, K, inner=32, outer=8):
+def bound_electron(key, K, inner=32, outer=12):
     """(kinetic energy, direction [n, 3], accepted) of the decay electrons of mu- bound with energy K [n] [MeV]."""
     n = K.shape[0]
     kx, ka, km, ke = jax.random.split(key, 4)
@@ -126,7 +129,7 @@ class MuMinusAtRest(NamedTuple):
     accepted: jnp.ndarray   # the decay electron's rounds accepted (True where captured)
 
 
-def mu_minus_at_rest(key, tables, n, inner=32, outer=8):
+def mu_minus_at_rest(key, tables, n, inner=32, outer=12):
     """n mu- stopping in the material of tables (nucleus_tables): nucleus, time, decay or capture, decay electron."""
     ks, kt, kd, ke = jax.random.split(key, 4)
     i = jnp.minimum(jnp.searchsorted(tables.cum, jax.random.uniform(ks, (n,), dprec.FLOAT)), tables.cum.shape[0] - 1)
