@@ -3,7 +3,8 @@
 NumPy references with JAX twins (float32 or float64, hepsimkernels.precision): energy loss with Urban fluctuations
 (eloss, eloss_jax), electron ionisation (eioni), multiple scattering (emsc), bremsstrahlung (ebrem), annihilation
 (eannihil), muon radiative losses (muradiative, muradiative_jax), electron slab propagation (eslab, eslab_jax,
-slab_jax), straight-line transport through GDML geometry (world, transport, crossings, geometry.annulus_jax),
+slab_jax) and field-off stepping over convex pieces (estep), straight-line transport through GDML geometry (world,
+transport, crossings, geometry.annulus_jax),
 navigation in GDML geometry of signed convex pieces (gdml, navigator, navigator_jax) and exact analytic CSG navigation
 (csg, csg_jax), helix stepping in field maps (ehelix), decay kinematics (decays, decays_jax), a parametric EM
 shower profile (emshower, emshower_jax), deterministic material effects for track fits (fitmaterial,
