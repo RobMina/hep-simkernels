@@ -160,46 +160,62 @@ def piece_world(geo):
     return estep.PieceWorld(pieces)
 
 
-def cmd_draw(a):
+def _draw_chunk(job):
+    """One kernel batch of one case: (case index, case, run, n, seed, start) -> dict of per-primary arrays. The
+    random stream depends on (case, seed, start) only, so the result does not depend on the number of workers."""
     import numpy as np
     sys.path.insert(0, str(HERE.parent.parent))
     from hepsimkernels import estep, materials as M
+    k, case, run, n, seed, i = job
+    mats = {"G4_POLYSTYRENE": M.POLYSTYRENE, "G4_Al": M.ALUMINIUM, "G4_AIR": M.AIR}
+    geo = CASES[case][0]
+    thr = json.loads((Path(run) / "g4" / f"{case}_A.json").read_text())["thresholds_MeV"]
+    tcut = {m: thr[m]["e-"] for m in thr}
+    kcut = {m: thr[m]["gamma"] for m in thr}
+    world = piece_world(geo)
+    _, wh = boxes(geo)
+    nb = len(boxes(geo)[0])
+    chunk = primaries(case, n, 9000 + k + 100 * seed)[i:i + CRIT["kernel_batch"]]
+    rng = np.random.default_rng([7000 + k + 100 * seed, i])
+    pdg = np.array([p[0] for p in chunk])
+    x = np.array([p[1] for p in chunk])
+    u = np.array([p[2] for p in chunk])
+    T0 = np.array([p[3] for p in chunk])
+    r = estep.transport(rng, world, mats, x, u, T0, tcut, kcut, -np.array(wh), np.array(wh), positron=pdg < 0,
+                        max_step=CRIT["max_step_mm"], air=M.AIR)
+    m = len(chunk)
+    ed = np.zeros((m, nb))
+    for p, dep in r.edep.items():
+        ed[:, p] = dep
+    cnt = lambda s: (np.bincount(s.track, minlength=m), np.bincount(s.track, s.energy, minlength=m))
+    (n_b, E_b), (n_a, E_a), (n_d, E_d) = cnt(r.photons), cnt(r.annihilation), cnt(r.deltas)
+    return dict(T0=T0, fate=r.escaped.astype(int), T=np.where(r.escaped, r.T, 0.0), x=r.position, u=r.direction,
+                path=r.path, n_brem=n_b, E_brem=E_b, n_anni=n_a, E_anni=E_a, n_delta=n_d, E_delta=E_d, edep=ed,
+                edep_air=r.air)
+
+
+def cmd_draw(a):
+    import time
+    import numpy as np
     run = Path(a.run)
     (run / "arms").mkdir(exist_ok=True)
-    mats = {"G4_POLYSTYRENE": M.POLYSTYRENE, "G4_Al": M.ALUMINIUM, "G4_AIR": M.AIR}
-    for k, case in enumerate(CASES):
-        geo = CASES[case][0]
-        meta = json.loads((run / "g4" / f"{case}_A.json").read_text())
-        thr = meta["thresholds_MeV"]
-        tcut = {m: thr[m]["e-"] for m in thr}
-        kcut = {m: thr[m]["gamma"] for m in thr}
-        world = piece_world(geo)
-        _, wh = boxes(geo)
-        lo, hi = -np.array(wh), np.array(wh)
-        prim = primaries(case, a.n, 9000 + k + 100 * a.seed)
-        rng = np.random.default_rng(7000 + k + 100 * a.seed)
-        parts = []
-        nb = len(boxes(geo)[0])
-        for i in range(0, a.n, CRIT["kernel_batch"]):
-            chunk = prim[i:i + CRIT["kernel_batch"]]
-            pdg = np.array([p[0] for p in chunk])
-            x = np.array([p[1] for p in chunk])
-            u = np.array([p[2] for p in chunk])
-            T0 = np.array([p[3] for p in chunk])
-            r = estep.transport(rng, world, mats, x, u, T0, tcut, kcut, lo, hi, positron=pdg < 0,
-                                max_step=CRIT["max_step_mm"], air=M.AIR)
-            m = len(chunk)
-            ed = np.zeros((m, nb))
-            for p, dep in r.edep.items():
-                ed[:, p] = dep
-            cnt = lambda s: (np.bincount(s.track, minlength=m), np.bincount(s.track, s.energy, minlength=m))
-            (n_b, E_b), (n_a, E_a), (n_d, E_d) = cnt(r.photons), cnt(r.annihilation), cnt(r.deltas)
-            parts.append(dict(T0=T0, fate=r.escaped.astype(int), T=np.where(r.escaped, r.T, 0.0), x=r.position,
-                              u=r.direction, path=r.path, n_brem=n_b, E_brem=E_b, n_anni=n_a, E_anni=E_a,
-                              n_delta=n_d, E_delta=E_d, edep=ed, edep_air=r.air))
-        out = {kk: np.concatenate([p[kk] for p in parts]) for kk in parts[0]}
+    jobs = [(k, case, str(run), a.n, a.seed, i) for k, case in enumerate(CASES)
+            for i in range(0, a.n, CRIT["kernel_batch"])]
+    t0 = time.time()
+    if a.workers > 1:
+        import multiprocessing as mp
+        with mp.get_context("fork").Pool(a.workers) as pool:
+            parts = pool.map(_draw_chunk, jobs, chunksize=1)
+    else:
+        parts = [_draw_chunk(j) for j in jobs]
+    wall = time.time() - t0
+    for case in CASES:
+        mine = [p for p, j in zip(parts, jobs) if j[1] == case]
+        out = {kk: np.concatenate([p[kk] for p in mine]) for kk in mine[0]}
         np.savez_compressed(run / "arms" / f"estep_float64_{case}.npz", **out)
         print(f"estep {case}: {a.n} primaries, escaped {out['fate'].mean():.4f}")
+    print(f"draw: {len(CASES) * a.n} primaries, {a.workers} workers, wall {wall:.1f} s, "
+          f"{1e3 * wall * a.workers / (len(CASES) * a.n):.2f} core-ms per primary")
 
 
 # ---------------------------------------------------------------- tests
@@ -355,6 +371,7 @@ def main():
     c = sp.add_parser("commands"); c.add_argument("run"); c.add_argument("--events", type=int, default=250_000)
     d = sp.add_parser("draw"); d.add_argument("run"); d.add_argument("--n", type=int, default=100_000)
     d.add_argument("--seed", type=int, default=0)
+    d.add_argument("--workers", type=int, default=1)
     m = sp.add_parser("compare"); m.add_argument("run")
     a = ap.parse_args()
     {"commands": cmd_commands, "draw": cmd_draw, "compare": cmd_compare}[a.cmd](a)

@@ -189,7 +189,8 @@ def _kdsdk_many(zs, k, T, positron):
         invbeta1 = np.sqrt(invb2)
         invbeta2 = (e2 + ME) / np.sqrt(np.where(e2 > 0, e2 * (e2 + 2 * ME), 1.0))
         dum0 = 2 * np.pi * ALPHA * zz * (invbeta1 - invbeta2)
-        v = np.where((e2 > 0) & (dum0 >= -12.0), v * np.exp(np.maximum(dum0, -12.0)), 0.0)
+        # lanes with k >= T (left out by the callers) get a finite exponent; the others are unchanged
+        v = np.where((e2 > 0) & (dum0 >= -12.0), v * np.exp(np.maximum(np.where(e2 > 0, dum0, -12.0), -12.0)), 0.0)
     return v
 
 
