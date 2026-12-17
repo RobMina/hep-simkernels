@@ -3,7 +3,9 @@
 A floating-point reduction on a GPU may sum in an order that depends on the batch shape or on atomics, so the last
 bits of a sum can change with padding or between runs. quantize() maps values to int64 fixed point; integer sums
 (onehot_sum, seg_reduce) are then exact in any order, and the result is the same for any padding. ordered_dot()
-contracts a short last axis in a fixed order (no batch-dependent contraction).
+contracts a short last axis in a fixed order (no batch-dependent contraction). add_at_ordered() / multiply_at_ordered()
+are np.add.at / np.multiply.at with NumPy's own order (row order per element), so a device port of host bookkeeping
+gives the host's sums bit for bit.
 """
 import jax
 import jax.numpy as jnp
@@ -36,3 +38,46 @@ def ordered_dot(x, w):
     for i in range(1, x.shape[-1]):
         out = out + x[..., i] * w[i]
     return out
+
+
+def ranks(idx, valid, bound):
+    """rank [r] of each row among the valid rows with the same idx, in row order (0 for the first); idx [r] integers
+    in 0..bound - 1 (bound static). Invalid rows get ranks too, among themselves; mask them."""
+    from . import keysort
+    key = jnp.where(valid, idx, bound).astype(jnp.int64)
+    o = keysort.stable_order(key, int(bound))
+    ks = key[o]
+    start = jnp.concatenate([jnp.ones(1, bool), ks[1:] != ks[:-1]])
+    pos = jnp.arange(key.shape[0])
+    first = jax.lax.cummax(jnp.where(start, pos, 0))
+    return jnp.zeros_like(pos).at[o].set(pos - first)
+
+
+def _at_ordered(acc, idx, vals, valid, op):
+    r = idx.shape[0]
+    if valid is None:
+        valid = jnp.ones(r, bool)
+    k = acc.shape[0]
+    rank = ranks(idx, valid, k)
+    top = jnp.max(jnp.where(valid, rank, -1), initial=-1)
+    sel_shape = (r,) + (1,) * (vals.ndim - 1)
+
+    def body(i, a):
+        sel = valid & (rank == i)
+        tgt = jnp.where(sel, idx, k)
+        if op == "add":
+            return a.at[tgt].add(jnp.where(sel.reshape(sel_shape), vals, 0), mode="drop")
+        return a.at[tgt].multiply(jnp.where(sel.reshape(sel_shape), vals, 1), mode="drop")
+    return jax.lax.fori_loop(0, top + 1, body, acc)
+
+
+def add_at_ordered(acc, idx, vals, valid=None):
+    """np.add.at(acc, idx, vals) bit for bit: acc [k, ...] float, idx [r] in 0..k - 1, vals [r, ...]; the rows that
+    land on one element are added in row order, one row per element per pass (passes = the most rows on one
+    element), so no two additions race and the sum is NumPy's sequential one. valid [r]: rows to use (default all)."""
+    return _at_ordered(acc, idx, vals, valid, "add")
+
+
+def multiply_at_ordered(acc, idx, vals, valid=None):
+    """np.multiply.at(acc, idx, vals) bit for bit, as add_at_ordered."""
+    return _at_ordered(acc, idx, vals, valid, "multiply")
