@@ -1,4 +1,4 @@
-# Nightly CI (and on demand): the full matrix of pull-request CI's predecessors with --runnightly, which runs every
+# Nightly CI (and on demand): the former pull-request matrix with --runnightly, which runs every
 # entry of tests/ci_tiers.txt (the tests moved out of pull-request CI for time, and the ones the floor PR job skips).
 # Pull-request CI (ci.yml) runs Python 3.13 and the JAX floor only, so every test runs at least nightly:
 # - Python 3.10 and 3.11: NumPy only (jax 0.11.2 has no wheels there): the JAX tests must skip cleanly;
@@ -47,7 +47,7 @@ jobs:
           PINS: ${{ matrix.pins }}
           SIMLIB: ${{ matrix.simlib }}
         run: |
-          ref=b5868350f789f49dfc174110e72d55a40758de67
+          ref=b5868350f789f49dfc174110e72d55a40758de67   # the pin of ci.yml: move both together
           [ "$SIMLIB" = main ] && ref=main
           if [ -n "$PINS" ]; then
             python -m pip install -r "$PINS" pytest-xdist==3.9.0
@@ -59,6 +59,7 @@ jobs:
             python -m pip install pytest-xdist==3.9.0 "hep-simlib @ git+https://github.com/RobMina/hep-simlib.git@$ref"
             python -m pip install -e '.[test]'
           fi
+          python -m pip check
           python -c "import importlib.metadata as m; print('hep-simlib', m.distribution('hep-simlib').read_text('direct_url.json'))"
       - name: Test (with the nightly tier)
         run: python -m pytest -q -p no:cacheprovider -n 4 --dist worksteal --runnightly --durations=25

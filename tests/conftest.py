@@ -62,13 +62,14 @@ def _repo_id(item):
     return rel + "::" + item.nodeid.split("::", 1)[1] if "::" in item.nodeid else rel
 
 
-def _apply_ci_tiers(items):
-    """Mark the items listed in ci_tiers.txt nightly or floor_deferred; an entry of a collected file must match."""
+def _apply_ci_tiers(items, check):
+    """Mark the items listed in ci_tiers.txt nightly or floor_deferred; with check, an entry of a collected file must
+    match (off when the command line names single tests, which collects only part of a file)."""
     ids = [(_repo_id(item), item) for item in items]
     files = {i.split("::")[0] for i, _ in ids}
     for tier, node in _ci_tiers():
         hits = [item for i, item in ids if i == node or i.startswith(node + "[")]
-        if not hits and node.split("::")[0] in files:
+        if check and not hits and node.split("::")[0] in files:
             raise pytest.UsageError(f"ci_tiers.txt: {node} matches no test (renamed?)")
         for item in hits:
             item.add_marker(pytest.mark.nightly if tier == "nightly" else pytest.mark.floor_deferred)
@@ -76,7 +77,7 @@ def _apply_ci_tiers(items):
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(config, items):
-    _apply_ci_tiers(items)
+    _apply_ci_tiers(items, check=not any("::" in str(a) for a in config.args))
     for item in items:
         keep = item.get_closest_marker("pr_params")
         callspec = getattr(item, "callspec", None)

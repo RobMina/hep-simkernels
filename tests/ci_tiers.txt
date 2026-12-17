@@ -11,7 +11,7 @@
 # nightly: float32 subprocess checks (the float64 device checks of the same module stay per PR); extra energies,
 # materials or dtypes of a check whose default case stays per PR; the longest checks of optional levers (grid versus
 # dense steps, interpreted kernels, batch independence, reproducibility); the slabcompare tool runs; and the
-# variance-reduction photonuclear switch.
+# variance-reduction photonuclear switch and family weights.
 nightly tests/test_cosmicmu.py::test_float32_device
 nightly tests/test_csg.py::test_device_float32
 nightly tests/test_csg_nested.py::test_device_float32
