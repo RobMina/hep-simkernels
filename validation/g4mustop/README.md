@@ -76,6 +76,9 @@ sbatch -A <account> -p standard -c 8 --mem 32G -t 1:00:00 run_g4.sbatch RUN <hep
 sbatch -A <account> -p standard -c 1 --mem 16G -t 1:00:00 run_compare.sbatch RUN <hep-simkernels> <py.sif>
 ```
 
+The dry run (`dry_run.py`) feeds compare.py a "Geant4" sample drawn from mustop itself, to check the harness and
+the pass rule before any Geant4 output.
+
 ## Result (2026-12-17): mustop and mustop_jax pass
 
 Geant4 11.3.2 (geant4-11-03-patch-02), 10^6 stops per (material, sign); every arm with 10^6 draws per case. 85
