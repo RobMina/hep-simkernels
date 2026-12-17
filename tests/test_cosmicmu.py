@@ -33,7 +33,8 @@ def test_default_flux_formula():
         n = max(0.1, 2.856 - 0.655 * math.log(p))
         want = 1600.0 * (p + 2.68) ** -3.175 * p ** 0.279 * math.cos(th) ** n
         assert math.isclose(float(CM.default_flux(np.float64(p), np.float64(th))), want, rel_tol=1e-14)
-    assert float(CM.default_flux(np.float64(3.0), np.float64(math.pi / 2))) == 0.0
+    assert float(CM.default_flux(np.float64(3.0), np.float64(math.pi / 2))) < 1e-30      # cos(pi/2) rounds to 6e-17
+    assert float(CM.default_flux(np.float64(3.0), np.float64(1.6))) == 0.0                # below the horizon
 
 
 def test_uniforms_match_keyed_uniform():
