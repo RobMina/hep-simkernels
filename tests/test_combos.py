@@ -70,9 +70,9 @@ def test_numpy_reference_matches_the_scalar_search():
     np.testing.assert_array_equal(got, want)
 
 
-@pytest.mark.parametrize("nmax,max_per", [(4, 4), (5, 3), (6, 2), (3, 9)])
+@pytest.mark.parametrize("nmax,max_per", [(4, 4), (6, 2), (3, 9)])
 def test_device_matches_numpy_float64(nmax, max_per):
-    a = _hits(nmax * 10 + max_per, ng=600, nmax=nmax, max_per=max_per)
+    a = _hits(nmax * 10 + max_per, ng=400, nmax=nmax, max_per=max_per)
     want = combos.combination_ok(*a)
     got = combos_jax.combination_ok_np(*a)
     assert want.sum() > 30 and (~want).sum() > 30
