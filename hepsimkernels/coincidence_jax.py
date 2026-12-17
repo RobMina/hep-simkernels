@@ -40,7 +40,8 @@ def pattern_probs(p, nmax):
 
 
 def p_at_least(pb, k, nmax):
-    """P(at least k fired layers) [...] from pattern probabilities pb [..., 2^nmax] and k [...]."""
+    """P(at least k fired layers) [...] from pattern probabilities pb [..., 2^nmax] and k [...] (jnp.sum: XLA's
+    reduction order, not a fixed one; window_q's pattern sum is the fixed-order one)."""
     B = jnp.arange(1 << nmax)
     pop = jax.lax.population_count(B)
     return jnp.sum(jnp.where(pop >= k[..., None], pb, 0.0), axis=-1)
@@ -55,7 +56,7 @@ def window_q(ts, lay, valid, W, k, pb, nmax):
     lbit = jnp.left_shift(jnp.int32(1), lay.astype(jnp.int32))                     # [G, K]
     a = ts[:, :, :, None]                                                            # anchor
     j = ts[:, :, None, :]
-    inw = (j >= a) & (j <= a + W[:, None, None, None])                               # [G, S, K, K]
+    inw = (j >= a) & (j <= a + W[:, None, None, None]) & valid[:, None, None, :]     # [G, S, K, K] valid members
     mem = jnp.where(inw, lbit[:, None, None, :], 0)
     mem = jax.lax.reduce(mem, jnp.int32(0), jax.lax.bitwise_or, (3,))               # [G, S, K] layers in window
     cnt = jax.lax.population_count(B[None, None, None, :] & mem[..., None])          # [G, S, K, P]
