@@ -114,7 +114,7 @@ its own copy:
 |---|---|
 | `device.shapes` | `bucket` (power-of-two, or geometric tiers with `growth`), `buckets`, `tier`, `pad_rows`: padded shapes, so a stream of inputs compiles a handful of programs |
 | `device.capacity` | `Capacities`, `derive`: fixed shapes from a capacity file sized from recorded demand; an overflow falls back to the bucket and is counted, never truncated |
-| `device.compile_cache` | `enable` (optionally one subdirectory per device model and JAX version), `describe` (source, cold or warm), `measure`, `totals`: the JAX persistent compilation cache for every compile, and per-block cache hits, misses and compile seconds |
+| `device.compile_cache` | `enable` (optionally one subdirectory per device model and JAX version), `describe` (source, cold or warm), `measure`, `totals`, `compile_logged`: the JAX persistent compilation cache for every compile, and per-block cache hits, misses and compile seconds |
 | `device.budget` | `memory_budget`, `batch_bounds`: whole-event batches sized from the device's free memory |
 | `device.lanes` | `run_resident`: the resident lane pool (refill, compaction into power-of-two buckets, an optional pre-compiled bucket ladder, a tail chunk for small buckets); `rank_fit`, `gather` |
 | `device.masked` | `apply_masked`: a lane-wise function (e.g. a keyed rejection sampler) on the masked lanes only, gathered into fixed slots and looped over chunks so no lane is dropped; unselected lanes are never evaluated, and each selected lane runs the same per-lane program as at full width (bit-identical on CPU) |

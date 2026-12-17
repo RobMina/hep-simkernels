@@ -298,6 +298,31 @@ def test_compile_cache_from_the_environment_is_reported(tmp_path):
     assert r["start"]["dir"] == str(tmp_path / "envcache") and r["start"]["at_enable"] is None
 
 
+AOT = """
+import json, sys
+import jax, jax.numpy as jnp
+from hepsimkernels.device import compile_cache
+compile_cache.enable(sys.argv[1])
+x = jnp.arange(23.0)                                   # helper arrays before the logged compile
+log = []
+c = compile_cache.compile_logged(jax.jit(lambda v: jnp.tanh(v) * 4.0 + v.max()).lower(x), log, program="p")
+print(json.dumps({"log": log, "y": float(c(x)[5])}))
+"""
+
+
+def test_compile_cache_ahead_of_time_compile_reads_the_cache(tmp_path):
+    """jit(f).lower().compile() goes through the persistent cache: a second process reads the first one's executable
+    and JAX reports it with the hit event compile_logged counts (a guard against a renamed event)."""
+    env = {k: v for k, v in os.environ.items() if k != "JAX_COMPILATION_CACHE_DIR"}
+    env["PYTHONPATH"] = str(ROOT)
+    run = lambda: json.loads(subprocess.run([sys.executable, "-c", AOT, str(tmp_path / "cache")], check=True,  # noqa
+                                            env=env, capture_output=True, text=True).stdout.strip().splitlines()[-1])
+    first, second = run(), run()
+    (a,), (b,) = first["log"], second["log"]
+    assert a["program"] == "p" and not a["cache_hit"] and a["misses"] >= 1 and a["hits"] == 0
+    assert b["cache_hit"] and b["hits"] >= 1 and b["misses"] == 0 and first["y"] == second["y"]
+
+
 def test_compile_cache_second_process_hits(tmp_path):
     cache = tmp_path / "cache"
     env = {**os.environ, "PYTHONPATH": str(ROOT)}
