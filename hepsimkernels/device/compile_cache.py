@@ -19,8 +19,10 @@ measure() counts what a block of code compiled (one process-wide jax.monitoring 
 lookups of the persistent cache, hits, misses (lookups that were not hits), writes, XLA compile steps and their
 seconds (a cache read included). Counts are process-wide: every compile inside the block counts (other threads'
 too), so create helper arrays and keys (jax.random.key(0) compiles a small program) before it. compile_logged()
-compiles one ahead-of-time program (jit(f).lower(...)) inside measure() and logs it. A second compile of the same
-program in one process is served from memory and fires no cache event: a hit shows only in a later process.
+compiles one ahead-of-time program (jit(f).lower(...)) inside measure() and logs it. A second call of the same jitted
+function (or a second compile of the same lowering) in one process is served from memory and fires no cache event; a
+new jit wrapper of the same function looks the persistent cache up again. JAX looks the cache up even with no
+directory set: lookups and misses then equal the compiles, with no hit.
 """
 import os
 import re
@@ -31,7 +33,7 @@ from pathlib import Path
 
 REQUEST = "/jax/compilation_cache/compile_requests_use_cache"   # one per persistent-cache lookup
 HIT = "/jax/compilation_cache/cache_hits"
-WRITE = "/jax/compilation_cache/cache_misses"     # JAX records it when it writes an entry (not on every miss)
+WRITE = "/jax/compilation_cache/cache_misses"     # JAX records it when it goes to write an entry (not on every miss)
 COMPILE = "/jax/core/compile/backend_compile_duration"
 SAVED = "/jax/compilation_cache/compile_time_saved_sec"
 _COUNTS = {REQUEST: "lookups", HIT: "hits", WRITE: "writes"}
@@ -59,11 +61,12 @@ def _on_duration(event, duration, *args, **kwargs):
 
 
 def _listen():
-    if not _state["listening"]:
-        import jax
-        jax.monitoring.register_event_listener(_on_event)
-        jax.monitoring.register_event_duration_secs_listener(_on_duration)
-        _state["listening"] = True
+    with _lock:
+        if not _state["listening"]:
+            import jax
+            jax.monitoring.register_event_listener(_on_event)
+            jax.monitoring.register_event_duration_secs_listener(_on_duration)
+            _state["listening"] = True
 
 
 def _safe(s):
@@ -145,8 +148,8 @@ def enable(directory, by_device=False):
         path = path / device_subdir()
     path.mkdir(parents=True, exist_ok=True)
     import jax
-    _reset_if_initialized_elsewhere(path)
     jax.config.update("jax_compilation_cache_dir", str(path))
+    _reset_if_initialized_elsewhere(path)      # after the update: a compile in between sets the cache up on path
     jax.config.update("jax_persistent_cache_min_compile_time_secs", 0.0)
     jax.config.update("jax_persistent_cache_min_entry_size_bytes", -1)
     n, b = contents(str(path))
@@ -206,10 +209,10 @@ def totals():
 @contextmanager
 def measure():
     """Compile accounting of a block: ``with measure() as m: ...`` fills m on exit with the block's lookups of the
-    persistent cache, hits, misses (lookups - hits), writes (entries JAX wrote: none for a compile under its
-    min_compile_time_s), compiles and compile_s (XLA compile steps and their seconds, a cache read included),
+    persistent cache, hits, misses (lookups - hits), writes (entries JAX went to write: none for a compile under its
+    min_compile_time_s; an entry another process wrote first counts but is not written again), compiles and compile_s (XLA compile steps and their seconds, a cache read included),
     saved_s (JAX's figure: each hit's recorded compile time in whole seconds minus the read time, so <= 0 for
-    sub-second kernels) and cache_hit (every lookup a hit)."""
+    sub-second kernels) and cache_hit (at least one hit and no miss)."""
     _listen()
     with _lock:
         before = dict(_totals)
@@ -225,8 +228,8 @@ def measure():
 
 def compile_logged(lowered, log=None, **tags):
     """Compile an ahead-of-time program (``jax.jit(f).lower(...)``) under measure(); append to ``log`` (a list, if
-    given) one entry: the tags, compile_s (wall seconds of the compile or cache read), cache_hit (every lookup a
-    hit), hits and misses. Returns the compiled executable."""
+    given) one entry: the tags, compile_s (wall seconds of the compile or cache read), cache_hit (at least one hit
+    and no miss), hits and misses. Returns the compiled executable."""
     import time
     t = time.perf_counter()
     with measure() as m:
