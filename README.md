@@ -90,8 +90,9 @@ pip install 'hep-simkernels[jax] @ git+https://github.com/RobMina/hep-simkernels
 hep-simkernels requires hep-simlib by name and does not pin it, so a project that pins both (mu2e-fastsim, for
 example) keeps its own pair. The table gives, for each range of hep-simkernels `main`, the hep-simlib commit it was
 written against and the one CI tests it with. A pull request that needs a newer hep-simlib moves the pin in
-`.github/workflows/ci.yml` and adds a row here. The `simlib-main` CI job (not required) also runs the tests against
-hep-simlib `main`, so a hep-simlib change that breaks these kernels shows before a project moves its pins.
+`.github/workflows/ci.yml` and `.github/workflows/nightly.yml` and adds a row here. The nightly `hep-simlib main` job
+(not required) also runs the tests against hep-simlib `main`, so a hep-simlib change that breaks these kernels shows
+before a project moves its pins.
 
 | hep-simkernels `main` | needs hep-simlib | CI tests with | hep-simlib API used |
 |---|---|---|---|
