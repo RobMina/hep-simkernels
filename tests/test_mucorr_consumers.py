@@ -10,6 +10,7 @@ index)), msc_jax.thin_layer and transport.material_step.
    mean with them.
 5. transport.material_step takes corrections (True or a mask per lane, charge per lane): unchanged without them, the
    corrected mean with eloss.sample_loss's fluctuation with them.
+6. Plans of GDML materials (csg.gdml_material) read Z and A from the material's own elements.
 """
 import numpy as np
 import pytest
@@ -162,3 +163,30 @@ def test_material_step_takes_corrections():
         if corr is True:   # all lanes corrected: eloss.sample_loss with corrections draws the same
             ref = E.sample_loss(np.random.default_rng(seed), mat, p, L, 1e9, mass, corrections=True)
             np.testing.assert_array_equal(loss[ref < tk], ref[ref < tk])
+
+
+def test_plan_of_gdml_materials_uses_their_own_elements():
+    """csg.gdml_material keys elements by their GDML names (Boron), a single-element material by its own name
+    (StoppingTarget_Al), and may hold elements ELEMENTS lacks (Ge): the plan reads Z and A from the material."""
+    import xml.etree.ElementTree as ET
+    from hepsimkernels import csg, mucorr as MC
+    xml = """<materials>
+      <element name="Boron" formula="B" Z="5"><atom value="10.811"/></element>
+      <element name="Hydrogen" formula="H" Z="1"><atom value="1.00794"/></element>
+      <element name="Germanium" formula="Ge" Z="32"><atom value="72.63"/></element>
+      <material name="StoppingTarget_Al" Z="13"><D value="2.7" unit="g/cm3"/><MEE value="166" unit="eV"/>
+        <atom value="26.981538"/></material>
+      <material name="GeBH"><D value="3.1" unit="g/cm3"/><MEE value="250" unit="eV"/>
+        <fraction n="0.9" ref="Germanium"/><fraction n="0.07" ref="Boron"/><fraction n="0.03" ref="Hydrogen"/></material>
+    </materials>"""
+    nodes = {e.get("name"): e for e in ET.fromstring(xml)}
+    al = csg.gdml_material("StoppingTarget_Al", nodes)
+    gebh = csg.gdml_material("GeBH", nodes)
+    p = np.geomspace(10.0, 1e5, 300)
+    ref = M.Material("al_table", 2.7, 166.0, {"Al": 1.0})       # the same aluminium from the ELEMENTS table
+    np.testing.assert_allclose(MC.shell(MC.plan(al), p), MC.shell(MC.plan(ref), p), rtol=1e-12, atol=1e-15)
+    np.testing.assert_allclose(MC.barkas(MC.plan(al), p), MC.barkas(MC.plan(ref), p), rtol=1e-12, atol=1e-15)
+    np.testing.assert_allclose(MC.shell(MC.plan(gebh), p), MC.shell_exact(gebh, p), rtol=0, atol=1e-5)
+    np.testing.assert_allclose(MC.barkas(MC.plan(gebh), p), MC.barkas_exact(gebh, p), rtol=0, atol=1e-5)
+    assert np.all(np.isfinite(E.dedx_restricted(gebh, p, 1e9, corrections=True, charge=-1.0)))
+    MJ.stack([MJ.plan(al), MJ.plan(gebh), MJ.plan(M.BY_NAME["G4_AIR"])])

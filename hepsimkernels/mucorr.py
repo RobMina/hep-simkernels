@@ -153,10 +153,13 @@ def _electrons(iz, shell):
 
 
 def _atoms(mat):
-    """(Z, iz, atom fraction) per element of mat (mass fractions -> atom fractions with the element A)."""
+    """(Z, iz, atom fraction) per element of mat (mass fractions -> atom fractions with the element A). Z and A come
+    from the material's own elements where it has them (csg.GDMLMaterial: GDML element names and isotopes, elements the
+    ELEMENTS table lacks), else from ELEMENTS."""
     zs, ns = [], []
+    own = getattr(mat, "elements", None) or {}
     for e, w in mat.fractions.items():
-        z, a = ELEMENTS[e][0], ELEMENTS[e][1]
+        z, a = own[e] if e in own else ELEMENTS[e][:2]
         zs.append(float(z))
         ns.append(w / a)
     ns = np.array(ns) / np.sum(ns)
