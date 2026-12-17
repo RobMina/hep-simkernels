@@ -34,5 +34,5 @@
     "Allison, J. et al., \"Geant4 developments and applications\", IEEE Transactions on Nuclear Science 53 (2006) 270, doi:10.1109/TNS.2006.869826",
     "Allison, J. et al., \"Recent developments in Geant4\", Nuclear Instruments and Methods in Physics Research Section A 835 (2016) 186, doi:10.1016/j.nima.2016.06.125"
   ],
-  "notes": "Bundles compact copies of G4EMLOW 8.6.1 brem_SB and the G4MottData coefficients of Geant4 11.3.2, and as a test fixture argon's G4EMLOW 8.8 epics2017/phot files, distributed under the Geant4 Software License (https://geant4.web.cern.ch/license); see NOTICE."
+  "notes": "Bundles compact copies of G4EMLOW 8.6.1 brem_SB and the G4MottData coefficients and the G4EmCorrections / G4AtomicShells tables of Geant4 11.3.2, and as a test fixture argon's G4EMLOW 8.8 epics2017/phot files, distributed under the Geant4 Software License (https://geant4.web.cern.ch/license); see NOTICE."
 }

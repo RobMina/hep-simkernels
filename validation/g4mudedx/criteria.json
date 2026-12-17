@@ -1,0 +1,23 @@
+{
+  "comment": "Declared before any mudedx output exists (2026-12-16). Kernel = hep-simkernels mucorr and eloss(corrections=True) in NumPy, and the device twins eloss_jax / mucorr_jax in float64 and float32. Geant4 = validation/g4mudedx/mudedx.cc, Geant4 11.3.2, QGSP_BERT (muIoni: G4MuBetheBlochModel above 0.2 MeV), mu- and mu+.",
+  "geant4": "11.3.2",
+  "physics_list": "QGSP_BERT",
+  "materials": ["G4_AIR", "G4_Al", "G4_Si", "G4_Cu", "G4_W", "G4_Pb", "G4_Au", "G4_POLYSTYRENE", "G4_POLYETHYLENE", "G4_MYLAR", "G4_SILICON_DIOXIDE", "G4_CESIUM_IODIDE", "G4_Fe", "G4_STAINLESS-STEEL", "G4_PLASTIC_SC_VINYLTOLUENE"],
+  "kernel_materials": "the materials above that hepsimkernels.materials defines; the others are dumped for later kernels and recorded as not compared",
+  "energy_grid": "energies.py: 10 per decade from 0.3 MeV to 100 GeV, plus 240, 249, 251, 260, 950 and 1050 MeV",
+  "cut_MeV": 1.0,
+  "criteria": {
+    "terms": {"what": "mucorr.shell_exact, barkas_exact x charge, bloch and mott x charge against G4EmCorrections ShellCorrection, BarkasCorrection, BlochCorrection and MottCorrection, every row", "max_abs": 1e-4},
+    "bracket_table": {"what": "mucorr.bracket (tabulated shell and Barkas terms) minus Kokoulin, against -2 shell + 2 Bloch + charge x (2 Barkas + Mott) from the exact functions, every row", "max_abs": 1e-5},
+    "dedx": {"what": "eloss.dedx_restricted(corrections=True, charge=+1/-1) against ComputeDEDX(muIoni) with smoothing off, for cut DBL_MAX and cut 1 MeV", "range_MeV": [0.3, 100000.0], "max_rel": 1e-3},
+    "delta_rate": {"what": "eloss.delta_rate_per_mm(tcut 1 MeV, corrections=True) against ComputeCrossSectionPerVolume(muIoni, cut 1 MeV), rows with Tmax above 1.01 MeV", "max_rel": 1e-3},
+    "device_float64": {"what": "eloss_jax.dedx_restricted (corrections, charge; both cuts) and delta_rate (corrections) in float64 against the NumPy kernel, every compared row", "max_rel": 1e-9},
+    "device_float32": {"what": "the same in float32", "max_rel": 1e-4}
+  },
+  "information_only": [
+    "smoothing: ComputeDEDX with smoothing on against off (Geant4's emulation of the model boundary at 0.2 MeV, which the kernel does not apply): largest relative difference above 1 MeV and above 10 MeV",
+    "the kernel without corrections against Geant4 (the size of the corrections), largest relative difference per energy band",
+    "DUNE's Geant4 11.4.0 FTFP_BERT muIoni points (mu-, cut DBL_MAX, materials built in its own dedxcheck.cc) for the materials whose names match: another Geant4 version and material build"
+  ],
+  "failure_rule": "A criterion that fails is reported as failed; limits are not changed after output exists."
+}

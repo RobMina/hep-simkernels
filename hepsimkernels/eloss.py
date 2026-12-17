@@ -1,7 +1,7 @@
 """Muon energy loss in thin layers, matched to Geant4 11.3.2 (MuBetheBloch above 0.2 MeV, Urban fluctuations).
 
-Restricted mean loss (G4MuBetheBlochModel::ComputeDEDXPerVolume without shell, high-order and radiative
-corrections), the Urban fluctuation sampler (G4UniversalFluctuation + G4UrbanFluctuation::SampleGlandz) and Birks
+Restricted mean loss (G4MuBetheBlochModel::ComputeDEDXPerVolume; its shell, high-order and radiative corrections are
+opt-in with corrections=True, module mucorr), the Urban fluctuation sampler (G4UniversalFluctuation + G4UrbanFluctuation::SampleGlandz) and Birks
 saturation (G4EmSaturation). Measured against the PDG muon tables, which include those corrections
 (validation/estar_pdg): the unrestricted mean loss is within 1 % from 0.1 GeV to about 15 GeV kinetic energy in the
 built-in materials whose PDG table has the same density (all but polyethylene and silicon dioxide; to 20 GeV in
@@ -9,7 +9,11 @@ polystyrene, 30 GeV in air; Mylar reaches +1.04 % at 0.4 GeV), and below the tab
 and 3.7 % at 1 TeV; below 0.1 GeV it is high in high-Z materials (+2.5 % in lead at 10 MeV). Against Geant4 11.3.2's
 own G4MuBetheBlochModel (G4EmCalculator, FTFP_BERT_EMZ; validation/g4emcalc), which includes those corrections:
 within 1 % from 0.1 GeV to 25-40 GeV, -1.6 to -1.8 % at 100 GeV, about -3.4 % at 1 TeV, and +2.5 to +2.8 % in W, Au
-and Pb at 10 MeV. Array functions: numpy in, numpy out.
+and Pb at 10 MeV (all without the corrections). corrections=True adds the shell correction, the Barkas, Bloch and Mott
+terms (charge=+1/-1 for mu+/mu-; charge None leaves out the charge-odd Barkas and Mott terms) and Kokoulin's radiative
+correction to dedx_restricted / sample_loss, and the radiative factor to the delta-ray rate and spectrum
+(delta_rate_per_mm / sample_deltas), as G4MuBetheBlochModel does (validation/g4mudedx). Array functions: numpy in,
+numpy out.
 """
 import numpy as np
 
@@ -44,8 +48,9 @@ def density_correction(mat, bg2):
     return np.where(x < X0, d0 * np.exp(TWOLN10 * (x - X0)) if d0 > 0 else 0.0, y)
 
 
-def dedx_restricted(mat, p, tcut, mass=MMU):
-    """Restricted mean energy loss [MeV/mm] for delta electrons below tcut [MeV]."""
+def dedx_restricted(mat, p, tcut, mass=MMU, corrections=False, charge=None):
+    """Restricted mean energy loss [MeV/mm] for delta electrons below tcut [MeV]; corrections=True adds the
+    G4MuBetheBlochModel corrections (mucorr.bracket; charge in units of e, None for the charge-even terms only)."""
     tkin, beta2, bg2, gam, tmax = kinematics(p, mass)
     cut = np.minimum(tcut, tmax)
     I = mat.I_eV * 1e-6
@@ -53,6 +58,9 @@ def dedx_restricted(mat, p, tcut, mass=MMU):
     tot = tkin + mass
     d = d + (0.5 * cut / tot) ** 2
     d = d - density_correction(mat, bg2)
+    if corrections:
+        from . import mucorr
+        d = d + mucorr.bracket(mat, p, tcut, charge, mass)
     return np.maximum(d * TWOPI_MC2_RCL2 * mat.electron_density_per_mm3 / beta2, 0.0)
 
 
@@ -83,13 +91,14 @@ def _add_excitation(rng, ax, ex, eav, loss, sig2):
     return eav, loss, sig2
 
 
-def sample_loss(rng, mat, p, length, tcut, mass=MMU):
-    """Sampled restricted energy loss [MeV] over `length` [mm] (arrays), Geant4 Urban fluctuation model."""
+def sample_loss(rng, mat, p, length, tcut, mass=MMU, corrections=False, charge=None):
+    """Sampled restricted energy loss [MeV] over `length` [mm] (arrays), Geant4 Urban fluctuation model (corrections,
+    charge: as dedx_restricted, for the mean)."""
     p = np.asarray(p, float)
     length = np.asarray(length, float) * np.ones_like(p)
     tkin, beta2, bg2, gam, tmax = kinematics(p, mass)
     cut = np.minimum(tcut, tmax)
-    mean = dedx_restricted(mat, p, tcut, mass) * length
+    mean = dedx_restricted(mat, p, tcut, mass, corrections, charge) * length
     return fluctuate(rng, mat, mean, length, cut, tmax, beta2, gam)
 
 
@@ -174,26 +183,33 @@ def birks(mat, edep, length):
     return np.where(length > 0, edep / (1 + kb * edep / np.where(length > 0, length, 1)), edep)
 
 
-def delta_rate_per_mm(mat, p, tcut, mass=MMU):
-    """Mean number of delta electrons with T in [tcut, tmax] per mm (spin-1/2 cross-section integral)."""
+def delta_rate_per_mm(mat, p, tcut, mass=MMU, corrections=False):
+    """Mean number of delta electrons with T in [tcut, tmax] per mm (spin-1/2 cross-section integral; corrections=True
+    adds Kokoulin's radiative correction, mucorr.delta_rate_correction)."""
     tkin, beta2, bg2, gam, tmax = kinematics(p, mass)
     tot = tkin + mass
     ok = tmax > tcut
     t1, t2 = tcut, np.where(ok, tmax, 2 * tcut)
     n = (1 / t1 - 1 / t2) - beta2 / tmax * np.log(t2 / t1) + (t2 - t1) / (2 * tot * tot)
+    if corrections:
+        from . import mucorr
+        n = n + mucorr.delta_rate_correction(np.maximum(np.asarray(p, float), P_FLOOR), tcut, mass)
     return np.where(ok, TWOPI_MC2_RCL2 * mat.electron_density_per_mm3 / beta2 * n, 0.0)
 
 
-def sample_deltas(rng, mat, p, length, tcut, mass=MMU):
+def sample_deltas(rng, mat, p, length, tcut, mass=MMU, corrections=False):
     """Delta electrons above tcut along `length` [mm]: returns (track index, kinetic energy [MeV]) of each delta.
 
     Energies from 1/T^2 sampling with the spin-1/2 rejection weight (1 - beta^2 T/Tmax + T^2/(2E^2)), as in
-    G4MuBetheBlochModel::SampleSecondaries (radiative correction neglected, below 1 % here).
+    G4MuBetheBlochModel::SampleSecondaries; corrections=True adds its radiative factor and majorant
+    (mucorr.delta_weight) and the corrected rate. The muon's recoil off the delta is left out.
     """
     p = np.asarray(p, float)
     tkin, beta2, bg2, gam, tmax = kinematics(p, mass)
     tot = tkin + mass
-    lam = delta_rate_per_mm(mat, p, tcut, mass) * np.asarray(length, float)
+    lam = delta_rate_per_mm(mat, p, tcut, mass, corrections) * np.asarray(length, float)
+    if corrections:
+        from . import mucorr
     n = rng.poisson(lam)
     idx = np.repeat(np.arange(p.size), n)
     T = np.empty(idx.size)
@@ -204,7 +220,11 @@ def sample_deltas(rng, mat, p, length, tcut, mass=MMU):
         r = rng.random(k.size)
         t = tcut * tm / (tm * (1 - r) + tcut * r)
         g = 1 - beta2[idx[k]] * t / tm + t * t / (2 * tot[idx[k]] ** 2)
-        acc = rng.random(k.size) * (1 + tm * tm / (2 * tot[idx[k]] ** 2)) <= g
+        maj = 1 + tm * tm / (2 * tot[idx[k]] ** 2)
+        if corrections:
+            f, grej = mucorr.delta_weight(t, tot[idx[k]], tm, mass)
+            g, maj = g * f, maj * grej
+        acc = rng.random(k.size) * maj <= g
         T[k[acc]] = t[acc]
         todo[k[acc]] = False
     return idx, T
