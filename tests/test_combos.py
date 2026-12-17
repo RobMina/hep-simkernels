@@ -58,6 +58,7 @@ def _scalar(gid, lay, x, y, lo, hi, msd, m, ng, nmax, max_hits=combos.MAX_HITS):
             continue
         # exactly m layers (a larger passing set implies a passing m-subset)
         res = combos.any_combination(xs, ys, m[g], lo[g], hi[g], msd[g], limit=10 ** 7) if m[g] >= 2 else True
+        assert res is not None                                         # the scalar search finished
         out[g] = bool(res)
     return out
 
@@ -87,6 +88,24 @@ def test_device_hit_caps_and_chunks():
         got = combos_jax.combination_ok_np(*a, max_hits=mh, chunk=ch)
         np.testing.assert_array_equal(got, want)
 
+
+
+def test_device_ignores_invalid_rows_and_checks_inputs():
+    """valid False rows: the decisions of the valid rows alone; empty input, max_hits < 1 and out-of-range layers."""
+    gid, lay, x, y, lo, hi, msd, m, ng, nmax = _hits(5, ng=300)
+    keep = np.random.default_rng(3).random(len(gid)) < 0.7
+    want = combos.combination_ok(gid[keep], lay[keep], x[keep], y[keep], lo, hi, msd, m, ng, nmax)
+    f = combos_jax._jitted(ng, nmax, combos.MAX_HITS, combos.CHUNK)
+    got = np.asarray(f(*(jnp.asarray(v) for v in (gid, lay, x, y, keep, lo, hi, msd, m))))
+    assert want.sum() > 20 and (~want).sum() > 20
+    np.testing.assert_array_equal(got, want)
+    e = np.zeros(0, np.int64)
+    assert not combos_jax.combination_ok_np(e, e, e * 1.0, e * 1.0, lo, hi, msd, m, ng, nmax).any()
+    for mod in (combos.combination_ok, combos_jax.combination_ok_np):
+        with pytest.raises(ValueError):
+            mod(gid, lay, x, y, lo, hi, msd, m, ng, nmax, max_hits=0)
+        with pytest.raises(ValueError):
+            mod(gid, lay + nmax, x, y, lo, hi, msd, m, ng, nmax)
 
 FLOAT32 = textwrap.dedent("""
     import numpy as np, sys

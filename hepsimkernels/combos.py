@@ -30,11 +30,15 @@ def combination_ok(gid, layer, x, y, lo, hi, msd, m, ng, nmax, max_hits=MAX_HITS
     gid, layer, x, y [r]: hits, any number per (group, layer); the first max_hits of each (group, layer) in row order
     are used. lo, hi, msd, m: per group [ng] or scalars. nmax: layers 0..nmax - 1. dtype: the arithmetic dtype of the
     slopes (float64 or float32)."""
+    if int(max_hits) < 1:
+        raise ValueError(f"max_hits {max_hits}: need >= 1")
     gid = np.asarray(gid, np.int64)
     layer = np.asarray(layer, np.int64)
     ok = np.zeros(ng, bool)
     if not len(gid):
         return ok
+    if layer.min() < 0 or layer.max() >= nmax or gid.min() < 0 or gid.max() >= ng:
+        raise ValueError("need 0 <= layer < nmax and 0 <= gid < ng")
     key = gid * nmax + layer
     order = np.argsort(key, kind="stable")
     k_o = key[order]

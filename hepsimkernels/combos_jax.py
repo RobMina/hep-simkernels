@@ -8,7 +8,8 @@ only the groups that failed and hold more hits, compacted and searched a chunk a
 most combos.hits_per_layer(m) hits per layer and combos.CHUNK combinations per chunk.
 
 Rows come in priority order (the first max_hits rows of each (group, layer) are its hits). Group ids are dense,
-0 <= gid < ng (static), and rows with valid False are ignored.
+0 <= gid < ng (static), layers 0 <= layer < nmax (not checked inside jit), and rows with valid False are ignored.
+Importing the module turns on jax_enable_x64, as the other device modules do (float64 hits stay float64).
 """
 from itertools import combinations
 
@@ -18,6 +19,8 @@ import numpy as np
 
 from . import combos
 from .device import compact, keysort
+
+jax.config.update("jax_enable_x64", True)
 
 
 def cells(gid, layer, valid, ng, nmax):
@@ -80,6 +83,8 @@ def combination_ok(gid, layer, x, y, valid, lo, hi, msd, m, ng, nmax, max_hits=c
                    chunk=combos.CHUNK):
     """combos.combination_ok on the device: [ng] bool per group. gid, layer, x, y, valid [r]; lo, hi, msd, m [ng];
     ng, nmax, max_hits, chunk static. Call inside jit (or not)."""
+    if int(max_hits) < 1:
+        raise ValueError(f"max_hits {max_hits}: need >= 1")
     order, start, count = cells(gid, layer, valid, ng, nmax)
     groups = jnp.arange(ng)
     X1, Y1, has = gather(order, start, count, x, y, groups, nmax, 1)
@@ -95,7 +100,7 @@ def combination_ok(gid, layer, x, y, valid, lo, hi, msd, m, ng, nmax, max_hits=c
         C = combos.hits_per_layer(mm, max_hits, chunk)
         if C < 2:
             continue
-        step = max(1, chunk // C ** mm)
+        step = max(1, min(chunk // C ** mm, ng))         # never more slots per chunk than groups
         need = todo & (m == mm) & ~ok & more
 
         def body(acc, idx, live, C=C, mm=mm):
@@ -109,6 +114,13 @@ def combination_ok(gid, layer, x, y, valid, lo, hi, msd, m, ng, nmax, max_hits=c
 def combination_ok_np(gid, layer, x, y, lo, hi, msd, m, ng, nmax, max_hits=combos.MAX_HITS, chunk=combos.CHUNK):
     """Host convenience: combination_ok on NumPy inputs (jitted per static shape), returning NumPy."""
     r = len(gid)
+    if int(max_hits) < 1:
+        raise ValueError(f"max_hits {max_hits}: need >= 1")
+    if not r:                                         # no hits: as combos.combination_ok
+        return np.zeros(int(ng), bool)
+    lay_ = np.asarray(layer)
+    if lay_.min() < 0 or lay_.max() >= nmax or np.min(gid) < 0 or np.max(gid) >= ng:
+        raise ValueError("need 0 <= layer < nmax and 0 <= gid < ng")
     f = _jitted(int(ng), int(nmax), int(max_hits), int(chunk))
     dt = np.asarray(x).dtype if np.asarray(x).dtype in (np.float32, np.float64) else np.float64
     out = f(jnp.asarray(np.asarray(gid, np.int64)), jnp.asarray(np.asarray(layer, np.int64)),
