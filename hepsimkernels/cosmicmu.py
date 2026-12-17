@@ -34,8 +34,8 @@ Lengths are in the caller's unit; `unit` (metres per caller unit, default 1) mak
 Sampling (p, theta). The density h(x, theta) = J(e^x, theta) e^x sin(theta) A(theta) / A0 in x = ln p is bounded on a
 grid of cells (default 512 in x by 256 in theta) by its maximum over a 5 x 5 sub-grid of each cell times (1 + margin,
 default 0.005); an attempt picks a cell from an integer alias table (Walker's method: one table lookup, no search) that
-samples the cells' bound masses exactly as rationals of 2^40 (cells down to about 1e-12 of the total keep at least
-their weight), a point uniform in the cell, and accepts it with probability h / bound. The acceptance is about 0.97 for
+samples the cells' bound masses exactly as rationals of 2^(bits + fraction bits), 2^40 for the default grid (cells down to
+about 1e-12 of the total keep at least their weight), a point uniform in the cell, and accepts it with probability h / bound. The acceptance is about 0.97 for
 the default flux. check_envelope() looks for points where h exceeds the bound (none for the default flux and the shapes
 here).
 
@@ -47,7 +47,11 @@ float64 takes one 53-bit uniform per draw; a dtype switch is therefore a statist
 bit-identical one. A muon takes its first accepted attempt; on the device every muon makes `first_round` attempts in one
 fused pass, and the muons still pending are compacted into `pending_cap` lanes that run `round_attempts` attempts at a
 time, up to `max_attempts`; this schedule changes the time, never the muons. A muon that has not accepted by then (about
-0.03^64) has ok = False.
+0.03^64) has ok = False, and p = 1 GeV/c, theta = 0. The streams of two muons are disjoint unless their hashed states
+fall within a few dozen steps of each other, about one pair in 10^9 muons (physically harmless).
+
+Angle limits act on the direction: phi_range limits the azimuth of the direction the muon comes from, for every shape
+(not the azimuth of the entry point).
 
 Outputs (Muons): position [n, 3] on the surface, momentum [n, 3] in GeV/c along the motion (downward-going:
 -p (sin theta cos phi, sin theta sin phi, cos theta)), p [n], theta and phi of the direction the muon comes from, charge
@@ -198,8 +202,8 @@ def _u53(h, xp):
 
 
 def _u24(h, shift, xp):
-    """float32 uniform in (0, 1) from the 24 bits of h starting at bit `shift`: (k + 1/2) 2**-24, at most the largest
-    float32 below 1."""
+    """float32 uniform in (0, 1) from the 24 bits of h starting at bit `shift`: (k + 1/2) 2**-24 rounded to float32 (to
+    even in the upper half, where float32 steps are 2**-24), at most the largest float32 below 1."""
     k = ((h >> np.uint64(shift)).astype(xp.uint32) & np.uint32(0xFFFFFF)).astype(xp.float32)
     return xp.minimum((k + np.float32(0.5)) * np.float32(2.0 ** -24), _BELOW1_32)
 
@@ -314,10 +318,12 @@ class Generator:
         self._bits, self._frac_bits = bits, min(31, 40 - bits)
         thr, alias, m = _alias_table(mass / total, self._bits, self._frac_bits)
         self._thr, self._alias = thr.astype(np.uint32), alias.astype(np.int32)
-        self.bound = m / float(1 << (self._bits + self._frac_bits)) * total / (self.dx * self.dt)
-        if np.any(self.bound < hb):
-            raise RuntimeError("the sampled bound is below the sub-grid maximum")
-        self.bound_mass = total
+        # the bound the table samples is K m; K is the smallest scale that keeps it above every sub-grid maximum
+        # (the cells lowered by one unit only raise K, by at most one unit in 2**frac_bits; any margin >= 0 works)
+        pos = m > 0
+        K = float(np.max(hb[pos] / m[pos]))
+        self.bound = K * m.astype(np.float64)
+        self.bound_mass = K * float(1 << (self._bits + self._frac_bits)) * self.dx * self.dt
         # rate integral: Gauss-Legendre per cell
         g, w = np.polynomial.legendre.leggauss(QUAD)
         gx = (self.x_lo + self.dx * (np.arange(nx)[:, None] + 0.5 * (g[None, :] + 1))).reshape(-1)
@@ -430,7 +436,7 @@ class Generator:
             new = acc & ~done
             x, t, done = xp.where(new, xa, x), xp.where(new, ta, t), done | acc
         if k1 >= mx or n == 0:
-            return x, t, done
+            return xp.where(done, x, 0.0), xp.where(done, t, 0.0), done
         if pending_cap is None:
             est = n * max(1.0 - self.efficiency, 0.0) ** k1
             cap = int(2.0 * est + 8.0 * math.sqrt(est)) + 256
@@ -470,7 +476,7 @@ class Generator:
             return done_, x_, t_, tried
 
         done, x, t, _ = lax.while_loop(outer_cond, outer_body, (done, x, t, xp.zeros(n, bool)))
-        return x, t, done
+        return xp.where(done, x, 0.0), xp.where(done, t, 0.0), done      # not accepted: x = theta = 0, as on the host
 
     def _finish(self, state, x, t, ok, dt, xp):
         """phi, charge and the point on the surface: float32 from [phi 24 | charge 24], [pos1 24 | pos2 24], [pos3 24]

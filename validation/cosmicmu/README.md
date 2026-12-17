@@ -110,8 +110,8 @@ restricted to phi in [0, pi]. Both are cosmicmu samples of 10^7 muons, from inde
 ### Comparison with the reference (plan above, amendment A1)
 
 Run on the sampler in this PR (alias-table cell pick, per-muon SplitMix64 streams) and, earlier, on the first
-implementation (cumulative-table cell pick); both give the same verdict. 98 histogram tests (Bonferroni threshold
-p > 1.02e-5), charge tests and rates, float64 and float32:
+implementation (cumulative-table cell pick); both give the same verdict. M = 98 tests (histograms and the 14 charge
+z-tests; Bonferroni threshold p > 1.02e-5) and rates, float64 and float32:
 
 | config | histograms and charge | rate cosmicmu | rate reference (20 seeds) | rel. difference | sigma_ref | verdict |
 |---|---|---|---|---|---|---|
@@ -120,16 +120,24 @@ p > 1.02e-5), charge tests and rates, float64 and float32:
 | V3 half-sphere, default ranges | pass | 11751.1 | 11751.4 | -2.4e-5 | 1.5e-3 | pass |
 | V4 plane, limited p, theta, phi | pass | 843.111 | 843.208 | -1.1e-4 | 2.7e-4 | pass |
 | V5 cylinder, limited ranges | pass | 2016.07 | 2015.81 | +1.3e-4 | 3.6e-4 | pass |
-| V6 half-sphere, phi in [0, pi] | p, theta, phi, cos(theta0), charge pass; dphi0 fails | 9678.65 | 4837.96 | +1.00 | 2.4e-4 | reference limitation (below) |
+| V6 half-sphere, phi in [0, pi] | p, theta, phi, cos(theta0), charge pass; dphi0 fails | 9678.65 | 4837.96 | +1.00 | 2.4e-4 | fail (not comparable, below) |
 | V7 plane, custom (Gaisser) flux | pass | 8.16928 | 8.16464 | +5.7e-4 | 7.1e-4 | pass |
 
-Rates in Hz (V1-V6 scaled to 129 Hz per horizontal m^2 as the reference; V7 absolute). The smallest p-value outside V6
-is 0.059 (float64 and float32). Same results in both dtypes.
+Rates in Hz (V1-V6 scaled to 129 Hz per horizontal m^2 as the reference; V7 absolute). V1 is the normalisation
+plane itself, so its rate check tests only the reference's own Monte Carlo scatter; V2-V7 test the shapes and ranges.
+The smallest p-value outside V6 is 0.059 (float64 and float32). Same results in both dtypes.
 
-V6 (reference limitation, as A1 anticipates): with half-sphere phi limits [0, pi] the reference keeps the azimuth of
-the muon direction uniform over the full circle and instead confines the entry point's azimuth relative to that
-direction to half of its range (all entries in four of eight bins of phi0 - phi), with half the rate. cosmicmu limits
-the direction's azimuth, as for the other shapes, so V6 was compared over full phi (A1) and passes there (V3).
+cosmicmu's rate uses Gauss-Legendre quadrature with 6 x 6 points in each of 512 x 256 cells in this PR (A1 describes the
+first implementation's 8 x 8 points in 256 x 128 cells); the rates of the two agree to all six printed digits in every
+configuration, and the closed-form unit tests hold to 1e-9.
+
+V6 fails the declared criteria (dphi0 and the rate) and is not comparable. A1 recorded from the probe that the
+reference's half-sphere phi limits leave the direction's phi unrestricted; the full sample shows more: with limits
+[0, pi] the reference confines the entry point's azimuth relative to the direction to half of its range (all entries
+in four of eight bins of phi0 - phi) and halves the rate. cosmicmu applies phi limits to the direction, for every shape.
+Within V6, cosmicmu (run over full phi, as A1 declares) agrees with the reference in p, theta, phi, cos(theta0) and
+charge. V6's p and theta ranges with full phi on both sides were not compared with the reference; the half-sphere with
+full phi is compared at the default ranges (V3, pass), and cosmicmu's phi limits are checked by S1.
 
 S1 (cosmicmu's phi-limited half-sphere against its own full-phi sample restricted to [0, pi]): pass, M = 14, rate
 ratio - 1/2 = 0 to the printed precision, in-range fraction 0.4997.
@@ -137,7 +145,10 @@ ratio - 1/2 = 0 to the printed precision, in-range fraction 0.4997.
 ### Throughput
 
 Muons per second over the default ranges (10 m plane, 5 m x 10 m cylinder, 5 m half-sphere), batch 1e6 on one CPU core
-(Intel Xeon Gold 6248, one XLA thread), 1e7 on an NVIDIA A100-SXM4-80GB; median of warm calls, keys made in the jit.
+(Intel Xeon Gold 6248, one XLA thread, median of 5 warm calls), 1e7 on an NVIDIA A100-SXM4-80GB (median of 11);
+default schedule (first_round = 1), keys made in the jit from the muon indices. The plan's A100 batch of 1e6 was
+replaced by 1e7 and 3e7 for this sampler (3e7 measured with first_round 2 and 3 only: 10-25% above 1e7 at the same
+setting).
 The reference library is its own C++ (`-O3`, gcc 14) on the same CPU core, best of three runs of 1e7.
 
 | | plane | cylinder | half-sphere |
@@ -162,5 +173,10 @@ batch 3e7, cryjax 1e6 showers):
 | 4 x 4 x 4 m | 1.8e-9 | 1.0e-4 | 3990 / 3850 |
 | 12 x 6 x 25 m | 6.4e-9 | 9.9e-6 | 3.68e4 / 3.39e4 |
 
-The two crossing rates differ by 4-8% (different flux models: EcoMug's parametrisation, CRY's tables). cryjax pays for
+Other rows (s per crossing muon, small / large box): A100 float64 cosmicmu 3.0e-9 / 9.1e-9, cryjax 1.1e-4 / 1.2e-5; one
+CPU core cosmicmu float32 8.6e-7 / 2.6e-6, float64 1.3e-6 / 4.1e-6; cryjax float32 2.1e-2 / 2.5e-3, float64 2.8e-2 /
+4.1e-3. The box rows used the earlier default schedule (first_round = 2 on the GPU); with first_round = 1 they are
+faster still.
+
+The two crossing rates differ by 3.6-8.6% (different flux models: EcoMug's parametrisation, CRY's tables). cryjax pays for
 whole showers and every particle in them; cosmicmu generates muons only, at the surface.

@@ -172,9 +172,52 @@ def test_float32_host_matches_device_schedules():
     ref = g.sample(keys, dtype=np.float32)
     a = g.sampler(dtype=np.float32, first_round=1, pending_cap=32)(jnp.asarray(keys))
     b = g.sampler(dtype=np.float32, first_round=2)(jnp.asarray(keys))
-    assert np.array_equal(np.asarray(a.charge), ref.charge) and np.array_equal(np.asarray(b.charge), ref.charge)
-    for v in (np.asarray(a.p), np.asarray(b.p)):
-        assert np.isclose(v, ref.p, rtol=1e-5).mean() > 0.999     # a float32 acceptance at the edge may differ
+    for m in (a, b):
+        assert np.array_equal(np.asarray(m.charge), ref.charge)
+        same = np.isclose(np.asarray(m.p), ref.p, rtol=1e-5) & np.isclose(np.asarray(m.theta), ref.theta, atol=1e-5)
+        assert same.mean() > 0.999                                 # a float32 acceptance at the edge may differ
+        assert np.allclose(np.asarray(m.phi), ref.phi, atol=1e-5)  # finishing draws: no acceptance involved
+        assert np.allclose(np.asarray(m.position)[same], ref.position[same], atol=1e-4)
+
+
+def test_not_accepted_matches_host():
+    """max_attempts = 1 leaves about 3% of muons unaccepted: ok, p and theta agree between host and device schedules."""
+    jax, jnp = _jax()
+    g = CM.Generator(SHAPES["plane"])
+    keys = CM.particle_keys(12, np.arange(20000))
+    ref = g.sample(keys, max_attempts=1)
+    assert 0 < (~ref.ok).sum() < 0.1 * len(keys)
+    assert np.all(ref.p[~ref.ok] == 1.0) and np.all(ref.theta[~ref.ok] == 0.0)
+    for kw in ({}, {"first_round": 3}, {"pending_cap": 8}):
+        dev = g.sampler(dtype=np.float64, max_attempts=1, **kw)(jnp.asarray(keys))
+        assert np.array_equal(np.asarray(dev.ok), ref.ok)
+        assert np.allclose(np.asarray(dev.p), ref.p, rtol=1e-12) and np.allclose(np.asarray(dev.theta), ref.theta)
+
+
+def test_zero_margin_builds():
+    g = CM.Generator(SHAPES["cylinder"], margin=0.0)
+    assert g.check_envelope(200_000, seed=5) <= 1.0 and g.efficiency > 0.95
+
+
+def test_plane_and_cylinder_points():
+    """Plane: x, y uniform. Cylinder: height uniform; the point's azimuth relative to phi, psi, has density cos(psi)/2
+    on [-pi/2, pi/2] (eq. 8)."""
+    n = 200_000
+    sh = SHAPES["plane"]
+    m = CM.Generator(sh).sample(CM.particle_keys(13, np.arange(n)))
+    for k, L in ((0, sh.size[0]), (1, sh.size[1])):
+        u = (m.position[:, k] - sh.center[k]) / L + 0.5
+        assert _chi2_ok(np.histogram(u, np.linspace(0, 1, 41))[0], np.full(40, n / 40))[0]
+    sh = SHAPES["cylinder"]
+    m = CM.Generator(sh).sample(CM.particle_keys(14, np.arange(n)))
+    pos = m.position - np.asarray(sh.center)
+    u = pos[:, 2] / sh.height + 0.5
+    assert _chi2_ok(np.histogram(u, np.linspace(0, 1, 41))[0], np.full(40, n / 40))[0]
+    psi = np.angle(np.exp(1j * (np.arctan2(pos[:, 1], pos[:, 0]) - m.phi)))
+    edges = np.linspace(-math.pi / 2, math.pi / 2, 37)
+    expect = 0.5 * np.diff(np.sin(edges)) * n
+    ok, chi2, k = _chi2_ok(np.histogram(psi, edges)[0], expect)
+    assert ok, (chi2, k)
 
 
 @pytest.mark.parametrize("name", list(SHAPES))
