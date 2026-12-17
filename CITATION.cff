@@ -57,3 +57,23 @@ references:
     volume: 835
     start: "186"
     doi: "10.1016/j.nima.2016.06.125"
+  - type: "article"
+    title: "EcoMug: An Efficient COsmic MUon Generator for cosmic-ray muon applications"
+    authors:
+      - family-names: "Pagano"
+        given-names: "D."
+      - family-names: "Bonomi"
+        given-names: "G."
+      - family-names: "Donzella"
+        given-names: "A."
+      - family-names: "Zenoni"
+        given-names: "A."
+      - family-names: "Zumerle"
+        given-names: "G."
+      - family-names: "Zurlo"
+        given-names: "N."
+    year: 2021
+    journal: "Nuclear Instruments and Methods in Physics Research Section A"
+    volume: 1014
+    start: "165732"
+    doi: "10.1016/j.nima.2021.165732"
