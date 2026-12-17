@@ -9,47 +9,53 @@ JAX caches only compiles slower than one second by default; most fast-simulation
 enable() lowers the threshold to zero and caches entries of any size. Nothing changes unless a directory is given.
 
 Cold or warm: a cache directory may also come from the environment (JAX_COMPILATION_CACHE_DIR, with JAX's own
-thresholds). describe() says where the setting came from and how many entries the directory held (at enable(), and
-now), so a run records whether it started cold. A cache written on one device model or JAX/jaxlib version holds
-nothing another one can read; enable(by_device=True) keeps one subdirectory per (backend, device kind, CPU model on
-the CPU backend, jax, jaxlib), so a cache shipped with a job is one card type's and a mismatched restore is visibly
-empty.
+thresholds). describe() gives the settings and where the directory came from; snapshot() adds the directory's entries
+now and whether the run started cold (call it before the first compile, or rely on the count enable() took). A cache
+written on one device model or JAX/jaxlib version holds nothing another one can read; enable(by_device=True) keeps
+one subdirectory per (backend, device kind, CPU model on the CPU backend, jax, jaxlib), so a cache shipped with a job
+is one card type's and a mismatched restore is visibly empty.
 
-measure() counts what a block of code compiled: JAX's cache hits and misses, the backend compile seconds and the
-compile seconds the cache saved (one process-wide jax.monitoring listener, registered on first use). Every compile
-inside the block counts, so create helper arrays and keys (jax.random.key(0) compiles a small program) before it.
-compile_logged() compiles one ahead-of-time program (jit(f).lower(...)) inside measure() and logs it. A second
-compile of the same program in one process is served from memory and fires no cache event: a hit shows only in a
-later process.
+measure() counts what a block of code compiled (one process-wide jax.monitoring listener, registered on first use):
+lookups of the persistent cache, hits, misses (lookups that were not hits), writes, XLA compile steps and their
+seconds (a cache read included). Counts are process-wide: every compile inside the block counts (other threads'
+too), so create helper arrays and keys (jax.random.key(0) compiles a small program) before it. compile_logged()
+compiles one ahead-of-time program (jit(f).lower(...)) inside measure() and logs it. A second compile of the same
+program in one process is served from memory and fires no cache event: a hit shows only in a later process.
 """
 import os
 import re
+import threading
+import warnings
 from contextlib import contextmanager
 from pathlib import Path
 
+REQUEST = "/jax/compilation_cache/compile_requests_use_cache"   # one per persistent-cache lookup
 HIT = "/jax/compilation_cache/cache_hits"
-MISS = "/jax/compilation_cache/cache_misses"
+WRITE = "/jax/compilation_cache/cache_misses"     # JAX records it when it writes an entry (not on every miss)
 COMPILE = "/jax/core/compile/backend_compile_duration"
 SAVED = "/jax/compilation_cache/compile_time_saved_sec"
-_COUNTS = {HIT: "hits", MISS: "misses"}
+_COUNTS = {REQUEST: "lookups", HIT: "hits", WRITE: "writes"}
 _DURATIONS = {COMPILE: "compile_s", SAVED: "saved_s"}
 
-_totals = dict(hits=0, misses=0, compile_s=0.0, saved_s=0.0, compiles=0)
+_totals = dict(lookups=0, hits=0, writes=0, compiles=0, compile_s=0.0, saved_s=0.0)
+_lock = threading.Lock()
 _state = dict(listening=False, source=None, at_enable=None)
 
 
 def _on_event(event, *args, **kwargs):
     k = _COUNTS.get(event)
     if k is not None:
-        _totals[k] += 1
+        with _lock:
+            _totals[k] += 1
 
 
 def _on_duration(event, duration, *args, **kwargs):
     k = _DURATIONS.get(event)
     if k is not None:
-        _totals[k] += float(duration)
-        if k == "compile_s":
-            _totals["compiles"] += 1
+        with _lock:
+            _totals[k] += float(duration)
+            if k == "compile_s":
+                _totals["compiles"] += 1
 
 
 def _listen():
@@ -77,7 +83,8 @@ def _cpu_model():
 
 
 def device_key():
-    """The parts a cache entry is only readable under: backend, device kind, CPU model (CPU backend), jax, jaxlib."""
+    """The parts a cache entry is only readable under: backend, device kind, CPU model (CPU backend; a coarse name on
+    hosts without a model name, e.g. the architecture), jax, jaxlib."""
     import jax
     import jaxlib
     backend = jax.default_backend()
@@ -95,24 +102,42 @@ def device_subdir():
     return "-".join(_safe(p) for p in parts) + f"-jax{_safe(k['jax'])}-jaxlib{_safe(k['jaxlib'])}"
 
 
-def _contents(path):
+def contents(path):
+    """(entries, bytes) of the cache directory ``path``: its top-level ``*-cache`` files (JAX's entries; lock and
+    access-time files and subdirectories are not entries). (0, 0) for a missing directory."""
+    n = b = 0
     if not path or not os.path.isdir(path):
         return 0, 0
-    n = b = 0
-    for root, _, files in os.walk(path):
-        for f in files:
-            n += 1
-            try:
-                b += os.path.getsize(os.path.join(root, f))
-            except OSError:
-                pass
+    with os.scandir(path) as it:
+        for e in it:
+            if e.name.endswith("-cache") and e.is_file():
+                n += 1
+                try:
+                    b += e.stat().st_size
+                except OSError:
+                    pass
     return n, b
+
+
+def _reset_if_initialized_elsewhere(path):
+    """JAX sets its cache object up once, at the first compile with a directory set; a later directory change is
+    ignored unless the cache is reset. Reset it (warn if this JAX has no reset) when it is set up on another path."""
+    try:
+        from jax._src import compilation_cache as cc
+    except ImportError:                                             # pragma: no cover
+        return
+    cur = getattr(getattr(cc, "_cache", None), "_path", None)
+    if cur is not None and str(cur) != str(path):
+        if hasattr(cc, "reset_cache"):
+            cc.reset_cache()
+        else:                                                       # pragma: no cover
+            warnings.warn(f"compile cache already set up in {cur}; {path} takes effect in a new process")
 
 
 def enable(directory, by_device=False):
     """Turn on the persistent compilation cache in ``directory`` (created if missing; with by_device, in its
     device_subdir()). Returns the resolved path, or None (and changes nothing) for an empty argument. Call before the
-    first kernel compiles."""
+    first kernel compiles (a cache JAX already set up on another directory is reset)."""
     if not directory:
         return None
     path = Path(directory).expanduser().resolve()
@@ -120,54 +145,82 @@ def enable(directory, by_device=False):
         path = path / device_subdir()
     path.mkdir(parents=True, exist_ok=True)
     import jax
+    _reset_if_initialized_elsewhere(path)
     jax.config.update("jax_compilation_cache_dir", str(path))
     jax.config.update("jax_persistent_cache_min_compile_time_secs", 0.0)
     jax.config.update("jax_persistent_cache_min_entry_size_bytes", -1)
-    n, b = _contents(str(path))
-    _state.update(source="enable", at_enable=dict(entries=n, bytes=b, state="warm" if n else "cold"))
+    n, b = contents(str(path))
+    _state.update(source="enable", at_enable=dict(dir=str(path), entries=n, bytes=b, state="warm" if n else "cold"))
     _listen()
     return str(path)
 
 
 def describe():
-    """The cache settings in effect (provenance for an output's metadata): directory, thresholds, where the directory
-    came from ("enable", "env": JAX_COMPILATION_CACHE_DIR, "config": set otherwise, or None), the directory's entries
-    and bytes now and at enable(), and "state": "cold" (empty) or "warm", from enable() when it was called, else now
-    (call describe() before the first compile to record a cold start)."""
+    """The cache settings in effect (provenance for an output's metadata): directory, thresholds, and where the
+    directory came from: "enable", "env" (JAX_COMPILATION_CACHE_DIR, JAX's own thresholds unless set), "config"
+    (set otherwise) or None. Settings only: the same answer while nothing changes them."""
     import jax
     d = jax.config.jax_compilation_cache_dir
-    source = _state["source"] if d and _state["source"] else (
-        ("env" if os.environ.get("JAX_COMPILATION_CACHE_DIR") else "config") if d else None)
-    n, b = _contents(d)
-    at = _state["at_enable"] if source == "enable" else None
-    state = None if not d else (at["state"] if at else ("warm" if n else "cold"))
+    at = _state["at_enable"]
+    env = os.environ.get("JAX_COMPILATION_CACHE_DIR")
+    if not d:
+        source = None
+    elif _state["source"] == "enable" and at and at["dir"] == d:
+        source = "enable"
+    elif env and env == d:
+        source = "env"
+    else:
+        source = "config"
     return {"dir": d,
             "min_compile_time_s": jax.config.jax_persistent_cache_min_compile_time_secs,
             "min_entry_size_bytes": jax.config.jax_persistent_cache_min_entry_size_bytes,
-            "source": source, "state": state, "entries": n if d else None, "bytes": b if d else None,
-            "at_enable": at}
+            "source": source}
+
+
+def snapshot():
+    """describe() plus the directory's entries and bytes now, and "state": "cold" (no entries) or "warm" at the
+    start: enable()'s count when the cache came from enable(), else now (call before the first compile)."""
+    out = describe()
+    n, b = contents(out["dir"])
+    at = _state["at_enable"] if out["source"] == "enable" else None
+    out.update(entries=n if out["dir"] else None, bytes=b if out["dir"] else None,
+               state=None if not out["dir"] else (at["state"] if at else ("warm" if n else "cold")),
+               at_enable=at)
+    return out
+
+
+def _derived(t):
+    t = dict(t)
+    t["misses"] = t["lookups"] - t["hits"]
+    return t
 
 
 def totals():
-    """This process's compile accounting so far (from the first enable() or measure()): hits, misses, compiles,
-    compile_s, saved_s."""
+    """This process's compile accounting so far (from the first enable(), measure() or totals()): lookups, hits,
+    misses, writes, compiles, compile_s, saved_s (see measure())."""
     _listen()
-    return dict(_totals)
+    with _lock:
+        return _derived(_totals)
 
 
 @contextmanager
 def measure():
-    """Compile accounting of a block: ``with measure() as m: ...`` fills m on exit with the block's hits and misses
-    (persistent-cache lookups), compiles and compile_s (XLA compile steps and their seconds, a cache read included)
-    and saved_s (the compile seconds the cache hits saved)."""
+    """Compile accounting of a block: ``with measure() as m: ...`` fills m on exit with the block's lookups of the
+    persistent cache, hits, misses (lookups - hits), writes (entries JAX wrote: none for a compile under its
+    min_compile_time_s), compiles and compile_s (XLA compile steps and their seconds, a cache read included),
+    saved_s (JAX's figure: each hit's recorded compile time in whole seconds minus the read time, so <= 0 for
+    sub-second kernels) and cache_hit (every lookup a hit)."""
     _listen()
-    before = dict(_totals)
+    with _lock:
+        before = dict(_totals)
     out = {}
     try:
         yield out
     finally:
-        out.update({k: _totals[k] - before[k] for k in _totals})
-        out["cache_hit"] = out["hits"] > 0 and out["misses"] == 0       # every lookup of the block was a hit
+        with _lock:
+            d = {k: _totals[k] - before[k] for k in _totals}
+        out.update(_derived(d))
+        out["cache_hit"] = out["hits"] > 0 and out["misses"] == 0
 
 
 def compile_logged(lowered, log=None, **tags):
