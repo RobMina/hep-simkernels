@@ -1,6 +1,4 @@
 # Unit tests on every push to main and every pull request (CPU JAX, float64 by default plus float32 subprocess tests).
-# The full-suite jobs take ~26-42 min on hosted runners, varying with the runner, and a slow runner has needed more
-# than 45 (cancelled at 93%); their limit is 75 min. A job that needs more is a reason to look at the suite.
 name: ci
 on:
   push:
@@ -16,7 +14,7 @@ jobs:
   pytest:
     name: pytest (Python ${{ matrix.python-version }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -34,7 +32,7 @@ jobs:
       - name: Test
         env:
           PYTHONDONTWRITEBYTECODE: "1"
-        run: python -m pytest -q -p no:cacheprovider
+        run: python -m pytest -q -p no:cacheprovider --durations=0 --durations-min=0.5
 
   floor:
     # The JAX floor of pyproject.toml (ci/requirements-floor.txt, also used as pip constraints, so pip fails if the two
@@ -42,7 +40,7 @@ jobs:
     # release with Python 3.10 wheels): a failure here is fixed in the code or its tolerances, not by raising the floor.
     name: pytest (JAX floor, Python 3.10)
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -58,14 +56,14 @@ jobs:
       - name: Test
         env:
           PYTHONDONTWRITEBYTECODE: "1"
-        run: python -m pytest -q -p no:cacheprovider
+        run: python -m pytest -q -p no:cacheprovider --durations=0 --durations-min=0.5
 
   simlib-main:
     # Not required: the package against hep-simlib's main branch instead of the pin, so a hep-simlib change that
     # breaks these kernels shows here before a project moves its pins (README, "hep-simlib pairing").
     name: pytest (hep-simlib main, Python 3.12)
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 45
     continue-on-error: true
     steps:
       - uses: actions/checkout@v5
@@ -81,7 +79,7 @@ jobs:
       - name: Test
         env:
           PYTHONDONTWRITEBYTECODE: "1"
-        run: python -m pytest -q -p no:cacheprovider
+        run: python -m pytest -q -p no:cacheprovider --durations=0 --durations-min=0.5
 
   citation:
     name: citation metadata (CITATION.cff, .zenodo.json)
