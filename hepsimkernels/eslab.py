@@ -120,11 +120,15 @@ def electron_slab(rng, mat, T, d, length, tcut, kcut, positron=False, msc=False,
     array of per-track constant fields, or a callable B(x)) bends every step on the helix of the field at its start
     (ehelix), the faces found along the helix; z0 [mm] (scalar or per track, 0 <= z0 <= length) starts the tracks
     inside the slab at that depth, in any direction (e.g. an electron born in a foil), default the entry face.
-    A track starting on a face and pointing out of the slab exits without transport."""
+    A track starting on a face and pointing out of the slab exits without transport. `length` may be per track
+    (array [n], e.g. one step of a stepper through a world, estep): every use of the thickness is then per track
+    (faces, msc step cap, the trapped test); a scalar gives the same numbers and draws as before."""
     T = np.array(np.atleast_1d(T), float)
     n = T.size
     d = np.array(d, float).reshape(n, 3)
-    L = float(length)
+    L = np.array(np.broadcast_to(np.asarray(length, float), (n,)))
+    if (L <= 0).any():
+        raise ValueError("electron_slab: length must be positive")
     pos = np.zeros((n, 3))
     if z0 is not None:
         pos[:, 2] = np.broadcast_to(np.asarray(z0, float), (n,))
@@ -140,7 +144,7 @@ def electron_slab(rng, mat, T, d, length, tcut, kcut, positron=False, msc=False,
     per_track = field is not None and not callable(field) and np.ndim(field) == 2
     if per_track:
         field = np.asarray(field, float).reshape(n, 3)
-    dsmax = L / MSC_SLAB_STEPS if max_step is None else float(max_step)
+    dsmax = L / MSC_SLAB_STEPS if max_step is None else np.full(n, float(max_step))
     charge = 1.0 if positron else -1.0
     photons, deltas, gammas = [], [], []
 
@@ -173,11 +177,12 @@ def electron_slab(rng, mat, T, d, length, tcut, kcut, positron=False, msc=False,
             free_a = _free(rng, sa_max)
         if msc:
             zl = pos[live, 2]
-            trapped = csda_range(mat, Tl, tcut, kcut, positron) < np.minimum(zl, L - zl)
-            cap = np.where(trapped, np.inf, dsmax)
+            Ll, dsl = L[live], dsmax[live]
+            trapped = csda_range(mat, Tl, tcut, kcut, positron) < np.minimum(zl, Ll - zl)
+            cap = np.where(trapped, np.inf, dsl)
             uc = np.where(trapped, emsc.U_MAX, emsc.u_cut(mat, Tl, tcut, positron, cap / hard_per_step))
             mcap = np.where(trapped, np.inf, np.minimum(
-                np.maximum(emsc.STEP_LAMBDA1 * emsc.lambda1(mat, Tl, tcut, positron), MSC_MIN_STEP), dsmax))
+                np.maximum(emsc.STEP_LAMBDA1 * emsc.lambda1(mat, Tl, tcut, positron), MSC_MIN_STEP), dsl))
             sh_max = emsc.hard_xsec(mat, SIGMA_MAX_FRACTION * Tl, uc, tcut, positron)
             free_h = _free(rng, sh_max)
         limit = np.minimum(rem, mcap)
@@ -188,11 +193,13 @@ def electron_slab(rng, mat, T, d, length, tcut, kcut, positron=False, msc=False,
             pmom = np.sqrt(Tl * (Tl + 2 * eioni.ME))
             fld = field[live] if per_track else field
 
+        Lf = L[live]
+
         def face(x, u, smax):
             if field is None:
-                return _to_face(x[:, 2], u[:, 2], L)
+                return _to_face(x[:, 2], u[:, 2], Lf)
             B = ehelix.field_at(fld, x)
-            return np.minimum(ehelix.to_plane(x, u, pmom, charge, B, L, smax),
+            return np.minimum(ehelix.to_plane(x, u, pmom, charge, B, Lf, smax),
                               ehelix.to_plane(x, u, pmom, charge, B, 0.0, smax))
 
         def move(x, u, s):
@@ -292,7 +299,7 @@ def electron_slab(rng, mat, T, d, length, tcut, kcut, positron=False, msc=False,
         live = live[~stopped[live] & ~exited[live]]
     if live.size:
         raise RuntimeError(f"electron_slab: {live.size} tracks still inside after {MAX_STEPS} steps; first: "
-                           f"T {T[live[:5]]} MeV, at z {pos[live[:5], 2]} of {L} mm")
+                           f"T {T[live[:5]]} MeV, at z {pos[live[:5], 2]} of {L[live[:5]]} mm")
     reflected = exited & (d[:, 2] < 0)
     return SlabResult(T, d, cont, stopped, _cat(photons), _cat(deltas), pos, path, reflected, annihilated,
                       _cat(gammas))
