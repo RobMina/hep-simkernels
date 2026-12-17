@@ -17,7 +17,8 @@ and world.PieceSet use; outside every piece is air (`air`, default G4_AIR) or va
 A slab step is a condensed history of the path in the piece: material beyond the piece's other faces is not seen
 within one step (the step length bounds that error), and a backscattered track behind its entry face is placed
 there as if the same material continued. Photons, deltas and annihilation photons are returned (positions and
-directions in the world frame), not transported; their energy leaves the track. The energy left in each piece
+directions in the world frame), not transported; their energy leaves the track. Annihilation photons are kept apart
+(``annihilation``): their energies include the 2 m_e of the pair. The energy left in each piece
 (continuous loss plus the kinetic energy of tracks that stop) is tallied per track and piece.
 
     PieceWorld   locate / exit distance / next piece along a line, over the pieces
@@ -104,8 +105,9 @@ class Result(NamedTuple):
     escaped: np.ndarray      # left the world box
     path: np.ndarray         # total path [mm]
     edep: dict               # piece index -> energy deposited per track [n] (continuous loss + T at stop)
-    photons: Secondaries     # bremsstrahlung (and annihilation for e+) photons
+    photons: Secondaries     # bremsstrahlung photons
     deltas: Secondaries
+    annihilation: Secondaries  # e+ annihilation photons, two per annihilation (their energies include 2 m_e)
     segments: tuple          # (track, start [s, 3], end [s, 3], T at start [s]) in order per track
 
 
@@ -147,7 +149,7 @@ def transport(rng, world, mats, x, u, T, tcut, kcut, lo, hi, positron=False, max
     stopped = T <= eslab.T_STOP
     escaped = np.zeros(n, bool)
     edep = {}
-    photons, deltas, segs = [], [], []
+    photons, deltas, anni, segs = [], [], [], []
     cut = (lambda c, m: c[m] if isinstance(c, dict) else float(c))
 
     def deposit(piece, tracks, e):
@@ -218,7 +220,7 @@ def transport(rng, world, mats, x, u, T, tcut, kcut, lo, hi, positron=False, max
                                         glob(part.position, k) + x[tr][k]))
 
                     sec(r.photons, photons)
-                    sec(r.annihilation, photons)
+                    sec(r.annihilation, anni)
                     sec(r.deltas, deltas)
                     x0 = x[tr].copy()
                     T0 = T[tr].copy()
@@ -245,4 +247,4 @@ def transport(rng, world, mats, x, u, T, tcut, kcut, lo, hi, positron=False, max
         seg = tuple(np.concatenate([s[k] for s in segs])[order] for k in range(4))
     else:
         seg = (np.zeros(0, np.int64), np.zeros((0, 3)), np.zeros((0, 3)), np.zeros(0))
-    return Result(T, x, u, stopped, escaped, path, edep, _cat(photons), _cat(deltas), seg)
+    return Result(T, x, u, stopped, escaped, path, edep, _cat(photons), _cat(deltas), _cat(anni), seg)

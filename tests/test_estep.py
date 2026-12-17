@@ -9,6 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from hepsimkernels import eslab, estep, materials as M  # noqa: E402
+from hepsimkernels.eloss import ME  # noqa: E402
 
 TCUT, KCUT = 0.1, 0.1
 
@@ -104,3 +105,25 @@ def test_energy_closes_and_polylines_cross_the_gap():
         np.testing.assert_allclose(a[sk][1:], b[sk][:-1], atol=2e-6)   # contiguous up to the nudge past a face
     went = r.escaped & (r.position[:, 2] > 40)
     assert went.any() and (r.edep.get(1, np.zeros(n))[went] > 0).mean() > 0.99   # through gap and scintillator
+
+
+def test_positron_energy_closes_with_annihilation_apart():
+    pieces = [_box("G4_Al", (-500, -500, 0), (500, 500, 10)), _box("G4_POLYSTYRENE", (-500, -500, 20), (500, 500, 40))]
+    world = estep.PieceWorld(pieces)
+    mats = {"G4_Al": M.ALUMINIUM, "G4_POLYSTYRENE": M.POLYSTYRENE}
+    n = 2000
+    rng = np.random.default_rng(9)
+    T0 = rng.uniform(1, 50, n)
+    x = np.tile([0.0, 0.0, 5.0], (n, 1))
+    c = rng.uniform(-1, 1, n)
+    ph = rng.uniform(0, 2 * np.pi, n)
+    s = np.sqrt(1 - c * c)
+    u = np.stack([s * np.cos(ph), s * np.sin(ph), c], 1)
+    r = estep.transport(rng, world, mats, x, u, T0, TCUT, KCUT, lo=(-600, -600, -50), hi=(600, 600, 100), air=None,
+                        positron=True)
+    assert len(r.annihilation.track) > 0 and len(r.annihilation.track) % 2 == 0
+    sec = np.zeros(n)
+    for part in (r.photons, r.deltas, r.annihilation):
+        np.add.at(sec, part.track, part.energy)
+    pairs = np.bincount(r.annihilation.track, minlength=n) // 2
+    np.testing.assert_allclose(T0, r.T + sum(r.edep.values()) + sec - 2 * ME * pairs, rtol=1e-9, atol=1e-9)
