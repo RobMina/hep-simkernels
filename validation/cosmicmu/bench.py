@@ -132,6 +132,7 @@ def main(argv=None):
     ap.add_argument("--reps", type=int, default=11)
     ap.add_argument("--showers", type=int, default=200_000)
     ap.add_argument("--skip-cryjax", action="store_true")
+    ap.add_argument("--only-cryjax", action="store_true")
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     import jax
@@ -139,8 +140,9 @@ def main(argv=None):
     rng._jax()
     rec = {"dtype": a.dtype, "device": str(jax.devices()[0]), "backend": jax.default_backend(),
            "jax": jax.__version__, "xla_flags": os.environ.get("XLA_FLAGS", "")}
-    rec["gen"] = bench_gen(a.dtype, a.batch, a.reps)
-    rec["box_cosmicmu"] = bench_box_cosmicmu(a.dtype, a.batch, a.reps)
+    if not a.only_cryjax:
+        rec["gen"] = bench_gen(a.dtype, a.batch, a.reps)
+        rec["box_cosmicmu"] = bench_box_cosmicmu(a.dtype, a.batch, a.reps)
     if not a.skip_cryjax and os.environ.get("CRYDATAPATH"):
         rec["box_cryjax"] = bench_box_cryjax(a.dtype, a.showers, a.reps)
     Path(a.out).write_text(json.dumps(rec, indent=1))
