@@ -176,7 +176,8 @@ def _step_lanes(value, n, name):
     return value
 
 
-def material_step(rng, mat, pvec, mass, length_mm, thickness_x0_before=0, tk_stop=0.2, tcut=1e9):
+def material_step(rng, mat, pvec, mass, length_mm, thickness_x0_before=0, tk_stop=0.2, tcut=1e9, corrections=False,
+                  charge=None):
     """One thin material step of particles with per-lane masses -> (pvec_after, fraction_travelled, stopped).
 
     mat is a positive-density materials.Material; pvec has shape (N, 3) [MeV/c] (computed in float64). mass [MeV/c^2],
@@ -195,7 +196,11 @@ def material_step(rng, mat, pvec, mass, length_mm, thickness_x0_before=0, tk_sto
     Survivors get a normalized Gaussian transverse-direction kick with the cumulative Highland variance
     (highland_var_increment) at ENTRY momentum (small-angle model, no displacement or Rutherford tails). Add
     length_mm * fraction / X0 to the thickness history externally; X0 = mat.x0_mm or eloss.radiation_length_mm(mat).
-    Random draws, in order: eloss.sample_loss for the active lanes, then one standard normal (N_moving, 3)."""
+    Random draws, in order: eloss.sample_loss for the active lanes, then one standard normal (N_moving, 3).
+    corrections (default False: off): True, or a boolean per lane (lanes of other species keep the plain Bethe loss),
+    adds the G4MuBetheBlochModel corrections (eloss corrections=) to the mean of the corrected lanes; charge (None,
+    scalar or per lane, units of e) for their charge-odd terms; the losses are then eloss.sample_loss's fluctuation
+    draws around each lane's mean."""
     pvec = _step_momenta(pvec)
     n = len(pvec)
     try:
@@ -224,8 +229,17 @@ def material_step(rng, mat, pvec, mass, length_mm, thickness_x0_before=0, tk_sto
         return after, fraction, stopped
 
     pa, ma, tk, step = p[active], mass[active], kinetic[active], length[active]
-    mean = eloss.dedx_restricted(mat, pa, tcut, mass=ma) * step
-    loss = eloss.sample_loss(rng, mat, pa, step, tcut, mass=ma)
+    corr = np.broadcast_to(np.asarray(corrections, bool), (n,))[active]
+    if not np.any(corr):
+        mean = eloss.dedx_restricted(mat, pa, tcut, mass=ma) * step
+        loss = eloss.sample_loss(rng, mat, pa, step, tcut, mass=ma)
+    else:
+        q = None if charge is None else np.broadcast_to(np.asarray(charge, float), (n,))[active][corr]
+        dedx = eloss.dedx_restricted(mat, pa, tcut, mass=ma)
+        dedx[corr] = eloss.dedx_restricted(mat, pa[corr], tcut, mass=ma[corr], corrections=True, charge=q)
+        mean = dedx * step
+        _, beta2, _, gam, tmax = eloss.kinematics(pa, ma)    # eloss.sample_loss with this mean
+        loss = eloss.fluctuate(rng, mat, mean, step, np.minimum(tcut, tmax), tmax, beta2, gam)
     loss = np.maximum(np.where(loss >= tk, mean, loss), 0.0)
     remaining = np.maximum(tk - loss, 0.0)
     stop = remaining <= tk_stop

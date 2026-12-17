@@ -263,6 +263,18 @@ def test_device_analytic_and_parity(nav):
     np.testing.assert_array_equal(np.asarray(dn.inside(xi)), nav.inside(xi))
 
 
+def test_device_zero_length_and_axial_chords_have_finite_gradients(nav):
+    """Reverse-mode gradients in the chord increment, zero-length chords and chords along a tube's axis included."""
+    jax, dn = _device(nav)
+    import jax.numpy as jnp
+    a, b = random_chords(256, 2)
+    delta = b - a
+    delta[::4] = 0.0
+    delta[1::4] = [0.0, 0.0, 700.0]
+    g = jax.grad(lambda d: jnp.sum(dn.columns_d(jnp.asarray(a), d)))(jnp.asarray(delta))
+    assert np.all(np.isfinite(np.asarray(g)))
+
+
 def test_safety_balls_are_inside(nav):
     """A ball of the safety radius around a point lies in the envelopes (sampled on its surface)."""
     rng = np.random.default_rng(16)
