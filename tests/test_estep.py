@@ -199,3 +199,28 @@ def test_last_iteration_finishing_every_track_does_not_raise():
     r = estep.transport(np.random.default_rng(1), world, {"G4_Al": M.ALUMINIUM}, [[5.0, 5.0, 5.0]], [[0, 0, 1.0]],
                         10.0, TCUT, KCUT, lo=(-10, -10, -10), hi=(10, 10, 10), max_iter=1)
     assert r.escaped.all()
+
+
+@pytest.mark.parametrize("positron", [False, True])
+def test_track_dying_in_air_at_the_box_face_stops_inside_the_box(monkeypatch, positron):
+    """A track whose air loss over the whole gap to the box face leaves it below T_STOP stops in the air on or inside
+    the face (not EPS_MM beyond it), deposits what it has in the air, and an e+ annihilates there."""
+    def loss_to_just_below_stop(rng, mat, p, length, positron=False):
+        T = np.sqrt(p * p + eslab._ME ** 2) - eslab._ME
+        return T - 0.5 * eslab.T_STOP
+
+    monkeypatch.setattr(eslab, "electron_length_loss", loss_to_just_below_stop)
+    world = estep.PieceWorld([_box("G4_Al", (-1, -1, -1), (0, 0, 0))])
+    n = 64
+    rng = np.random.default_rng(3)
+    x = np.tile([3.0, 3.0, 3.0], (n, 1))
+    u = np.tile(np.ones(3) / np.sqrt(3.0), (n, 1))                  # away from the piece; meets the x face first
+    T0 = rng.uniform(0.01, 0.5, n)
+    lo, hi = (-10.0, -10.0, -10.0), (10.0 / 3, 7.0, 7.0)
+    r = estep.transport(rng, world, {"G4_Al": M.ALUMINIUM}, x, u, T0, TCUT, KCUT, lo=lo, hi=hi, positron=positron)
+    assert r.stopped.all() and not r.escaped.any()
+    assert ((r.position >= lo) & (r.position <= hi)).all()
+    assert np.isclose(r.position[:, 0], hi[0]).all()                  # it ends on the face it was heading to
+    pairs = np.bincount(r.annihilation.track, minlength=n) // 2
+    assert (pairs == int(positron)).all()
+    np.testing.assert_allclose(r.air, T0, rtol=0, atol=1e-12)

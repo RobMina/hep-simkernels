@@ -217,7 +217,8 @@ def transport(rng, world, mats, x, u, T, tcut, kcut, lo, hi, positron=False, max
             # a track that ranges out in air stops part way, at the fraction of the gap its energy lasts
             # (loss taken as uniform along the gap)
             frac = np.where(dies, np.minimum(1.0, Ta / np.where(loss > 0, loss, 1.0)), 1.0)
-            go = L * frac
+            # a dying track ends in the air, at most on the face it was heading to (not the EPS_MM nudge beyond)
+            go = np.where(dies, np.minimum(L * frac, np.where(to_piece, t_p, t_box)), L)
             T[a] = np.maximum(Ta - loss, 0.0)
             air_dep[a] += np.minimum(loss, Ta)
             x[a] = x0 + u[a] * go[:, None]
@@ -225,6 +226,7 @@ def transport(rng, world, mats, x, u, T, tcut, kcut, lo, hi, positron=False, max
             if segments:
                 segs.append((a, x0, x[a].copy(), Ta))
             dead = a[dies]
+            x[dead] = np.clip(x[dead], lo, hi)      # one on the box face stays in the box (rounding)
             stop_here(dead, np.full(dead.size, -1))
             escaped[a[~to_piece & ~dies]] = True
         # --- in a piece: one slab step along the direction --------------------------------------------------------
