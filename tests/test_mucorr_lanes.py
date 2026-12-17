@@ -5,6 +5,8 @@
 2. eloss_jax.dedx_restricted on stack_consts MatConsts with corrections=Lanes equals each material's corrected dE/dx;
    sample_loss with Lanes draws with that mean.
 3. The float32 trace holds no float64 operation.
+4. msc_jax.thin_layer takes corrections (a plan or Lanes): unchanged without them, each slice drawn with the corrected
+   mean with them.
 """
 import numpy as np
 import pytest
@@ -92,3 +94,32 @@ def test_lanes_float32_trace_has_no_float64():
     assert float64_ops(lambda x: EJ.dedx_restricted(c, x, 1.0, corrections=ln, charge=qj), pj) == []
     key, L = jax.random.PRNGKey(2), jnp.asarray(10.0, jnp.float32)
     assert float64_ops(lambda x: EJ.sample_loss(key, c, x, L, 1.0, corrections=ln), pj) == []
+
+
+@pytest.mark.parametrize("dt", [jnp.float64, jnp.float32])
+def test_thin_layer_takes_corrections(dt):
+    from hepsimkernels import msc_jax as MS, eloss_jax as EJ2
+    p, idx, q = _batch(n=256, seed=5)
+    idx = idx % 2                                           # two materials per lane, as a target and its absorber
+    mats = [M.BY_NAME["G4_Al"], M.BY_NAME["G4_POLYETHYLENE"]]
+    c = EJ.stack_consts(mats, idx)
+    ln = MJ.Lanes(MJ.stack([MJ.plan(m) for m in mats]), idx)
+    pj, qj = jnp.asarray(np.clip(p, 20.0, 400.0), dt), jnp.asarray(q, dt)
+    u = jnp.tile(jnp.asarray([0.0, 0.0, 1.0], dt), (len(p), 1))
+    length, act = jnp.full(len(p), 0.4, dt), jnp.ones(len(p), bool)
+    key = jax.random.PRNGKey(11)
+    off = MS.thin_layer(key, c, 89.0, pj, u, length, act, 2, 1.0)
+    same = MS.thin_layer(key, c, 89.0, pj, u, length, act, 2, 1.0, corrections=None)
+    for a, b in zip(off, same):
+        np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+    on = MS.thin_layer(key, c, 89.0, pj, u, length, act, 2, 1.0, msc=False, corrections=ln, charge=qj)
+    # the same slices by hand: each drawn with the corrected mean
+    kl, _ = jax.random.split(key)
+    pk, m = pj, jnp.asarray(E.MMU, dt)
+    for s in range(2):
+        mean = EJ2.dedx_restricted(c, pk, 1.0, m, corrections=ln, charge=qj) * (length / 2)
+        loss = EJ2._sample(jax.random.fold_in(kl, s), c, pk, length / 2, 1.0, m, mean=mean)
+        tk = jnp.maximum(jnp.sqrt(pk * pk + E.MMU ** 2) - E.MMU - loss, 0.0)
+        pk = jnp.sqrt(tk * (tk + 2 * E.MMU))
+    np.testing.assert_array_equal(np.asarray(on[0]), np.asarray(pk))
+    assert on[0].dtype == dt and np.all(np.isfinite(np.asarray(on[0])))
