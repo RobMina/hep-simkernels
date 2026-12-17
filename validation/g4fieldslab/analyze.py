@@ -256,7 +256,8 @@ def numpy_arm(camp, case, n, seed, chunk=10000):
         o, d, p = gun(camp, case, min(chunk, n - s))
         seg, dist, pc, stopped, end, dend = T.step_transport(rng, zl.column, mats, o, d, p, lo, hi, step=500.0,
                                                              field=fld, charge=C.charge(case), substep=10.0,
-                                                             return_end=True, delta_cut=kernel_cuts(camp))
+                                                             return_end=True, delta_cut=kernel_cuts(camp),
+                                                             corrections=True)
         parts.append(observe(camp, case, zl, fld, seg, pc, stopped, end, dend))
     return cat_obs(parts)
 
@@ -267,7 +268,7 @@ def device_arm(camp, case, n, seed, batch=4096, per_chunk=4):
     lo, hi = C.box(camp, case)
     st = TJ.StepTransport(None, kernel_mats(zl), lo, hi, step=500.0, batch_size=batch, navigator=zl, field=fld,
                           substep=10.0, seg_cap=1200 if case["layout"] == "stack" else 64,
-                          delta_cut=kernel_cuts(camp))
+                          delta_cut=kernel_cuts(camp), corrections=True)
     parts, chunk = [], batch * per_chunk
     for s in range(0, n, chunk):
         o, d, p = gun(camp, case, min(chunk, n - s))

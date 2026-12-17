@@ -1,4 +1,4 @@
-"""Check (i) of criteria.json: field=None is the transport of main. Hashes the outputs of the validation/step_transport
+"""Check (i) of criteria.json: field=None is the transport of main (the branch with corrections=False, amendment 2). Hashes the outputs of the validation/step_transport
 track sets from the hep-simkernels tree on PYTHONPATH (run it once with main, once with the branch), then compares.
 
     PYTHONPATH=MAIN  HEPSIMK_DEVICE_FLOAT=float64 python validation/g4fieldslab/parity.py --hash main_float64.json
@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import inspect
 import json
 from pathlib import Path
 
@@ -86,11 +87,14 @@ def hash_tree(out: Path) -> None:
     if precision.FLOAT == np.float64:
         jax.config.update("jax_enable_x64", True)
     dt = np.dtype(precision.FLOAT).name
-    rec = {"device_float": dt, "sets": {}}
+    # main's transport has no dE/dx corrections; the branch hashes with them off (amendment 2), so the check measures
+    # what the field option changes on the straight path
+    off = {"corrections": False} if "corrections" in inspect.signature(T.step_transport).parameters else {}
+    rec = {"device_float": dt, "corrections_off": bool(off), "sets": {}}
     for name, ps, mats, o, d, p, lo, step, seed in track_sets():
         col = (lambda ps_: lambda o_, d_, t_: ps_.column(o_, d_, t_, moments=True))(ps)
-        rn = T.step_transport(np.random.default_rng(seed), col, mats, o, d, p, lo, HI, step=step)
-        rj = TJ.StepTransport(ps, mats, lo, HI, step=step, batch_size=2048).run(o, d, p, seed)
+        rn = T.step_transport(np.random.default_rng(seed), col, mats, o, d, p, lo, HI, step=step, **off)
+        rj = TJ.StepTransport(ps, mats, lo, HI, step=step, batch_size=2048, **off).run(o, d, p, seed)
         rec["sets"][name] = {"numpy": digest(rn), f"device_{dt}": digest(rj)}
         print(name, rec["sets"][name], flush=True)
     out.write_text(json.dumps(rec, indent=1) + "\n")

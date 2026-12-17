@@ -103,7 +103,8 @@ def test_field_none_is_the_straight_transport():
     mats = {FE.name: FE, VT.name: VT}
     a = T.step_transport(np.random.default_rng(3), column_of(ps), mats, o, d, p, lo, hi, step=300.0)
     b = T.step_transport(np.random.default_rng(3), column_of(ps), mats, o, d, p, lo, hi, step=300.0, field=None)
-    c = T._step_transport_straight(np.random.default_rng(3), column_of(ps), mats, o, d, p, lo, hi, 300.0)
+    c = T._step_transport_straight(np.random.default_rng(3), column_of(ps), mats, o, d, p, lo, hi, 300.0,
+                                   corrections=T.CORRECTIONS)
     for x, y, z in zip(a[0] + a[1:], b[0] + b[1:], c[0] + c[1:]):
         np.testing.assert_array_equal(x, y)
         np.testing.assert_array_equal(x, z)
@@ -224,7 +225,7 @@ def test_range_out_in_a_field_is_the_csda_range():
                                                            o, d, p, lo, hi, field=tms3(), charge=-1.0,
                                                            return_end=True)
     assert stopped.all() and (pend == 0).all()
-    r = T.csda_range(FE, np.array([500.0]))[0]
+    r = T.csda_range(FE, np.array([500.0]), T.CORRECTIONS)[0]
     assert np.mean(dist - 1.0) == pytest.approx(r, rel=0.03)
     assert 0.01 < np.std(dist) / np.mean(dist) < 0.08
     assert np.mean(end[:, 0]) > 0.0                            # bent to +x (mu- in +B_y), and stopped short of r in z
@@ -430,6 +431,48 @@ def test_lateral_displacement_switch():
     assert np.std(thx(g[5])) == pytest.approx(np.std(thx(r[False][5])), rel=0.06)
 
 
+def test_dedx_corrections_in_the_transport():
+    """The G4MuBetheBlochModel corrections (mucorr) are on by default in step_transport, off by default in the
+    slab_loss building block: their mean shift is the corrected minus the plain dE/dx, off ignores the charge, and the
+    device slab_loss agrees with NumPy."""
+    from hepsimkernels import mucorr
+    n, P, L = 100000, 500.0, 40.0
+    p = np.full(n, P)
+    off = T.slab_loss(np.random.default_rng(1), FE, p, np.full(n, L), radiative=False, tcut=0.95)
+    np.testing.assert_array_equal(off, T.slab_loss(np.random.default_rng(1), FE, p, np.full(n, L), radiative=False,
+                                                   tcut=0.95, corrections=False, charge=-1.0))
+    on = T.slab_loss(np.random.default_rng(2), FE, p, np.full(n, L), radiative=False, tcut=0.95, corrections=True,
+                     charge=-1.0)
+    pm = np.array([P - 24.0])                         # mid-slab |p|
+    shift = float((eloss.dedx_restricted(FE, pm, 1e9, corrections=True, charge=-1.0)
+                   - eloss.dedx_restricted(FE, pm, 1e9))[0]) * L
+    assert abs(shift) > 3 * np.hypot(on.std(), off.std()) / np.sqrt(n)            # visible at this n
+    assert on.mean() - off.mean() == pytest.approx(shift, abs=4 * np.hypot(on.std(), off.std()) / np.sqrt(n)
+                                                   + 0.1 * abs(shift))
+    ps = W.PieceSet([zbox(FE, 0.0, 3000.0)])
+    lo, hi = box(3000.0)
+    o, d, pp = gun(300, 500.0)
+    run = lambda **kw: T.step_transport(np.random.default_rng(9), column_of(ps), {FE.name: FE}, o, d, pp, lo, hi,
+                                        field=tms3(), charge=-1.0, **kw)
+    a, b, c = run(), run(corrections=True), run(corrections=False)
+    assert T.CORRECTIONS is True
+    for x, y in zip(a[0] + a[1:], b[0] + b[1:]):
+        np.testing.assert_array_equal(x, y)
+    assert not np.array_equal(a[1], c[1])
+    r_on, r_off = (T.csda_range(FE, np.array([500.0]), k)[0] for k in (True, False))
+    assert r_on != r_off and mucorr is not None
+    jax = pytest.importorskip("jax")
+    from hepsimkernels import eloss_jax as EJX, mucorr_jax as MCJ, transport_jax as TJ
+    got = np.asarray(TJ.slab_loss(jax.random.PRNGKey(6), EJX.consts(FE), p, np.full(n, L), tcut=0.95,
+                                  corr=MCJ.plan(FE), charge=-1.0))
+    assert abs(got.mean() - on.mean()) < 4 * np.hypot(got.std(), on.std()) / np.sqrt(n)
+    assert got.std() == pytest.approx(on.std(), rel=0.06)
+    st = TJ.StepTransport(ps, {FE.name: FE}, lo, hi, batch_size=64, field=tms3())
+    assert st.corrections and st.plans[0] is not None
+    st0 = TJ.StepTransport(ps, {FE.name: FE}, lo, hi, batch_size=64, field=tms3(), corrections=False)
+    assert st0.plans == [None]
+
+
 def test_device_slab_loss_with_a_delta_cut():
     pytest.importorskip("jax")
     import jax
@@ -478,7 +521,7 @@ lo, hi = box(3000.0)
 o, d, p = gun(800, 500.0)
 seg, dist, pend, stopped = TJ.StepTransport(pieces, {FE.name: FE}, lo, hi, batch_size=256, field=fld).run(
     o, d, p, 9, charge=-1.0)
-r = T.csda_range(FE, np.array([500.0]))[0]
+r = T.csda_range(FE, np.array([500.0]), T.CORRECTIONS)[0]
 assert stopped.all() and abs(np.mean(dist - 1.0) / r - 1) < 0.03, np.mean(dist - 1.0) / r
 print("ok")
 '''

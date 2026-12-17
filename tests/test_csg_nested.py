@@ -669,10 +669,11 @@ def nd_pieces():
     return pieces
 
 
-def mean_loss(key, c, p, step, tcut):
-    """A slab_loss sampler with no fluctuations: dE/dx at the slice's starting |p| times its length (tcut as given)."""
+def mean_loss(key, c, p, step, tcut, mean=None):
+    """A slab_loss sampler with no fluctuations: dE/dx at the slice's starting |p| times its length (tcut as given),
+    or the mean slab_loss passes with the dE/dx corrections."""
     from hepsimkernels import eloss_jax
-    return eloss_jax.dedx_restricted(c, p, tcut) * step
+    return eloss_jax.dedx_restricted(c, p, tcut) * step if mean is None else mean
 
 
 def nd_lane_report(i, a, b, nv, dn, world):

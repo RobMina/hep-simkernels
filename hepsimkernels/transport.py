@@ -304,7 +304,7 @@ TK_STOP = 1.0       # MeV: kinetic energy below which a muon is stopped (the rem
 MAX_SLICES_PER_SLAB = 4   # slices for a muon with > 3x the energy the remaining slab takes (flat dE/dx regime)
 
 
-def slab_loss(rng, mat, p, length, radiative=True, tcut=1e9):
+def slab_loss(rng, mat, p, length, radiative=True, tcut=1e9, corrections=False, charge=None):
     """Energy loss [MeV] through `length` [mm] of `mat`, integrated in slices so dE/dx follows the slowing muon.
 
     tcut [MeV] (default 1e9: no cut, the Urban sampler over the whole delta spectrum, the original behaviour and
@@ -315,6 +315,10 @@ def slab_loss(rng, mat, p, length, radiative=True, tcut=1e9):
     radiative (default True, as Geant4): bremsstrahlung, pair production and photonuclear losses
     (muradiative.sample_loss) at the slab-entry energy, drawn after the ionisation slices; none below 1 GeV kinetic.
     radiative=False gives the ionisation-only loss (what the device slab samplers compute).
+
+    corrections (default False here; step_transport turns them on, CORRECTIONS): the G4MuBetheBlochModel corrections
+    of the mean dE/dx and the delta spectrum (eloss corrections=, mucorr); charge (None, scalar or per lane, units of
+    e) for their charge-odd terms (None: left out).
 
     Each slice loses at most ~SLICE_FRAC of the current kinetic energy (mean); fluctuations are sampled per slice.
     Range-out follows the mean range (CSDA), not a single fluctuation: if a slice's sampled loss would exceed the
@@ -327,6 +331,7 @@ def slab_loss(rng, mat, p, length, radiative=True, tcut=1e9):
         raise ValueError("tcut must be positive [MeV]")
     cut = tcut < 1e9
     p = np.asarray(p, float).copy()
+    q = None if charge is None else np.broadcast_to(np.asarray(charge, float), p.shape)
     tk0 = np.sqrt(p ** 2 + eloss.MMU ** 2) - eloss.MMU
     left = np.asarray(length, float).copy()
     lost = np.zeros_like(p)
@@ -336,8 +341,9 @@ def slab_loss(rng, mat, p, length, radiative=True, tcut=1e9):
             break
         tk = tk0[go] - lost[go]
         pg = np.sqrt(np.clip((tk + eloss.MMU) ** 2 - eloss.MMU ** 2, 1e-6, None))
-        dedx = eloss.dedx_restricted(mat, pg, 1e9)
-        dedx_r = dedx if not cut else eloss.dedx_restricted(mat, pg, tcut)
+        kw = dict(corrections=corrections, charge=None if q is None else q[go])
+        dedx = eloss.dedx_restricted(mat, pg, 1e9, **kw)
+        dedx_r = dedx if not cut else eloss.dedx_restricted(mat, pg, tcut, **kw)
         # slice by energy: SLICE_FRAC of the kinetic energy, but never finer than needed to cross what is left of the
         # slab in MAX_SLICES_PER_SLAB pieces when the muon has energy to spare (dE/dx is flat above ~1 GeV/c, so a
         # fast muon needs few slices; slow muons are still sliced at SLICE_FRAC down to the stop)
@@ -347,10 +353,10 @@ def slab_loss(rng, mat, p, length, radiative=True, tcut=1e9):
         step = np.minimum(left[go], np.maximum(step, SLICE_FRAC * tk / dedx))
         last = np.flatnonzero(go)
         step = np.where(left[go] <= step * 1.0001, left[go], step)
-        dl = eloss.sample_loss(rng, mat, pg, step, tcut if cut else 1e9)
+        dl = eloss.sample_loss(rng, mat, pg, step, tcut if cut else 1e9, **kw)
         dl = np.where(dl >= tk, dedx_r * step, dl)        # tail sample beyond the remaining energy: mean instead
         if cut:                                           # delta rays above the cut, one by one
-            idx, td = eloss.sample_deltas(rng, mat, pg, step, tcut)
+            idx, td = eloss.sample_deltas(rng, mat, pg, step, tcut, corrections=corrections)
             dl = dl + np.bincount(idx, td, minlength=len(pg))
         lost[last] += dl
         left[last] -= step
@@ -358,7 +364,8 @@ def slab_loss(rng, mat, p, length, radiative=True, tcut=1e9):
     if rest.any():
         tk = tk0[rest] - lost[rest]
         pg = np.sqrt(np.clip((tk + eloss.MMU) ** 2 - eloss.MMU ** 2, 1e-6, None))
-        lost[rest] += eloss.dedx_restricted(mat, pg, 1e9) * left[rest]
+        lost[rest] += eloss.dedx_restricted(mat, pg, 1e9, corrections=corrections,
+                                            charge=None if q is None else q[rest]) * left[rest]
     if radiative:
         from . import muradiative
         lost = lost + np.where(tk0 - lost > TK_STOP, muradiative.sample_loss(rng, mat, p, length), 0.0)
@@ -511,31 +518,34 @@ RANGE_NEAR = 0.3         # mean loss above this fraction of the kinetic energy: 
 _RANGE_TABLES = {}
 
 
-def range_table(mat):
-    """(T [MeV], CSDA range [mm]) of a muon in `mat` from the full mean restricted dE/dx (cached per material name).
+def range_table(mat, corrections=False):
+    """(T [MeV], CSDA range [mm]) of a muon in `mat` from the full mean restricted dE/dx (cached per material name and
+    corrections; with corrections the charge-even G4MuBetheBlochModel corrections, mucorr: the table serves both
+    charges).
 
     Bethe is not valid below ~1 MeV (it turns negative near 1 MeV/c): the table starts at 15 MeV/c with the residual
     range there T0 / (2 dE/dx(T0)) (dE/dx keeps rising below), and R is linear to 0 at T = 0."""
-    key = getattr(mat, "name", id(mat))
+    key = (getattr(mat, "name", id(mat)), bool(corrections))
     if key not in _RANGE_TABLES:
         pg = np.geomspace(15.0, 1e6, 4000)
         tg = np.sqrt(pg ** 2 + eloss.MMU ** 2) - eloss.MMU
-        inv = 1.0 / eloss.dedx_restricted(mat, pg, 1e9)
+        inv = 1.0 / eloss.dedx_restricted(mat, pg, 1e9, corrections=bool(corrections))
         rg = 0.5 * tg[0] * inv[0] + np.r_[0.0, np.cumsum(0.5 * (inv[1:] + inv[:-1]) * np.diff(tg))]
         _RANGE_TABLES[key] = (np.r_[0.0, tg], np.r_[0.0, rg])
     return _RANGE_TABLES[key]
 
 
-def csda_range(mat, p):
-    """CSDA range [mm] in `mat` of a muon of momentum p [MeV/c]."""
-    tg, rg = range_table(mat)
+def csda_range(mat, p, corrections=False):
+    """CSDA range [mm] in `mat` of a muon of momentum p [MeV/c] (corrections: as range_table)."""
+    tg, rg = range_table(mat, corrections)
     return np.interp(np.sqrt(np.asarray(p, float) ** 2 + eloss.MMU ** 2) - eloss.MMU, tg, rg)
 
 
-def range_loss(mat, p, length, g=None):
+def range_loss(mat, p, length, g=None, corrections=False):
     """Mean kinetic-energy loss [MeV] over `length` [mm] from the CSDA range: T(R(T) - length), the whole kinetic
-    energy when the muon ranges out inside. With g (standard normals) the range is straggled, R (1 + RANGE_STRAGGLE g)."""
-    tg, rg = range_table(mat)
+    energy when the muon ranges out inside. With g (standard normals) the range is straggled, R (1 + RANGE_STRAGGLE g).
+    corrections: as range_table."""
+    tg, rg = range_table(mat, corrections)
     tin = np.sqrt(np.asarray(p, float) ** 2 + eloss.MMU ** 2) - eloss.MMU
     r0 = np.interp(tin, tg, rg)
     if g is not None:
@@ -599,6 +609,7 @@ STOP_P_FRACTION = 0.25   # a substep that ends in a range-out bends with the log
 DELTA_CUT = 1.0          # MeV: default delta-electron cut of step_transport in a field (Geant4's 0.7 mm range cut is
                          # 0.95 MeV in iron, 0.28 MeV in plastic scintillator; the sum of the restricted loss and the
                          # deltas does not depend on the cut)
+CORRECTIONS = True       # step_transport / StepTransport default: the G4MuBetheBlochModel dE/dx corrections (mucorr)
 
 
 def delta_cuts(delta_cut, names):
@@ -625,7 +636,7 @@ def tail_constants(mat):
 
 def step_transport(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400, radiative=True, field=None,
                    charge=None, substep=SUBSTEP, ambient=materials.AIR, return_end=False, delta_cut=None, tail=None,
-                   displacement=None):
+                   displacement=None, corrections=None):
     """Transport of tracks from o along d with |p| p through the material of `column` until they leave the box
     [lo, hi] or range out; straight lines (field=None) or helices in a magnetic field.
 
@@ -641,24 +652,29 @@ def step_transport(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400,
     True): the lateral displacement of each arc's scattering (msc_sample's dy and the tail's lever), as Geant4 with
     G4EmParameters::SetMuHadLateralDisplacement(true) (Mu2e's ShieldingM setting); False keeps the end point on the
     helix and applies the angle only, as Geant4's default muon EM physics (QGSP_BERT, FTFP_BERT: displacement off).
+    corrections (both paths; None = CORRECTIONS, on): the G4MuBetheBlochModel corrections of muIoni (shell, Barkas,
+    Bloch, Mott, the Kokoulin radiative correction; mucorr) in every material's dE/dx, delta spectrum, range table and
+    the air / ambient loss; in a field with each track's charge (charge-odd Barkas and Mott terms), the range tables
+    charge-even. False gives the loss model before the corrections (the same output for a seed).
 
     Returns segments (track [s], start [s, 3], direction [s, 3], length [s], |p| at start [s], path offset [s]) in
     order per track, and per track: path length travelled, |p| at the end, stopped (ranged out inside the box); with
     return_end=True also the end position [N, 3] and unit direction [N, 3] of each track (the stop point or the point
     where it left the box)."""
+    corr = CORRECTIONS if corrections is None else bool(corrections)
     if field is None:
         if (charge is not None or substep != SUBSTEP or ambient is not materials.AIR or delta_cut is not None
                 or tail is not None or displacement is not None):
             raise ValueError("step_transport: charge, substep, ambient, delta_cut, tail and displacement apply only "
                              "with a field")
-        out = _step_transport_straight(rng, column, mats, o, d, p, lo, hi, step, max_iter, radiative)
+        out = _step_transport_straight(rng, column, mats, o, d, p, lo, hi, step, max_iter, radiative, corr)
         if return_end:
             out = out + _segment_ends(out[0], len(o), o, d)
         return out
     return _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, radiative, field, charge,
                                  substep, ambient, return_end, delta_cuts(delta_cut, mats),
                                  True if tail is None else bool(tail),
-                                 True if displacement is None else bool(displacement))
+                                 True if displacement is None else bool(displacement), corr)
 
 
 def _segment_ends(seg, n, o, d):
@@ -673,7 +689,8 @@ def _segment_ends(seg, n, o, d):
     return end, dirn
 
 
-def _step_transport_straight(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400, radiative=True):
+def _step_transport_straight(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400, radiative=True,
+                             corrections=False):
     """Material-only transport of tracks from o along d with |p| p until they leave the box [lo, hi] or range out.
 
     column(o, d, t) -> {name: (L, int s ds, int s^2 ds)} gives the material of each segment o + s d, s in [0, t]
@@ -694,7 +711,7 @@ def _step_transport_straight(rng, column, mats, o, d, p, lo, hi, step=500.0, max
     dist, xcum = np.zeros(n), np.zeros(n)
     stopped = np.zeros(n, bool)
     x0 = {m: eloss.radiation_length_mm(v) for m, v in mats.items()}
-    dedx_air = eloss.dedx_restricted(materials.AIR, np.maximum(pc, 1.0), 1e9)
+    dedx_air = eloss.dedx_restricted(materials.AIR, np.maximum(pc, 1.0), 1e9, corrections=corrections)
     seg_start, seg_dist, seg_p = pos.copy(), np.zeros(n), pc.copy()     # current open segment of each track
     rows = []
     active = np.flatnonzero(pc > 1.0)
@@ -721,17 +738,17 @@ def _step_transport_straight(rng, column, mats, o, d, p, lo, hi, step=500.0, max
             q = a[hit]
             tk0 = np.sqrt(pc[q] ** 2 + eloss.MMU ** 2) - eloss.MMU
             mat = mats[m]
-            loss = slab_loss(rng, mat, pc[q], ln[hit], radiative=radiative)
-            rl = range_loss(mat, pc[q], ln[hit])
+            loss = slab_loss(rng, mat, pc[q], ln[hit], radiative=radiative, corrections=corrections)
+            rl = range_loss(mat, pc[q], ln[hit], corrections=corrections)
             near = np.flatnonzero(rl > RANGE_NEAR * tk0)
             g = np.zeros(len(q))
             if len(near):
                 g[near] = rng.standard_normal(len(near))
-                loss[near] = range_loss(mat, pc[q[near]], ln[hit][near], g[near])
+                loss[near] = range_loss(mat, pc[q[near]], ln[hit][near], g[near], corrections=corrections)
             out = loss >= tk0
             if out.any():                                   # ranged out: stop at the (straggled) range past the
                 h = hit[out]                                # material's entry
-                r = csda_range(mat, pc[q[out]]) * np.maximum(1 + RANGE_STRAGGLE * g[out], 0.0)
+                r = csda_range(mat, pc[q[out]], corrections) * np.maximum(1 + RANGE_STRAGGLE * g[out], 0.0)
                 entry = np.maximum(m1[h] / ln[h] - ln[h] / 2, 0.0)
                 stop_at[h] = np.minimum(stop_at[h], entry + np.clip(r, 0.0, ln[h]))
                 live[h] = False
@@ -840,7 +857,7 @@ def _charges(charge, n):
 
 
 def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, radiative, field, charge, substep,
-                          ambient, return_end, cuts, tail, displacement=True):
+                          ambient, return_end, cuts, tail, displacement=True, corrections=False):
     """step_transport in a magnetic field (NumPy reference of transport_jax.StepTransport(field=...)).
 
     Each iteration moves every live track along one helix arc of path h = min(substep, step) (ehelix.helix, in the
@@ -915,17 +932,18 @@ def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, ra
             t = a[hit]
             tk0 = np.sqrt(pc[t] ** 2 + eloss.MMU ** 2) - eloss.MMU
             mat = mats[m]
-            loss = slab_loss(rng, mat, pc[t], ln[hit], radiative=radiative, tcut=cuts[m])
-            rl = range_loss(mat, pc[t], ln[hit])
+            loss = slab_loss(rng, mat, pc[t], ln[hit], radiative=radiative, tcut=cuts[m], corrections=corrections,
+                             charge=q[t])
+            rl = range_loss(mat, pc[t], ln[hit], corrections=corrections)
             near = np.flatnonzero(rl > RANGE_NEAR * tk0)
             g = np.zeros(len(t))
             if len(near):
                 g[near] = rng.standard_normal(len(near))
-                loss[near] = range_loss(mat, pc[t[near]], ln[hit][near], g[near])
+                loss[near] = range_loss(mat, pc[t[near]], ln[hit][near], g[near], corrections=corrections)
             gone = loss >= tk0
             if gone.any():                                  # ranged out: stop at the (straggled) range past the
                 hg = hit[gone]                              # material's entry
-                r = csda_range(mat, pc[t[gone]]) * np.maximum(1 + RANGE_STRAGGLE * g[gone], 0.0)
+                r = csda_range(mat, pc[t[gone]], corrections) * np.maximum(1 + RANGE_STRAGGLE * g[gone], 0.0)
                 entry = np.maximum(m1[hg] / ln[hg] - ln[hg] / 2, 0.0)
                 stop_at[hg] = np.minimum(stop_at[hg], entry + np.clip(r, 0.0, ln[hg]))
                 live[hg] = False
@@ -941,7 +959,8 @@ def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, ra
         if ambient is not None:
             lv = np.flatnonzero(live)
             rest = np.clip(cl[lv] - solid[lv], 0.0, None)
-            pc[a[lv]] = _p_after(pc[a[lv]], eloss.dedx_restricted(ambient, np.maximum(pc[a[lv]], 1.0), 1e9) * rest)
+            pc[a[lv]] = _p_after(pc[a[lv]], eloss.dedx_restricted(ambient, np.maximum(pc[a[lv]], 1.0), 1e9,
+                                                                  corrections=corrections, charge=q[a[lv]]) * rest)
         pout = pc[a]
         dead = ~live
         peff = np.where(dead, _log_mean(pin, STOP_P_FRACTION * pin), _log_mean(pin, np.maximum(pout, 1e-3)))

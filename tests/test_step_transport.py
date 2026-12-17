@@ -76,7 +76,7 @@ def test_step_transport_ranges_out_at_the_csda_range():
     seg, dist, pc, stopped = T.step_transport(np.random.default_rng(3), column_of(ps), mats_of(EM.CONCRETE_MARS),
                                               o, d, p, LO, HI, step=200.0)
     assert stopped.all() and (pc == 0).all()
-    r = T.csda_range(EM.CONCRETE_MARS, np.array([300.0]))[0]
+    r = T.csda_range(EM.CONCRETE_MARS, np.array([300.0]), T.CORRECTIONS)[0]
     depth = dist - 1000.0
     assert np.mean(depth) == pytest.approx(r, rel=0.03)
     assert 0.01 < np.std(depth) / np.mean(depth) < 0.08
@@ -234,7 +234,7 @@ def test_device_ranges_out_at_the_csda_range():
     seg, dist, pc, stopped = _device(ps, mats_of(EM.CONCRETE_MARS), step=200.0, batch_size=256).run(o, d, p, 3)
     assert stopped.all() and (pc == 0).all()
     depth = dist - 1000.0
-    assert np.mean(depth) == pytest.approx(T.csda_range(EM.CONCRETE_MARS, np.array([300.0]))[0], rel=0.03)
+    assert np.mean(depth) == pytest.approx(T.csda_range(EM.CONCRETE_MARS, np.array([300.0]), T.CORRECTIONS)[0], rel=0.03)
     assert 0.01 < np.std(depth) / np.mean(depth) < 0.08
     contiguous(seg, range(0, 400, 97))
 
@@ -397,7 +397,7 @@ assert dprec.SINGLE
 ps = slab_world((EM.CONCRETE_MARS, -3000.0, -1000.0))
 o, d, p = vertical(400, 300.0)
 seg, dist, pc, stopped = TJ.StepTransport(ps, mats_of(EM.CONCRETE_MARS), LO, HI, step=200.0, batch_size=256).run(o, d, p, 3)
-r = T.csda_range(EM.CONCRETE_MARS, np.array([300.0]))[0]
+r = T.csda_range(EM.CONCRETE_MARS, np.array([300.0]), T.CORRECTIONS)[0]
 assert stopped.all() and abs(np.mean(dist - 1000.0) / r - 1) < 0.03, np.mean(dist - 1000.0) / r
 ps = slab_world((EM.CONCRETE_MARS, -1500.0, -1000.0))
 o, d, p = vertical(4000, 5000.0)

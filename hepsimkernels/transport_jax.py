@@ -16,7 +16,7 @@ import jax
 import jax.numpy as jnp
 from jax import lax
 
-from . import eloss, eloss_jax as ej, ehelix_jax as EJ, materials, msc_jax as MJ, muradiative_jax as RJ
+from . import eloss, eloss_jax as ej, ehelix_jax as EJ, materials, msc_jax as MJ, mucorr_jax as MC, muradiative_jax as RJ
 from . import precision as dprec
 from . import transport as T
 from . import world_jax as WJ
@@ -64,13 +64,16 @@ def p_after(p, loss):
 
 
 @partial(dprec.jit, static_argnames=("sampler", "tcut"))
-def slab_loss(key, c, p, length, sampler=None, tcut=1e9):
+def slab_loss(key, c, p, length, sampler=None, tcut=1e9, corr=None, charge=None):
     """Ionisation part of transport.slab_loss (slicing, stopping and mean-tail rules) with fixed-shape lanes; c a
     Material or eloss_jax.MatConsts; key: one key, or one per lane (each lane's slices from its own key).
     sampler(key, c, p, step, tcut): the per-slice Urban sampler, eloss_jax.sample_loss by default (a faster execution
     twin with the same distribution may be passed). Radiative loss: after_ionisation.
     tcut [MeV] (static; default 1e9 = no cut, the original program): restricted Urban loss below it and the delta
-    rays above it (eloss_jax.delta_sum, stream fold_in(slice key, DELTA_FOLD)), as transport.slab_loss."""
+    rays above it (eloss_jax.delta_sum, stream fold_in(slice key, DELTA_FOLD)), as transport.slab_loss.
+    corr (default None: off): a mucorr_jax plan of the material, the G4MuBetheBlochModel corrections of the mean and
+    of the delta spectrum (transport.slab_loss corrections=); charge (None, scalar or per lane, units of e) for the
+    charge-odd terms. With corr the sampler is called with mean= (the corrected mean loss of the slice)."""
     if not tcut > 0:
         raise ValueError("tcut must be positive [MeV]")
     cut = tcut < 1e9
@@ -86,24 +89,29 @@ def slab_loss(key, c, p, length, sampler=None, tcut=1e9):
         tk = tk0 - lost
         go = (left > 0) & (tk > T.TK_STOP)
         pg = jnp.sqrt(jnp.maximum((jnp.maximum(tk, 0.) + eloss.MMU) ** 2 - eloss.MMU ** 2, 1e-6))
-        dd = ej.dedx_restricted(c, pg, 1e9)
+        dd = ej.dedx_restricted(c, pg, 1e9, corrections=corr, charge=charge)
         fine = T.SLICE_FRAC * tk / jnp.maximum(dd, 1e-30)
         step = jnp.where(tk > 3. * dd * left, left / T.MAX_SLICES_PER_SLAB, fine)
         step = jnp.minimum(left, jnp.maximum(step, fine))
         step = jnp.where(left <= step * 1.0001, left, step)
         step = jnp.where(go, step, 0.)
         ki = _fold(key, i, p)
-        dl = _per_lane(lambda k, pp, ss: sampler(k, c, pp, ss, tcut if cut else 1e9), ki, pg, step)
-        dl = jnp.where(dl >= tk, (ej.dedx_restricted(c, pg, tcut) if cut else dd) * step, dl)
+        dr = (ej.dedx_restricted(c, pg, tcut, corrections=corr, charge=charge) if cut else dd)
+        if corr is None:
+            dl = _per_lane(lambda k, pp, ss: sampler(k, c, pp, ss, tcut if cut else 1e9), ki, pg, step)
+        else:
+            dl = _per_lane(lambda k, pp, ss, mm: sampler(k, c, pp, ss, tcut if cut else 1e9, mean=mm), ki, pg, step,
+                           dr * step)
+        dl = jnp.where(dl >= tk, dr * step, dl)
         if cut:
-            dl = dl + _per_lane(lambda k, pp, ss: ej.delta_sum(k, c, pp, ss, tcut), _fold(ki, DELTA_FOLD, p), pg,
-                                step)
+            dl = dl + _per_lane(lambda k, pp, ss: ej.delta_sum(k, c, pp, ss, tcut, corrections=corr),
+                                _fold(ki, DELTA_FOLD, p), pg, step)
         return i + 1, left - step, lost + jnp.where(go, dl, 0.)
 
     _, left, lost = lax.while_loop(cond, body, (0, length, jnp.zeros_like(p)))
     rest = (left > 0) & (tk0 - lost > T.TK_STOP)
     pg = jnp.sqrt(jnp.maximum((jnp.maximum(tk0 - lost, 0.) + eloss.MMU) ** 2 - eloss.MMU ** 2, 1e-6))
-    lost += jnp.where(rest, ej.dedx_restricted(c, pg, 1e9) * left, 0.)
+    lost += jnp.where(rest, ej.dedx_restricted(c, pg, 1e9, corrections=corr, charge=charge) * left, 0.)
     return jnp.where(tk0 - lost <= T.TK_STOP, tk0, jnp.minimum(lost, tk0))
 
 
@@ -163,9 +171,9 @@ def box_exit_gap(o, d, lo, hi):
     return rem, rem * jnp.abs(da) > tol
 
 
-def range_tables(mats):
+def range_tables(mats, corrections=False):
     """Stacked (T [M, k], R [M, k]) CSDA tables (transport.range_table) of a list of materials (NumPy, float64)."""
-    tabs = [T.range_table(m) for m in mats]
+    tabs = [T.range_table(m, corrections) for m in mats]
     return np.stack([t[0] for t in tabs]), np.stack([t[1] for t in tabs])
 
 
@@ -222,7 +230,10 @@ class StepTransport:
     seg_cap: polyline segments kept per track (each step closes at most one; default from the box diagonal, capped at
     max_iter + 1 so a large box with a short step cannot size the buffers past what a track can fill); a track
     that would need more raises, as does a track still inside the box after max_iter steps (as step_transport).
-    sampler: per-slice Urban sampler for slab_loss (default eloss_jax.sample_loss).
+    sampler: per-slice Urban sampler for slab_loss (default eloss_jax.sample_loss); with corrections it is called with
+    mean= (the corrected mean loss of the slice).
+    corrections (None = transport.CORRECTIONS, on): as transport.step_transport's (both paths; a plan per material,
+    mucorr_jax.plan; in a field with each track's charge).
     grid: the steps' column through an x-z grid of pieces (world_jax.column_grid, cost follows the pieces near each
     step) instead of every piece (world_jax.column); None: the grid above GRID_MIN pieces. The straight-line
     line_material always uses every piece.
@@ -234,7 +245,7 @@ class StepTransport:
 
     def __init__(self, pieces, mats, lo, hi, step=500.0, batch_size=8192, seg_cap=None, max_iter=400,
                  radiative=True, sampler=None, grid=None, navigator=None, field=None, substep=T.SUBSTEP,
-                 ambient=materials.AIR, delta_cut=None, tail=None, displacement=None):
+                 ambient=materials.AIR, delta_cut=None, tail=None, displacement=None, corrections=None):
         if batch_size < 1 or step <= 0:
             raise ValueError("batch_size and step must be positive")
         if field is None and (substep != T.SUBSTEP or ambient is not materials.AIR or delta_cut is not None
@@ -287,9 +298,12 @@ class StepTransport:
                     raise ValueError("a constant field must be a finite 3-vector [T]")
                 self.field_arg, self.field_static, self.field_varying = b, None, False
         self.radiative, self.sampler = bool(radiative), sampler
+        self.corrections = T.CORRECTIONS if corrections is None else bool(corrections)
+        self.plans = [MC.plan(m) if self.corrections else None for m in self.mats]
         self.consts = [ej.consts(m) for m in self.mats]
         self.x0 = [float(eloss.radiation_length_mm(m)) for m in self.mats]
-        self.tables = range_tables(self.mats) if self.mats else (np.zeros((0, 2)), np.zeros((0, 2)))
+        self.tables = (range_tables(self.mats, self.corrections) if self.mats
+                       else (np.zeros((0, 2)), np.zeros((0, 2))))
         n_pieces = 0 if self.world is None else len(self.world[1])
         self.use_grid = bool(n_pieces) and (n_pieces > self.GRID_MIN if grid is None else bool(grid))
         self.cell = self.step * 1.01 + 1.0      # a step spans at most 2 x 2 cells, with room for rounding
@@ -326,7 +340,7 @@ class StepTransport:
         n, S, M = o.shape[0], self.seg_cap, len(self.names)
         rows = jnp.arange(n)
         rads = [RJ.table(m) for m in self.mats] if self.radiative else []
-        dedx_air = ej.dedx_restricted(materials.AIR, jnp.maximum(p, 1.), 1e9)
+        dedx_air = ej.dedx_restricted(materials.AIR, jnp.maximum(p, 1.), 1e9, corrections=self.corrections)
         zero = jnp.zeros_like(p)
 
         def append(bufs, nseg, overflow, flag, vals):
@@ -362,7 +376,7 @@ class StepTransport:
                     # left out of the slicing (each lane's loss law is unchanged; the loop no longer waits ~90 slices
                     # for the lanes about to stop)
                     li = jnp.where(near, 0., lh)
-                    loss = slab_loss(_fold(kj, 0, p), self.consts[j], pc, li, self.sampler)
+                    loss = slab_loss(_fold(kj, 0, p), self.consts[j], pc, li, self.sampler, corr=self.plans[j])
                     if self.radiative:
                         loss = RJ.after_ionisation(_fold(kj, RAD_FOLD, p), rads[j], pc, li, loss)
                     g = jnp.where(near, _per_lane(lambda kk, x: jax.random.normal(kk, x.shape), _fold(kj, 2, p),
@@ -493,7 +507,8 @@ class StepTransport:
                     rl = range_loss(tg[j], rg[j], pc, lh)
                     near = hit & (rl > T.RANGE_NEAR * tk0)
                     li = jnp.where(near, 0., lh)
-                    loss = slab_loss(jax.random.fold_in(kj, 0), self.consts[j], pc, li, self.sampler, self.cuts[j])
+                    loss = slab_loss(jax.random.fold_in(kj, 0), self.consts[j], pc, li, self.sampler, self.cuts[j],
+                                     corr=self.plans[j], charge=q)
                     if self.radiative:
                         loss = RJ.after_ionisation(jax.random.fold_in(kj, RAD_FOLD), rads[j], pc, li, loss)
                     g = jnp.where(near, jax.random.normal(jax.random.fold_in(kj, 2), pc.shape), 0.)
@@ -514,7 +529,8 @@ class StepTransport:
                 kc += self.tail_c[j][0] * self.tail_c[j][1] * ln
             if self.ambient is not None:
                 rest = jnp.maximum(L - solid, 0.)
-                pc = jnp.where(live, p_after(pc, ej.dedx_restricted(self.ambient, jnp.maximum(pc, 1.), 1e9) * rest), pc)
+                pc = jnp.where(live, p_after(pc, ej.dedx_restricted(self.ambient, jnp.maximum(pc, 1.), 1e9,
+                                                                    corrections=self.corrections, charge=q) * rest), pc)
             dead = act & ~live
             pout = pc
             peff = jnp.where(dead, log_mean(pin, T.STOP_P_FRACTION * pin), log_mean(pin, jnp.maximum(pout, 1e-3)))
@@ -578,14 +594,17 @@ class StepTransport:
 
     # -- host drivers ----------------------------------------------------------------------------------------------
 
-    def _world_args(self):
-        tg, rg = self.tables
+    def _world_args(self, tables=None):
+        tg, rg = self.tables if tables is None else tables
         return (tuple(self.world) + tuple(self.grid) if self.world is not None else ()), tg, rg
 
     def line_material(self, o, d, p, t):
-        """transport.line_material on the device (this world): (range fraction, Highland angle, displacement [mm])."""
+        """transport.line_material on the device (this world): (range fraction, Highland angle, displacement [mm]);
+        the range fraction from the tables without the dE/dx corrections, as transport.line_material."""
         o, d, p, t = (np.asarray(a, np.float64) for a in (o, d, p, t))
-        world, tg, rg = self._world_args()
+        if self.corrections and not hasattr(self, "line_tables"):
+            self.line_tables = range_tables(self.mats, False) if self.mats else self.tables
+        world, tg, rg = self._world_args(getattr(self, "line_tables", None) if self.corrections else None)
         out = [np.zeros(len(p)) for _ in range(3)]
         b = self.batch_size
         for start in range(0, len(p), b):
