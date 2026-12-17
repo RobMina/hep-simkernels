@@ -16,7 +16,11 @@ the CPU backend, jax, jaxlib), so a cache shipped with a job is one card type's 
 empty.
 
 measure() counts what a block of code compiled: JAX's cache hits and misses, the backend compile seconds and the
-compile seconds the cache saved (one process-wide jax.monitoring listener, registered on first use).
+compile seconds the cache saved (one process-wide jax.monitoring listener, registered on first use). Every compile
+inside the block counts, so create helper arrays and keys (jax.random.key(0) compiles a small program) before it.
+compile_logged() compiles one ahead-of-time program (jit(f).lower(...)) inside measure() and logs it. A second
+compile of the same program in one process is served from memory and fires no cache event: a hit shows only in a
+later process.
 """
 import os
 import re
@@ -163,3 +167,18 @@ def measure():
         yield out
     finally:
         out.update({k: _totals[k] - before[k] for k in _totals})
+        out["cache_hit"] = out["hits"] > 0 and out["misses"] == 0       # every lookup of the block was a hit
+
+
+def compile_logged(lowered, log=None, **tags):
+    """Compile an ahead-of-time program (``jax.jit(f).lower(...)``) under measure(); append to ``log`` (a list, if
+    given) one entry: the tags, compile_s (wall seconds of the compile or cache read), cache_hit (every lookup a
+    hit), hits and misses. Returns the compiled executable."""
+    import time
+    t = time.perf_counter()
+    with measure() as m:
+        compiled = lowered.compile()
+    if log is not None:
+        log.append(dict(tags, compile_s=time.perf_counter() - t, cache_hit=m["cache_hit"], hits=m["hits"],
+                        misses=m["misses"]))
+    return compiled
