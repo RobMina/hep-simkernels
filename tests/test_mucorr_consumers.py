@@ -1,4 +1,5 @@
-"""Muon dE/dx corrections in mixed-material batches: mucorr_jax.Lanes(stack(plans), index).
+"""Muon dE/dx corrections where the kernels consume them: mixed-material batches (mucorr_jax.Lanes(stack(plans),
+index)), msc_jax.thin_layer and transport.material_step.
 
 1. stack pads each material's shell and Barkas terms with zero-weight terms; per lane, the bracket equals that
    material's own plan (float64 and float32), with charge None, a scalar or one per lane.
@@ -7,6 +8,8 @@
 3. The float32 trace holds no float64 operation.
 4. msc_jax.thin_layer takes corrections (a plan or Lanes): unchanged without them, each slice drawn with the corrected
    mean with them.
+5. transport.material_step takes corrections (True or a mask per lane, charge per lane): unchanged without them, the
+   corrected mean with eloss.sample_loss's fluctuation with them.
 """
 import numpy as np
 import pytest
@@ -123,3 +126,39 @@ def test_thin_layer_takes_corrections(dt):
         pk = jnp.sqrt(tk * (tk + 2 * E.MMU))
     np.testing.assert_array_equal(np.asarray(on[0]), np.asarray(pk))
     assert on[0].dtype == dt and np.all(np.isfinite(np.asarray(on[0])))
+
+
+def test_material_step_takes_corrections():
+    from hepsimkernels import transport as T
+    rng0 = np.random.default_rng(9)
+    n = 400
+    p = np.geomspace(30.0, 3000.0, n)
+    pvec = np.stack([np.zeros(n), np.zeros(n), p], 1)
+    mass = np.where(np.arange(n) % 3 == 0, 139.57, E.MMU)          # pions in every third lane
+    mat, L = M.BY_NAME["G4_Al"], 2.0
+    q = rng0.choice([-1.0, 1.0], n)
+    seed = 21
+    base = T.material_step(np.random.default_rng(seed), mat, pvec, mass, L)
+    for corr in (False, np.zeros(n, bool)):
+        same = T.material_step(np.random.default_rng(seed), mat, pvec, mass, L, corrections=corr, charge=q)
+        for a, b in zip(base, same):
+            np.testing.assert_array_equal(a, b)
+    mu = mass == E.MMU
+    for corr, charge in ((True, None), (mu, q)):
+        got = T.material_step(np.random.default_rng(seed), mat, pvec, mass, L, corrections=corr, charge=charge)
+        # by hand: the plain or corrected mean per lane, then eloss.sample_loss's fluctuation with that mean
+        c = np.broadcast_to(np.asarray(corr, bool), (n,))
+        dedx = np.where(c, E.dedx_restricted(mat, p, 1e9, mass, corrections=True, charge=charge),
+                        E.dedx_restricted(mat, p, 1e9, mass))
+        _, b2, _, gam, tmax = E.kinematics(p, mass)
+        loss = E.fluctuate(np.random.default_rng(seed), mat, dedx * L, np.full(n, L), np.minimum(1e9, tmax), tmax,
+                           b2, gam)
+        tk = p * (p / (np.hypot(p, mass) + mass))
+        loss = np.maximum(np.where(loss >= tk, dedx * L, loss), 0.0)
+        rem = np.maximum(tk - loss, 0.0)
+        live = rem > 0.2
+        np.testing.assert_allclose(np.linalg.norm(got[0], axis=1)[live], np.sqrt(rem * (rem + 2 * mass))[live],
+                                   rtol=1e-12)
+        if corr is True:   # all lanes corrected: eloss.sample_loss with corrections draws the same
+            ref = E.sample_loss(np.random.default_rng(seed), mat, p, L, 1e9, mass, corrections=True)
+            np.testing.assert_array_equal(loss[ref < tk], ref[ref < tk])
