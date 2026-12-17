@@ -76,6 +76,31 @@ sbatch -A <account> -p standard -c 8 --mem 32G -t 1:00:00 run_g4.sbatch RUN <hep
 sbatch -A <account> -p standard -c 1 --mem 16G -t 1:00:00 run_compare.sbatch RUN <hep-simkernels> <py.sif>
 ```
 
-## Result
+## Result (2026-12-17): mustop and mustop_jax pass
 
-Not run yet.
+Geant4 11.3.2 (geant4-11-03-patch-02), 10^6 stops per (material, sign); every arm with 10^6 draws per case. 85
+tests per arm; by chance about 2.2 failures are expected and up to 6 are allowed.
+
+| arm | C1 decay fraction | C2 lifetime + KS | C3 spectrum | C4 nuclei | C5 isotropy | failures / 85 | min p | pass |
+|---|---|---|---|---|---|---:|---:|---|
+| null (Geant4 A vs B) | 0 / 9 | 1 / 19 | 0 / 12 | 0 / 13 | 0 / 32 | 1 | 0.035 | yes |
+| NumPy float64 | 0 / 9 | 0 / 19 | 0 / 12 | 1 / 13 | 1 / 32 | 2 | 0.0064 | yes |
+| JAX float64 | 0 / 9 | 0 / 19 | 0 / 12 | 2 / 13 | 0 / 32 | 2 | 0.011 | yes |
+| JAX float32 | 0 / 9 | 0 / 19 | 0 / 12 | 0 / 13 | 0 / 32 | 0 | 0.035 | yes |
+
+No JAX lane failed to accept. The failures are single 2-sigma tests (C-13 or deuterium fractions, one cos θ
+two-sample at p = 0.006), as many as chance predicts.
+
+Geant4 and the NumPy reference, mu- decay fraction and mean time (Geant4 ± stat):
+
+| material | Geant4 decay fraction | NumPy | Geant4 mean time [ns] | NumPy |
+|---|---|---|---|---|
+| G4_Al | 0.3933 ± 0.0005 | 0.3945 | 868.9 ± 0.9 | 869.1 |
+| G4_C | 0.9229 ± 0.0003 | 0.9226 | 2027.9 ± 2.0 | 2027.8 |
+| G4_POLYSTYRENE | 0.9334 ± 0.0002 | 0.9340 | 2052.7 ± 2.1 | 2052.9 |
+| G4_MYLAR | 0.9076 ± 0.0003 | 0.9079 | 1997.6 ± 2.0 | 1993.9 |
+
+The mu+ mean time in Al is 2195.1 ± 2.2 ns in Geant4 and 2198.5 ns in NumPy.
+
+Cost on UVA (CPU, standard): pilot 66 s at billing 4, the 16 Geant4 shards 34 s on 8 cores at billing 18, the arms
+and comparison 415 s at billing 4: 0.7 billed core-h in all.
