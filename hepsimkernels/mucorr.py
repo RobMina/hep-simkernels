@@ -153,10 +153,13 @@ def _electrons(iz, shell):
 
 
 def _atoms(mat):
-    """(Z, iz, atom fraction) per element of mat (mass fractions -> atom fractions with the element A)."""
+    """(Z, iz, atom fraction) per element of mat (mass fractions -> atom fractions with the element A). Z and A come
+    from the material's own elements where it has them (csg.GDMLMaterial: GDML element names and isotopes, elements the
+    ELEMENTS table lacks), else from ELEMENTS."""
     zs, ns = [], []
+    own = getattr(mat, "elements", None) or {}
     for e, w in mat.fractions.items():
-        z, a = ELEMENTS[e][0], ELEMENTS[e][1]
+        z, a = own[e] if e in own else ELEMENTS[e][:2]
         zs.append(float(z))
         ns.append(w / a)
     ns = np.array(ns) / np.sum(ns)
@@ -395,7 +398,8 @@ _PLAN_MATS = {}
 
 def plan(mat):
     """Plan of mat (cached per material constants)."""
-    key = (mat.name, mat.rho, mat.I_eV, tuple(sorted(mat.fractions.items())))
+    key = (mat.name, mat.rho, mat.I_eV, tuple(sorted(mat.fractions.items())),
+           tuple(sorted((getattr(mat, "elements", None) or {}).items())))   # a GDML material's own Z, A (_atoms)
     _PLAN_MATS[key] = mat
     return _plan(key)
 
