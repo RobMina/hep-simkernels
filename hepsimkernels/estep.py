@@ -1,25 +1,34 @@
 """Field-off e-/e+ transport through a world of convex pieces with Geant4 EM option 4 physics, step by step (NumPy).
 
 The world is a list of convex pieces (material name, planes [K, 4] with n . x <= c inside, lo, hi), as world.load
-and world.PieceSet use; outside every piece is air (`air`, default G4_AIR) or vacuum (air=None). Per step of a track:
+and world.PieceSet use. The pieces must not overlap (a point inside two goes to the first in the list, and a step in
+the first does not see the second) and should lie inside the world box [lo, hi]. Outside every piece is air (`air`,
+default G4_AIR) or vacuum (air=None). Per step of a track:
 
-* in a piece: the distance t to leave it along the current direction (convex: the nearest plane ahead); one step of
-  at most `max_step` and t is crossed as a slab of the piece's material whose normal is the current direction,
-  thickness L = min(t, max_step) (eslab.electron_slab with per-track thickness and msc: continuous loss with Urban
-  fluctuations, Seltzer-Berger photons and Moller / Bhabha deltas above the cuts, Goudsmit-Saunderson-like soft
-  scattering with hard elastic collisions, e+ annihilation). The track leaves that slab at its far face (forward),
-  at its entry face (backscatter), or stops in it; its position, direction and energy are taken back to the world
-  frame and the next step starts from there (the piece is found again: a track that scattered out of the piece
-  continues in air or in the neighbour);
-* in air: straight to the next piece along the direction (or out of the world box), with the electron's mean loss
-  in air over that length (eslab.electron_length_loss) and no scattering.
+* in a piece: t, the distance to leave it along the current direction (convex: the nearest plane ahead), and one
+  slab step of thickness L = min(t, max_step) along that direction in the piece's material (eslab.electron_slab with
+  per-track thickness and msc: continuous loss with Urban fluctuations, Seltzer-Berger photons and Moller / Bhabha
+  deltas above the cuts, Goudsmit-Saunderson-like soft scattering with hard elastic collisions, e+ annihilation).
+  The track leaves the slab at its far face (forward), at its entry face (backscatter), or stops in it; its
+  position, direction and energy are taken back to the world frame and the next step starts from there;
+* in air: straight to the next piece along the direction (or out of the world box), with the fluctuated loss of
+  eslab.electron_length_loss over that length (its deltas and photons are not returned: their energy is tallied in
+  `air` with the rest of the loss in air) and no scattering. A track that ranges out in air stops at the fraction of
+  the gap its energy lasts (loss taken as uniform), and a positron annihilates there at rest.
 
-A slab step is a condensed history of the path in the piece: material beyond the piece's other faces is not seen
-within one step (the step length bounds that error), and a backscattered track behind its entry face is placed
-there as if the same material continued. Photons, deltas and annihilation photons are returned (positions and
-directions in the world frame), not transported; their energy leaves the track. Annihilation photons are kept apart
-(``annihilation``): their energies include the 2 m_e of the pair. The energy left in each piece
-(continuous loss plus the kinetic energy of tracks that stop) is tallied per track and piece.
+A slab step is a condensed history of the path in the piece. The slab's far face is perpendicular to the step's
+direction, so at oblique incidence a track that drifts sideways can end beyond one of the piece's other faces: its
+end point is then pulled back to where the chord from the step's start leaves the piece, and the next step starts in
+the neighbour it entered (no piece is jumped, however thin). The deposit of that step is charged to the piece; the
+error is the part of the path beyond the face, at most the sideways drift of one step (bounded by the step's path,
+which is longer than L for slow electrons). A backscattered track behind its entry face is placed there as if the
+same material continued, and pulled back to the piece's face in the same way. Photons, deltas and annihilation
+photons are returned (positions and directions in the world frame), not transported; their energy leaves the track.
+Annihilation photons are kept apart (``annihilation``): their energies include the 2 m_e of the pair. The energy left
+in each piece (continuous loss plus the kinetic energy of tracks that stop there) is tallied per track and piece, and
+the energy lost in air per track, so T0 = T + sum(edep) + air + photons + deltas + annihilation - 2 m_e per pair.
+Tracks that start outside the world box are escaped at once; tracks that start at or below eslab.T_STOP stop where
+they are.
 
     PieceWorld   locate / exit distance / next piece along a line, over the pieces
     transport    the stepping loop -> Result (state at the end, deposits, secondaries, polyline segments)
@@ -30,7 +39,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from . import eslab, materials
+from . import eannihil, eslab, materials
 
 MAX_STEP_MM = 5.0
 EPS_MM = 1e-6            # push past a face so the next locate sees the piece entered
@@ -102,13 +111,14 @@ class Result(NamedTuple):
     position: np.ndarray     # where the track left the world box or stopped
     direction: np.ndarray
     stopped: np.ndarray      # stopped (ranged out, annihilated) inside the world box
-    escaped: np.ndarray      # left the world box
+    escaped: np.ndarray      # left the world box (or started outside it)
     path: np.ndarray         # total path [mm]
     edep: dict               # piece index -> energy deposited per track [n] (continuous loss + T at stop)
+    air: np.ndarray          # energy lost in air per track (fluctuated loss incl. its deltas and photons, + T at stop)
     photons: Secondaries     # bremsstrahlung photons
     deltas: Secondaries
     annihilation: Secondaries  # e+ annihilation photons, two per annihilation (their energies include 2 m_e)
-    segments: tuple          # (track, start [s, 3], end [s, 3], T at start [s]) in order per track
+    segments: tuple          # (track, start [s, 3], end [s, 3], T at the start of the segment [s]) in order per track
 
 
 def _frame(u):
@@ -146,9 +156,10 @@ def transport(rng, world, mats, x, u, T, tcut, kcut, lo, hi, positron=False, max
     pos_flag = np.broadcast_to(np.asarray(positron, bool), (n,))
     lo, hi = np.asarray(lo, float), np.asarray(hi, float)
     path = np.zeros(n)
-    stopped = T <= eslab.T_STOP
+    stopped = np.zeros(n, bool)
     escaped = np.zeros(n, bool)
     edep = {}
+    air_dep = np.zeros(n)
     photons, deltas, anni, segs = [], [], [], []
     cut = (lambda c, m: c[m] if isinstance(c, dict) else float(c))
 
@@ -158,7 +169,25 @@ def transport(rng, world, mats, x, u, T, tcut, kcut, lo, hi, positron=False, max
             acc = edep.setdefault(int(p), np.zeros(n))
             np.add.at(acc, tracks[s], e[s])
 
-    live = np.flatnonzero(~stopped)
+    def stop_here(idx, piece):
+        """Tracks idx come to rest at x: T goes to the piece (or air, piece -1); stopped e+ annihilate at rest."""
+        if not idx.size:
+            return
+        inp = piece >= 0
+        deposit(piece[inp], idx[inp], T[idx[inp]])
+        air_dep[idx[~inp]] += T[idx[~inp]]
+        T[idx] = 0.0
+        stopped[idx] = True
+        k = idx[pos_flag[idx]] if annihilation else idx[:0]
+        if k.size:
+            e, d = eannihil.at_rest(rng, k.size)
+            anni.append((np.repeat(k, 2), e.ravel(), d.reshape(-1, 3), np.repeat(x[k], 2, axis=0)))
+
+    outside = ~((x >= lo) & (x <= hi)).all(1)
+    escaped[outside] = True
+    low = np.flatnonzero(~outside & (T <= eslab.T_STOP))
+    stop_here(low, world.locate(x[low]) if low.size else low)
+    live = np.flatnonzero(~stopped & ~escaped)
     for _ in range(max_iter):
         if not live.size:
             break
@@ -176,21 +205,28 @@ def transport(rng, world, mats, x, u, T, tcut, kcut, lo, hi, positron=False, max
             to_piece = t_p < t_box
             L = np.where(to_piece, t_p + EPS_MM, t_box + EPS_MM)
             x0 = x[a].copy()
+            Ta = T[a].copy()
+            loss = np.zeros(a.size)
             if air is not None:
                 for flag in (False, True):
                     s = pos_flag[a] == flag
                     if s.any():
-                        p = np.sqrt(T[a[s]] * (T[a[s]] + 2 * eslab._ME))
-                        loss = eslab.electron_length_loss(rng, air, p, L[s], positron=flag)
-                        T[a[s]] = np.maximum(T[a[s]] - loss, 0.0)
-            x[a] += u[a] * L[:, None]
-            path[a] += L
+                        p = np.sqrt(Ta[s] * (Ta[s] + 2 * eslab._ME))
+                        loss[s] = eslab.electron_length_loss(rng, air, p, L[s], positron=flag)
+            dies = Ta - loss <= eslab.T_STOP
+            # a track that ranges out in air stops part way, at the fraction of the gap its energy lasts
+            # (loss taken as uniform along the gap)
+            frac = np.where(dies, np.minimum(1.0, Ta / np.where(loss > 0, loss, 1.0)), 1.0)
+            go = L * frac
+            T[a] = np.maximum(Ta - loss, 0.0)
+            air_dep[a] += np.minimum(loss, Ta)
+            x[a] = x0 + u[a] * go[:, None]
+            path[a] += go
             if segments:
-                segs.append((a, x0, x[a].copy(), T[a].copy()))
-            dead = a[T[a] <= eslab.T_STOP]
-            stopped[dead] = True
-            T[dead] = 0.0
-            escaped[a[~to_piece & (T[a] > eslab.T_STOP)]] = True
+                segs.append((a, x0, x[a].copy(), Ta))
+            dead = a[dies]
+            stop_here(dead, np.full(dead.size, -1))
+            escaped[a[~to_piece & ~dies]] = True
         # --- in a piece: one slab step along the direction --------------------------------------------------------
         b = live[where >= 0]
         pb = where[where >= 0]
@@ -225,11 +261,22 @@ def transport(rng, world, mats, x, u, T, tcut, kcut, lo, hi, positron=False, max
                     x0 = x[tr].copy()
                     T0 = T[tr].copy()
                     newx = glob(r.position) + x0
+                    # an end point that drifted out of the piece through a face other than the slab's far face (msc
+                    # sideways at oblique incidence) is pulled back to where the chord from the start leaves the
+                    # piece, so the next step starts in the neighbour the track entered (no thin piece is jumped)
+                    Pp = world.P[piece]
+                    over = (np.einsum("nkj,nj->nk", Pp[:, :, :3], newx) - Pp[:, :, 3] > EPS_MM).any(1)
+                    if over.any():
+                        ch = newx[over] - x0[over]
+                        ln = np.linalg.norm(ch, axis=1)
+                        cu = ch / np.where(ln > 0, ln, 1.0)[:, None]
+                        te = world.exit_distance(x0[over], cu, piece[over])
+                        newx[over] = x0[over] + cu * (np.minimum(te, ln) + EPS_MM)[:, None]
                     dn = glob(r.direction)
                     nrm = np.linalg.norm(dn, axis=1, keepdims=True)
                     u[tr] = np.where(nrm > 0, dn / np.where(nrm > 0, nrm, 1.0), u[tr])
                     # nudge past the face it left so the next locate is unambiguous
-                    left = ~r.stopped
+                    left = ~r.stopped & ~over
                     x[tr] = newx + np.where(left[:, None], u[tr] * EPS_MM, 0.0)
                     path[tr] += r.path
                     deposit(piece, tr, r.continuous)          # includes the T of tracks that stopped
@@ -238,7 +285,7 @@ def transport(rng, world, mats, x, u, T, tcut, kcut, lo, hi, positron=False, max
                     if segments:
                         segs.append((tr, x0, newx, T0))
         live = live[~stopped[live] & ~escaped[live]]
-    else:
+    if live.size:
         raise RuntimeError(f"estep.transport: {live.size} tracks still live after {max_iter} steps")
     if segments and segs:
         tr = np.concatenate([s[0] for s in segs])
@@ -247,4 +294,4 @@ def transport(rng, world, mats, x, u, T, tcut, kcut, lo, hi, positron=False, max
         seg = tuple(np.concatenate([s[k] for s in segs])[order] for k in range(4))
     else:
         seg = (np.zeros(0, np.int64), np.zeros((0, 3)), np.zeros((0, 3)), np.zeros(0))
-    return Result(T, x, u, stopped, escaped, path, edep, _cat(photons), _cat(deltas), _cat(anni), seg)
+    return Result(T, x, u, stopped, escaped, path, edep, air_dep, _cat(photons), _cat(deltas), _cat(anni), seg)

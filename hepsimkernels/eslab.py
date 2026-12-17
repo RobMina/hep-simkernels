@@ -127,8 +127,8 @@ def electron_slab(rng, mat, T, d, length, tcut, kcut, positron=False, msc=False,
     n = T.size
     d = np.array(d, float).reshape(n, 3)
     L = np.array(np.broadcast_to(np.asarray(length, float), (n,)))
-    if (L <= 0).any():
-        raise ValueError("electron_slab: length must be positive")
+    if (L < 0).any():
+        raise ValueError("electron_slab: length must not be negative")
     pos = np.zeros((n, 3))
     if z0 is not None:
         pos[:, 2] = np.broadcast_to(np.asarray(z0, float), (n,))

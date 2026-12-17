@@ -97,8 +97,8 @@ def test_energy_closes_and_polylines_cross_the_gap():
     sec = np.zeros(n)
     for part in (r.photons, r.deltas):
         np.add.at(sec, part.track, part.energy)
-    np.testing.assert_allclose(T0, r.T + dep + sec, rtol=1e-9, atol=1e-9)
-    assert set(r.edep) <= {0, 1}
+    np.testing.assert_allclose(T0, r.T + dep + r.air + sec, rtol=1e-9, atol=1e-9)
+    assert not r.air.any()                                         # vacuum between the pieces
     tr, a, b, _ = r.segments
     for k in np.unique(tr)[:200]:
         sk = tr == k
@@ -126,4 +126,76 @@ def test_positron_energy_closes_with_annihilation_apart():
     for part in (r.photons, r.deltas, r.annihilation):
         np.add.at(sec, part.track, part.energy)
     pairs = np.bincount(r.annihilation.track, minlength=n) // 2
-    np.testing.assert_allclose(T0, r.T + sum(r.edep.values()) + sec - 2 * ME * pairs, rtol=1e-9, atol=1e-9)
+    np.testing.assert_allclose(T0, r.T + sum(r.edep.values()) + r.air + sec - 2 * ME * pairs, rtol=1e-9, atol=1e-9)
+
+
+def _iso(rng, n):
+    c = rng.uniform(-1, 1, n)
+    ph = rng.uniform(0, 2 * np.pi, n)
+    s = np.sqrt(1 - c * c)
+    return np.stack([s * np.cos(ph), s * np.sin(ph), c], 1)
+
+
+def test_energy_closes_with_air_low_energies_and_air_stops():
+    """Air on, e- and e+ mixed, some born below T_STOP, some ranging out in air: the balance closes exactly and a
+    positron that stops anywhere annihilates (two photons)."""
+    pieces = [_box("G4_Al", (-500, -500, 0), (500, 500, 10)), _box("G4_POLYSTYRENE", (-500, -500, 30), (500, 500, 50))]
+    world = estep.PieceWorld(pieces)
+    mats = {"G4_Al": M.ALUMINIUM, "G4_POLYSTYRENE": M.POLYSTYRENE}
+    n = 1500
+    rng = np.random.default_rng(11)
+    T0 = np.concatenate([rng.uniform(0.02, 30, n - 100), np.full(50, 0.5 * eslab.T_STOP), rng.uniform(0.02, 0.1, 50)])
+    x = np.tile([0.0, 0.0, 5.0], (n, 1))
+    x[-50:] = [0.0, 0.0, 20.0]                                     # slow tracks born in the air gap
+    pos = rng.random(n) < 0.5
+    r = estep.transport(rng, world, mats, x, _iso(rng, n), T0, TCUT, KCUT, lo=(-600, -600, -50), hi=(600, 600, 100),
+                        positron=pos, segments=True)
+    assert np.all(r.stopped | r.escaped) and not np.any(r.stopped & r.escaped)
+    assert np.all(r.T[r.stopped] == 0)
+    sec = np.zeros(n)
+    for part in (r.photons, r.deltas, r.annihilation):
+        np.add.at(sec, part.track, part.energy)
+    pairs = np.bincount(r.annihilation.track, minlength=n) // 2
+    np.testing.assert_allclose(T0, r.T + sum(r.edep.values()) + r.air + sec - 2 * ME * pairs, rtol=1e-9, atol=1e-9)
+    born_low = np.arange(n - 100, n - 50)
+    assert r.stopped[born_low].all() and (pairs[born_low] == pos[born_low]).all()
+    slow_air = np.arange(n - 50, n)
+    assert (r.air[slow_air] > 0).all() and r.stopped[slow_air].any()
+    inside_box = ((r.position >= (-600, -600, -50)) & (r.position <= (600, 600, 100))).all(1)
+    assert inside_box[r.stopped].all()
+    in_air_stop = r.stopped[slow_air] & (world.locate(r.position[slow_air]) < 0)
+    assert in_air_stop.any() and (pairs[slow_air][in_air_stop] == pos[slow_air][in_air_stop]).all()
+    tr, a, b, Ts = r.segments
+    for k in np.unique(tr)[:300]:
+        sk = tr == k
+        assert Ts[sk][0] == pytest.approx(T0[k]) and np.all(np.diff(Ts[sk]) <= 1e-12)   # T at each segment start
+
+
+def test_oblique_track_does_not_jump_a_thin_neighbour():
+    """20 MeV e- leaving Al at 60 degrees through a 0.2 mm Mylar foil into scintillator: the foil gets its share (the
+    mean loss of its 0.4 mm chord), not less because slab steps ended beyond it."""
+    pieces = [_box("G4_Al", (-500, -500, 0), (500, 500, 10)), _box("G4_MYLAR", (-500, -500, 10), (500, 500, 10.2)),
+              _box("G4_POLYSTYRENE", (-500, -500, 10.2), (500, 500, 30))]
+    world = estep.PieceWorld(pieces)
+    mats = {"G4_Al": M.ALUMINIUM, "G4_MYLAR": M.MYLAR, "G4_POLYSTYRENE": M.POLYSTYRENE}
+    n = 3000
+    rng = np.random.default_rng(12)
+    th = np.radians(60)
+    x = np.tile([0.0, 0.0, 9.0], (n, 1))
+    u = np.tile([np.sin(th), 0.0, np.cos(th)], (n, 1))
+    r = estep.transport(rng, world, mats, x, u, 20.0, TCUT, KCUT, lo=(-600, -600, -50), hi=(600, 600, 100),
+                        air=None, max_step=1.0)
+    foil = r.edep.get(1, np.zeros(n))
+    crossed = r.edep.get(2, np.zeros(n)) > 0
+    assert crossed.mean() > 0.9 and (foil[crossed] > 0).mean() > 0.99
+    m = 20000
+    ref = eslab.electron_slab(np.random.default_rng(13), M.MYLAR, np.full(m, 19.0), np.tile([0, 0, 1.0], (m, 1)),
+                              0.2 / np.cos(th), TCUT, KCUT)
+    assert foil[crossed].mean() == pytest.approx(ref.continuous.mean(), rel=0.15)
+
+
+def test_last_iteration_finishing_every_track_does_not_raise():
+    world = estep.PieceWorld([_box("G4_Al", (0, 0, 0), (1, 1, 1))])
+    r = estep.transport(np.random.default_rng(1), world, {"G4_Al": M.ALUMINIUM}, [[5.0, 5.0, 5.0]], [[0, 0, 1.0]],
+                        10.0, TCUT, KCUT, lo=(-10, -10, -10), hi=(10, 10, 10), max_iter=1)
+    assert r.escaped.all()
