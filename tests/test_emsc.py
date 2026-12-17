@@ -37,7 +37,8 @@ def test_material_rejection_has_maximum_one(mat, positron):
     T = np.geomspace(1e-3, 100.0, 50)
     for u in (0.0, 1e-4, 0.3, 1.0, 1.99, 2.0):
         r = E.gs_rejection(mat, T, np.full(T.size, u), positron)
-        assert (r >= -1e-9).all() and (r <= 1 + 1e-9).all()
+        # the G4EMLOW tables hold the rejection to ~1e-7, so the maximum overshoots 1 by up to a few 1e-7
+        assert (r >= -1e-9).all() and (r <= 1 + 1e-6).all()
 
 
 def test_gs_node_follows_the_geant4_grid():
@@ -187,7 +188,7 @@ def test_vi_step_limit_and_path_conversion():
     assert st.t[0] == pytest.approx(0.5) and st.t[1] == pytest.approx(5.0)
     rlimit = max(0.08 * 300.0, k.u_nuc[2] * V.lambda_eff(k)[2] / 1.2)     # range factor or theta_max
     assert st.t[2] == pytest.approx(min(300.0, rlimit, 50 * 88.97 / 2.5))
-    assert st.t[3] == pytest.approx(1e-6)                   # tlimitminfix
+    assert st.t[3] == pytest.approx(1e-7)                   # below tlimitminfix G4 keeps the step as proposed
     assert (st.z <= st.t).all() and (st.z > 0.99 * st.t).all()
     g = np.minimum(st.z, 0.2)
     V.true_length(st, g, phys, lambda r: np.full(np.shape(r), 150.0))

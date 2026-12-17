@@ -287,7 +287,8 @@ def true_length(st, g, phys, energy_of):
     lam = np.where(soft, 1.0 / np.where(cross > 0, cross, 1.0), lam)
     tau = z * np.where(soft, cross, 0.0)
     tsoft = np.where(tau < NUMLIMIT, z * (1.0 + 0.5 * tau + tau * tau / 3.0),
-                     np.where(tau < 0.999999, -lam * np.log1p(-np.minimum(tau, 0.999999)), st.range))
+                     np.where(tau < 0.999999, -np.where(soft, lam, 1.0) * np.log1p(-np.minimum(tau, 0.999999)),
+                              st.range))
     t = np.where(soft, tsoft, t)
     st.t = np.minimum(np.minimum(t, st.range), phys)
     st.z, st.lam, st.single, st.u_min, st.xtsec = z, lam, single, u_min, xtsec
