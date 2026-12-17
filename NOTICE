@@ -14,6 +14,9 @@ The bundled tables are compact copies of Geant4 data: data/brem_sb_G4EMLOW8.6.1.
 Seltzer-Berger bremsstrahlung cross sections) and data/mott_G4MottData_11.3.2.npz (the Mott/Rutherford fit coefficients of
 Geant4 11.3.2's G4MottData.hh, used by G4ScreeningMottCrossSection). Geant4 and its data are distributed under the Geant4 Software License
 (https://geant4.web.cern.ch/license); each table's manifest records its source files and their SHA-256.
+hepsimkernels/g4emcorr_data.py holds numeric tables copied from Geant4 11.3.2's G4EmCorrections.cc (shell and Barkas
+correction coefficients) and G4AtomicShells.cc (shell occupancies), used by mucorr; Geant4 code and data, under the
+Geant4 Software License.
 
 The photon attenuation (xcom, xcom_jax), the bremsstrahlung source buffer (photon_source_jax) and the straight-ray
 annular-slab exit (geometry.annulus_exit, annulus_exit_jax) were extracted from mu2e-fastsim's beam package
