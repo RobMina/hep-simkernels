@@ -11,7 +11,8 @@
 # nightly: float32 subprocess checks (the float64 device checks of the same module stay per PR); extra energies,
 # materials or dtypes of a check whose default case stays per PR; the longest checks of optional levers (grid versus
 # dense steps, interpreted kernels, batch independence, reproducibility); the slabcompare tool runs; and the
-# variance-reduction photonuclear switch and family weights.
+# variance-reduction photonuclear switch and family weights; the two longest estep geometry checks (the other
+# estep tests, energy closure included, stay per PR).
 nightly tests/test_cosmicmu.py::test_float32_device
 nightly tests/test_csg.py::test_device_float32
 nightly tests/test_csg_nested.py::test_device_float32
@@ -21,6 +22,8 @@ nightly tests/test_device_kernels.py::test_std_sort_matches_libstdcxx[int32]
 nightly tests/test_ebrem_rel_jax.py::test_jax_dcs_loss_and_xsec_match_numpy[G4_W]
 nightly tests/test_eloss_length.py::test_device_electron_length_loss_follows_numpy[float32]
 nightly tests/test_eloss_length.py::test_sample_loss_rounds_paired_with_sample_loss[float32]
+nightly tests/test_estep.py::test_oblique_track_does_not_jump_a_thin_neighbour
+nightly tests/test_estep.py::test_stepped_slab_matches_one_slab_crossing
 nightly tests/test_field_transport_jax.py::test_device_float32
 nightly tests/test_gammasec_option4.py::test_angles_recoil_and_sharing_follow_the_5d_pdf[1000.0-False-False]
 nightly tests/test_gammasec_option4.py::test_angles_recoil_and_sharing_follow_the_5d_pdf[200.0-False-True]
