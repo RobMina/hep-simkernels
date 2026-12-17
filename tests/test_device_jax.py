@@ -252,6 +252,52 @@ def test_compile_cache_off_without_directory():
     assert compile_cache.describe() == before
 
 
+ACCOUNT = """
+import json, sys
+import jax, jax.numpy as jnp
+from hepsimkernels.device import compile_cache
+mode = sys.argv[2]
+path = compile_cache.enable(sys.argv[1], by_device=(mode == "by_device")) if mode != "env" else None
+start = compile_cache.describe()
+with compile_cache.measure() as m:
+    jax.jit(lambda x: jnp.cos(x) * 2.0 - x.sum())(jnp.arange(19.0)).block_until_ready()
+print(json.dumps({"path": path, "start": start, "m": m, "sub": compile_cache.device_subdir()}))
+"""
+
+
+def _account(cache, mode, extra_env=None):
+    env = {k: v for k, v in os.environ.items() if k != "JAX_COMPILATION_CACHE_DIR"}
+    env.update(PYTHONPATH=str(ROOT), **(extra_env or {}))
+    out = subprocess.run([sys.executable, "-c", ACCOUNT, str(cache), mode], check=True, env=env, capture_output=True,
+                         text=True).stdout.strip().splitlines()[-1]
+    return json.loads(out)
+
+
+def test_compile_cache_cold_then_warm_accounting(tmp_path):
+    """describe() says cold then warm; measure() counts the miss, then the hit (and the compile seconds it saved)."""
+    cache = tmp_path / "cache"
+    first, second = _account(cache, "dir"), _account(cache, "dir")
+    assert first["start"]["source"] == "enable" and first["start"]["state"] == "cold"
+    assert first["start"]["at_enable"]["entries"] == 0
+    assert first["m"]["misses"] >= 1 and first["m"]["hits"] == 0 and first["m"]["compiles"] >= 1
+    assert second["start"]["state"] == "warm" and second["start"]["at_enable"]["entries"] > 0
+    assert second["m"]["hits"] >= 1 and second["m"]["misses"] == 0 and second["m"]["saved_s"] > 0
+
+
+def test_compile_cache_by_device_subdirectory(tmp_path):
+    r = _account(tmp_path / "cache", "by_device")
+    assert r["path"] == str((tmp_path / "cache").resolve() / r["sub"])
+    assert r["sub"].startswith(jax.default_backend() + "-") and f"-jax{jax.__version__}-" in r["sub"]
+    assert r["start"]["state"] == "cold" and r["m"]["misses"] >= 1
+
+
+def test_compile_cache_from_the_environment_is_reported(tmp_path):
+    """A directory set by JAX_COMPILATION_CACHE_DIR (no enable()) is reported with its source and state."""
+    r = _account(tmp_path / "unused", "env", {"JAX_COMPILATION_CACHE_DIR": str(tmp_path / "envcache")})
+    assert r["path"] is None and r["start"]["source"] == "env" and r["start"]["state"] == "cold"
+    assert r["start"]["dir"] == str(tmp_path / "envcache") and r["start"]["at_enable"] is None
+
+
 def test_compile_cache_second_process_hits(tmp_path):
     cache = tmp_path / "cache"
     env = {**os.environ, "PYTHONPATH": str(ROOT)}
