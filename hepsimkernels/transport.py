@@ -199,7 +199,8 @@ def material_step(rng, mat, pvec, mass, length_mm, thickness_x0_before=0, tk_sto
     Random draws, in order: eloss.sample_loss for the active lanes, then one standard normal (N_moving, 3).
     corrections (default False: off): True, or a boolean per lane (lanes of other species keep the plain Bethe loss),
     adds the G4MuBetheBlochModel corrections (eloss corrections=) to the mean of the corrected lanes; charge (None,
-    scalar or per lane, units of e) for their charge-odd terms. The Urban fluctuation draws are unchanged in number."""
+    scalar or per lane, units of e) for their charge-odd terms; the losses are then eloss.sample_loss's fluctuation
+    draws around each lane's mean."""
     pvec = _step_momenta(pvec)
     n = len(pvec)
     try:
@@ -233,9 +234,9 @@ def material_step(rng, mat, pvec, mass, length_mm, thickness_x0_before=0, tk_sto
         mean = eloss.dedx_restricted(mat, pa, tcut, mass=ma) * step
         loss = eloss.sample_loss(rng, mat, pa, step, tcut, mass=ma)
     else:
-        q = None if charge is None else np.broadcast_to(np.asarray(charge, float), (n,))[active]
-        dedx = np.where(corr, eloss.dedx_restricted(mat, pa, tcut, mass=ma, corrections=True, charge=q),
-                        eloss.dedx_restricted(mat, pa, tcut, mass=ma))
+        q = None if charge is None else np.broadcast_to(np.asarray(charge, float), (n,))[active][corr]
+        dedx = eloss.dedx_restricted(mat, pa, tcut, mass=ma)
+        dedx[corr] = eloss.dedx_restricted(mat, pa[corr], tcut, mass=ma[corr], corrections=True, charge=q)
         mean = dedx * step
         _, beta2, _, gam, tmax = eloss.kinematics(pa, ma)    # eloss.sample_loss with this mean
         loss = eloss.fluctuate(rng, mat, mean, step, np.minimum(tcut, tmax), tmax, beta2, gam)

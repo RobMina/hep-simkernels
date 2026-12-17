@@ -196,10 +196,15 @@ def thin_layer(key, c, x0_mm, p, u, length, active, n_slices=4, tcut=1.0, msc=Tr
     [mm] (restricted below tcut [MeV]), then, with msc, one Gaussian kick of the Highland width at the geometric mean
     momentum over the layer (x/X0 = length / x0_mm, capped at 1e6 mm) for lanes that did not stop. c: Material or
     eloss_jax.MatConsts. Returns (p, u, stopped): stopped where the kinetic energy fell below t_stop [MeV].
-    corrections (default None: off): a mucorr_jax plan of c's material, or a mucorr_jax.Lanes for per-lane materials;
+    corrections (default None or False: off): True (c a Material), a mucorr_jax plan of c's material, or a
+    mucorr_jax.Lanes for per-lane materials;
     each slice is then drawn with the corrected mean (eloss_jax.dedx_restricted corrections=, charge= in units of e,
     None for the charge-even terms only)."""
     kl, km = jax.random.split(key)
+    if corrections is False:
+        corrections = None
+    elif corrections is True:                   # a Material's own plan (MatConsts need one passed)
+        corrections = eloss_jax._corr_plan(c, True)
     c = eloss_jax.consts(c)
     length = jnp.asarray(length, p.dtype)  # in p's dtype: a float64 length or x0 must not widen a float32 layer
     x0_mm = jnp.asarray(x0_mm, p.dtype)

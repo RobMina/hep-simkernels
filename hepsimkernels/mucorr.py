@@ -398,7 +398,8 @@ _PLAN_MATS = {}
 
 def plan(mat):
     """Plan of mat (cached per material constants)."""
-    key = (mat.name, mat.rho, mat.I_eV, tuple(sorted(mat.fractions.items())))
+    key = (mat.name, mat.rho, mat.I_eV, tuple(sorted(mat.fractions.items())),
+           tuple(sorted((getattr(mat, "elements", None) or {}).items())))   # a GDML material's own Z, A (_atoms)
     _PLAN_MATS[key] = mat
     return _plan(key)
 

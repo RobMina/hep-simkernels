@@ -113,7 +113,7 @@ def test_thin_layer_takes_corrections(dt):
     length, act = jnp.full(len(p), 0.4, dt), jnp.ones(len(p), bool)
     key = jax.random.PRNGKey(11)
     off = MS.thin_layer(key, c, 89.0, pj, u, length, act, 2, 1.0)
-    same = MS.thin_layer(key, c, 89.0, pj, u, length, act, 2, 1.0, corrections=None)
+    same = MS.thin_layer(key, c, 89.0, pj, u, length, act, 2, 1.0, corrections=False)
     for a, b in zip(off, same):
         np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
     on = MS.thin_layer(key, c, 89.0, pj, u, length, act, 2, 1.0, msc=False, corrections=ln, charge=qj)
@@ -127,6 +127,12 @@ def test_thin_layer_takes_corrections(dt):
         pk = jnp.sqrt(tk * (tk + 2 * E.MMU))
     np.testing.assert_array_equal(np.asarray(on[0]), np.asarray(pk))
     assert on[0].dtype == dt and np.all(np.isfinite(np.asarray(on[0])))
+    # corrections=True on a Material is its own plan
+    al = mats[0]
+    a = MS.thin_layer(key, al, 89.0, pj, u, length, act, 2, 1.0, corrections=True, charge=qj)
+    b = MS.thin_layer(key, al, 89.0, pj, u, length, act, 2, 1.0, corrections=MJ.plan(al), charge=qj)
+    for x, y in zip(a, b):
+        np.testing.assert_array_equal(np.asarray(x), np.asarray(y))
 
 
 def test_material_step_takes_corrections():
