@@ -1,0 +1,65 @@
+# Nightly CI (and on demand): the former pull-request matrix with --runnightly, which runs every
+# entry of tests/ci_tiers.txt (the tests moved out of pull-request CI for time, and the ones the floor PR job skips).
+# Pull-request CI (ci.yml) runs Python 3.13 and the JAX floor only, so every test runs at least nightly:
+# - Python 3.10 and 3.11: NumPy only (jax 0.11.2 has no wheels there): the JAX tests must skip cleanly;
+# - Python 3.12-3.14: the tested pins (ci/requirements.txt);
+# - JAX floor, Python 3.10: the floor pins (ci/requirements-floor.txt);
+# - hep-simlib main, Python 3.12 (not required): hep-simlib's main branch instead of the pin, so a hep-simlib change
+#   that breaks these kernels shows before a project moves its pins (README, "hep-simlib pairing").
+# @pytest.mark.slow and weekly validations stay opt-in (--runslow, --runweekly), as before.
+name: nightly
+on:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+jobs:
+  pytest:
+    name: nightly (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    continue-on-error: ${{ matrix.canary || false }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: "Python 3.10", python: "3.10", pins: "", simlib: pin}
+          - {name: "Python 3.11", python: "3.11", pins: "", simlib: pin}
+          - {name: "Python 3.12", python: "3.12", pins: ci/requirements.txt, simlib: pin}
+          - {name: "Python 3.13", python: "3.13", pins: ci/requirements.txt, simlib: pin}
+          - {name: "Python 3.14", python: "3.14", pins: ci/requirements.txt, simlib: pin}
+          - {name: "JAX floor, Python 3.10", python: "3.10", pins: ci/requirements-floor.txt, simlib: pin}
+          - {name: "hep-simlib main, Python 3.12", python: "3.12", pins: ci/requirements.txt, simlib: main, canary: true}
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      JAX_PLATFORMS: cpu
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install
+        env:
+          PINS: ${{ matrix.pins }}
+          SIMLIB: ${{ matrix.simlib }}
+        run: |
+          ref=b5868350f789f49dfc174110e72d55a40758de67   # the pin of ci.yml: move both together
+          [ "$SIMLIB" = main ] && ref=main
+          if [ -n "$PINS" ]; then
+            python -m pip install -r "$PINS" pytest-xdist==3.9.0
+            [ "$SIMLIB" = main ] && c="" || c="-c $PINS"
+            python -m pip install $c "hep-simlib @ git+https://github.com/RobMina/hep-simlib.git@$ref"
+            python -m pip install $c -e '.[jax,test]'
+            python -c "import jax, numpy, scipy; print('jax', jax.__version__, 'numpy', numpy.__version__, 'scipy', scipy.__version__)"
+          else
+            python -m pip install pytest-xdist==3.9.0 "hep-simlib @ git+https://github.com/RobMina/hep-simlib.git@$ref"
+            python -m pip install -e '.[test]'
+          fi
+          python -m pip check
+          python -c "import importlib.metadata as m; print('hep-simlib', m.distribution('hep-simlib').read_text('direct_url.json'))"
+      - name: Test (with the nightly tier)
+        run: python -m pytest -q -p no:cacheprovider -n 4 --dist worksteal --runnightly --durations=25
