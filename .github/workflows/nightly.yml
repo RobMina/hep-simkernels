@@ -1,6 +1,6 @@
-# Nightly CI (and on demand): the full matrix of pull-request CI's predecessors with the @pytest.mark.nightly tier
-# (--runnightly: tests moved out of pull-request CI for time, see tests/conftest.py). Pull-request CI (ci.yml) runs
-# Python 3.13 and the JAX floor only, so every test runs at least nightly:
+# Nightly CI (and on demand): the full matrix of pull-request CI's predecessors with --runnightly, which runs every
+# entry of tests/ci_tiers.txt (the tests moved out of pull-request CI for time, and the ones the floor PR job skips).
+# Pull-request CI (ci.yml) runs Python 3.13 and the JAX floor only, so every test runs at least nightly:
 # - Python 3.10 and 3.11: NumPy only (jax 0.11.2 has no wheels there): the JAX tests must skip cleanly;
 # - Python 3.12-3.14: the tested pins (ci/requirements.txt);
 # - JAX floor, Python 3.10: the floor pins (ci/requirements-floor.txt);
