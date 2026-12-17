@@ -79,12 +79,31 @@ mapping below. It changes no statistic and no threshold.
 Two further findings shape how the declared criteria are applied:
 
 - **The reference's rate is seed-dependent.** Two default planes gave 129.01 and 129.34 Hz/m^2, so it is a Monte Carlo
-  estimate whose uncertainty the reference does not state. The declared limit for that case (0.2 % plus 3 sigma)
-  is applied with sigma the standard error of the mean of the reference's rate over seeds 1-20. The reference rate
-  is that mean.
-- **The reference ignores the half-sphere's phi limits.** V6 asks for phi in [0, pi], yet its probe sample spans
-  [0, 2 pi] in phi and its points are unrestricted in azimuth. cosmicmu applies the limits. To test the rest of V6,
-  cosmicmu's V6 is run over the full phi range. The difference is reported here as a reference behaviour, not hidden.
+  estimate whose uncertainty the reference does not state. The declared limit for that case (0.2 % plus 3 sigma) is
+  applied as follows. Procedure: for each configuration the reference is constructed and configured 20 times, with
+  seeds 1-20; each time it generates one muon and its rate is read (10^6 / GetEstimatedTime(10^6), or
+  GetAverageGenRate x 100 m^2 for V7). The reference rate is the mean of the 20 values, and sigma_ref is their
+  standard error (sample standard deviation / sqrt(20)). sigma combines sigma_ref in quadrature with cosmicmu's own
+  error on its rate. cosmicmu's rate is a Gauss-Legendre quadrature (8 x 8 points in each of 256 x 128 cells), not a
+  Monte Carlo estimate: it has no statistical error, and its numerical error is below 1e-6 relative (the unit tests
+  check closed forms to 1e-9). So in practice sigma = sigma_ref.
+- **Reference limitation: the half-sphere's phi limits have no effect.** V6 asks for phi in [0, pi], yet the
+  reference's probe sample spans [0, 2 pi] in phi, and its points are unrestricted in azimuth. cosmicmu applies the
+  limits. To test the rest of V6 against the reference, cosmicmu's V6 is run over the full phi range. cosmicmu's
+  phi-limited half-sphere is checked against itself instead (check S1).
+- **Default momentum range.** The reference's default lower limit, 0.01 GeV/c, which cosmicmu now shares, is below
+  the paper's 0.040 GeV/c validity limit of eq. 2. Below 0.040 GeV/c the flux is an extrapolation of the
+  parametrisation.
+
+### S1: self-consistency of cosmicmu's phi-limited half-sphere (declared with A1, before any output)
+
+V6's configuration with phi in [0, pi] (cosmicmu convention) is compared with V6 over the full phi range,
+restricted to phi in [0, pi]. Both are cosmicmu samples of 10^7 muons, from independent seeds, in each dtype.
+
+- **Rate:** rate(limited) / rate(full) must equal the accepted fraction of phi, 1/2, to the quadrature's precision
+  (1e-9). The fraction of the full sample with phi in [0, pi] must be within 5 binomial sigma of 1/2.
+- **Shapes:** the same two-sample chi2 as the plan, on ln p, theta, phi, ln p x theta, cos(theta0), phi0 - phi and
+  the charge fraction. Each p-value must exceed 0.001 / M_S1, with M_S1 the number of S1 tests over both dtypes.
 
 ## Results
 

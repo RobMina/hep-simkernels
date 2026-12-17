@@ -4,6 +4,7 @@ within 0.2 %.
     python validation/cosmicmu/summarise.py record_float64.json record_float32.json
 """
 import json
+import math
 import sys
 
 
@@ -21,7 +22,7 @@ def main(paths):
         for cid, c in r["configs"].items():
             if c["rate_reference"]:
                 rel = c["rate_cosmicmu"] / c["rate_reference"] - 1
-                sig = c.get("rate_reference_sigma", 0.0) / c["rate_reference"]
+                sig = math.hypot(c.get("rate_reference_sigma", 0.0), c.get("rate_cosmicmu_sigma", 0.0)) / c["rate_reference"]
                 ok = abs(rel) <= 2e-3 + 3 * sig
                 print(r["dtype"], cid, f"rate cosmicmu {c['rate_cosmicmu']:.6g} reference {c['rate_reference']:.6g}",
                       f"rel {rel:+.2e} (reference sigma {sig:.1e})", "ok" if ok else "FAIL")

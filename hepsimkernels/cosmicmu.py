@@ -57,7 +57,7 @@ caller's.
 
 Defaults: p in [0.01, 1000] GeV/c, theta in [0, pi/2], phi in [0, 2 pi): the ranges the reference EcoMug library
 generates by default (the paper quotes generation up to 1000 GeV/c and a parametrisation that holds above 0.040 GeV/c,
-P_VALID; below it the flux is extrapolated).
+P_VALID; below it the flux is an extrapolation of eq. 2).
 
 Conventions relative to the reference library: its theta is pi minus the theta here and its phi is the azimuth of the
 direction of motion (the phi here plus pi); its theta limits are the zenith limits here; its default rate is
