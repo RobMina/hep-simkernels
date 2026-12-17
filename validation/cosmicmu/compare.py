@@ -47,6 +47,11 @@ def generator(cid, mapping):
     geo = {"plane": CM.Plane((10.0, 10.0)), "cylinder": CM.Cylinder(5.0, 10.0),
            "hsphere": CM.HalfSphere(5.0)}[shape]
     kw = dict(ranges)
+    if "phi_range" in kw:                                   # the reference's phi limits, in its phi convention
+        kw["phi_range"] = tuple(v + mapping.get("phi_shift", 0.0) for v in kw["phi_range"])
+    for cid_, rng in mapping.get("phi_range_override", {}).items():
+        if cid_ == cid:
+            kw["phi_range"] = tuple(rng)
     kw.setdefault("p_range", (mapping.get("p_min_default", CM.P_RANGE[0]), CM.P_RANGE[1]))
     return CM.Generator(geo, flux=gaisser if custom else None, unit=mapping.get("length_unit_m", 1.0), **kw)
 
@@ -162,11 +167,14 @@ def main(argv=None):
             else:
                 chi2, dof, p = chi2_two_sample(hc.counts[k], hr.counts[k])
                 tests[k] = {"chi2": chi2, "dof": dof, "p": p}
-        meta = json.loads((ref / f"{cid}.json").read_text())
         custom = CONFIGS[cid][2]
         ours = gen.rate() if custom else gen.rate(horizontal_rate=129.0)
+        rr = [json.loads(line) for line in (ref / f"{cid}_rates.jsonl").read_text().splitlines() if line.strip()]
+        rates = np.array([r["rate_hz"] for r in rr])
         out["configs"][cid] = {"tests": tests, "n_reference": hr.n, "n_cosmicmu": hc.n, "not_accepted": bad,
-                               "rate_cosmicmu": ours, "rate_reference": meta.get("rate"),
+                               "rate_cosmicmu": ours, "rate_reference": float(rates.mean()),
+                               "rate_reference_sigma": float(rates.std(ddof=1) / math.sqrt(len(rates))),
+                               "rate_reference_seeds": len(rates),
                                "efficiency": gen.efficiency, "seconds": time.time() - t0}
         print(cid, f"{time.time() - t0:.0f}s", min(t["p"] for t in tests.values()), flush=True)
     Path(a.out).write_text(json.dumps(out, indent=1))

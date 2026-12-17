@@ -62,7 +62,29 @@ reported, and cosmicmu's default is aligned to it.
 
 ## Amendments
 
-(none yet)
+### A1: conventions from the probe (reference only, before any comparison)
+
+The probe drew 10^6 muons of each configuration and of a 1 m^2 default plane from the reference alone. It fixes the
+mapping below. It changes no statistic and no threshold.
+
+| item | reference | mapping to cosmicmu |
+|---|---|---|
+| theta | in [pi/2, pi] (the direction of motion); its theta limits are zenith limits of the source direction (limits 0.1-1.0 give theta in [pi - 1.0, pi - 0.1]) | theta = pi - reference theta; theta limits as given |
+| phi | azimuth of the direction of motion (cylinder: mean cos(phi - azimuth of the point) = -0.785 = -pi/4) | phi = reference phi + pi; phi limits shifted by pi |
+| default momentum range | 0.010-1000 GeV/c (sample minimum 0.0100021 GeV/c) | cosmicmu's `P_RANGE` aligned to (0.01, 1000), as the plan provides |
+| cylinder, half-sphere centres | mid-height on the axis (z in [-5, 5]); centre of the base (z in [0, 5]) | as cosmicmu |
+| length unit, rates | 10^6 / GetEstimatedTime(10^6) is the rate in Hz with lengths in metres (129.0 Hz for a 1 m^2 default plane); GetAverageGenRate is that rate per unit generation area (plane, 2 pi R H, 2 pi R^2); for a custom flux it is the flux integral per unit area | reference rate = 10^6 / GetEstimatedTime(10^6), or GetAverageGenRate x 100 m^2 for V7; `length_unit_m` = 1 |
+| charge | mean charge 0.1219 (a mu+ fraction of 0.561) | none |
+
+Two further findings shape how the declared criteria are applied:
+
+- **The reference's rate is seed-dependent.** Two default planes gave 129.01 and 129.34 Hz/m^2, so it is a Monte Carlo
+  estimate whose uncertainty the reference does not state. The declared limit for that case (0.2 % plus 3 sigma)
+  is applied with sigma the standard error of the mean of the reference's rate over seeds 1-20. The reference rate
+  is that mean.
+- **The reference ignores the half-sphere's phi limits.** V6 asks for phi in [0, pi], yet its probe sample spans
+  [0, 2 pi] in phi and its points are unrestricted in azimuth. cosmicmu applies the limits. To test the rest of V6,
+  cosmicmu's V6 is run over the full phi range. The difference is reported here as a reference behaviour, not hidden.
 
 ## Results
 

@@ -55,8 +55,13 @@ flux itself; rate(horizontal_rate=R) rescales the default flux so that a horizon
 ranges sees R Hz (an altitude or a measured rate), and is refused for a custom flux, whose normalisation is the
 caller's.
 
-Defaults: p in [0.04, 1000] GeV/c (the paper: the parametrisation holds above 0.040 GeV/c; generation up to
-1000 GeV/c), theta in [0, pi/2], phi in [0, 2 pi).
+Defaults: p in [0.01, 1000] GeV/c, theta in [0, pi/2], phi in [0, 2 pi): the ranges the reference EcoMug library
+generates by default (the paper quotes generation up to 1000 GeV/c and a parametrisation that holds above 0.040 GeV/c,
+P_VALID; below it the flux is extrapolated).
+
+Conventions relative to the reference library: its theta is pi minus the theta here and its phi is the azimuth of the
+direction of motion (the phi here plus pi); its theta limits are the zenith limits here; its default rate is
+rate(horizontal_rate=129) here.
 """
 from dataclasses import dataclass
 import hashlib
@@ -75,7 +80,7 @@ FLUX_RISE = 0.279
 N_FLOOR, N_ZERO, N_SLOPE = 0.1, 2.856, 0.655
 P_VALID = 0.040                 # GeV/c: the parametrisation's lower validity limit (paper, after eq. 2)
 CHARGE_RATIO = 1.28             # N(mu+) / N(mu-) at sea level (paper, section 1)
-P_RANGE = (P_VALID, 1000.0)     # GeV/c
+P_RANGE = (0.01, 1000.0)        # GeV/c: the reference EcoMug library's default range (below P_VALID, see the docstring)
 THETA_RANGE = (0.0, 0.5 * math.pi)
 PHI_RANGE = (0.0, 2.0 * math.pi)
 

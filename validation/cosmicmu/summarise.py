@@ -21,9 +21,10 @@ def main(paths):
         for cid, c in r["configs"].items():
             if c["rate_reference"]:
                 rel = c["rate_cosmicmu"] / c["rate_reference"] - 1
-                ok = abs(rel) <= 2e-3
+                sig = c.get("rate_reference_sigma", 0.0) / c["rate_reference"]
+                ok = abs(rel) <= 2e-3 + 3 * sig
                 print(r["dtype"], cid, f"rate cosmicmu {c['rate_cosmicmu']:.6g} reference {c['rate_reference']:.6g}",
-                      f"rel {rel:+.2e}", "ok" if ok else "FAIL")
+                      f"rel {rel:+.2e} (reference sigma {sig:.1e})", "ok" if ok else "FAIL")
                 if not ok:
                     rate_fail.append((r["dtype"], cid, rel))
             if c["not_accepted"]:
