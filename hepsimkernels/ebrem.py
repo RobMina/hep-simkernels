@@ -137,6 +137,19 @@ def chi(z, kappa, lnT):
             + (y - y1) * (t[j + 1, i] * (x2 - x) + t[j + 1, i + 1] * (x - x1))) / ((x2 - x1) * (y2 - y1))
 
 
+def _chi_many(zs, kappa, lnT):
+    """chi [mb] of the elements zs at once: shape (len(zs),) + the broadcast shape of kappa and lnT. The same bilinear
+    arithmetic as chi, in the same order, so every value equals chi(z, kappa, lnT) bit for bit."""
+    row, xs, ys, c = tables()
+    t = c[[row[int(z)] for z in zs]]
+    x, y = np.broadcast_arrays(np.clip(np.asarray(kappa, float), xs[0], xs[-1]),
+                               np.clip(np.asarray(lnT, float), ys[0], ys[-1]))
+    i, j = _bin(xs, x), _bin(ys, y)
+    x1, x2, y1, y2 = xs[i], xs[i + 1], ys[j], ys[j + 1]
+    return ((y2 - y) * (t[:, j, i] * (x2 - x) + t[:, j, i + 1] * (x - x1))
+            + (y - y1) * (t[:, j + 1, i] * (x2 - x) + t[:, j + 1, i + 1] * (x - x1))) / ((x2 - x1) * (y2 - y1))
+
+
 def atom_densities(mat):
     """[(Z, atoms per mm3)] of the material's elements."""
     return [(ELEMENTS[e][0], mat.rho * N_A * w / ELEMENTS[e][1] * 1e-3) for e, w in mat.fractions.items()]
@@ -163,11 +176,40 @@ def _kdsdk(z, k, T, positron):
     return v
 
 
+def _kdsdk_many(zs, k, T, positron):
+    """_kdsdk of the elements zs at once: shape (len(zs),) + the broadcast shape of k and T, each row equal to
+    _kdsdk(z, k, T, positron) bit for bit (same operations in the same order)."""
+    zz = np.asarray(zs, float).reshape((-1,) + (1,) * np.ndim(k * T))
+    lnT = np.log(T)
+    pt2 = T * (T + 2 * ME)
+    invb2 = (T + ME) ** 2 / pt2
+    v = zz * zz * _chi_many(zs, k / T, lnT) * invb2 * MB_MM2
+    if positron:
+        e2 = T - k
+        invbeta1 = np.sqrt(invb2)
+        invbeta2 = (e2 + ME) / np.sqrt(np.where(e2 > 0, e2 * (e2 + 2 * ME), 1.0))
+        dum0 = 2 * np.pi * ALPHA * zz * (invbeta1 - invbeta2)
+        v = np.where((e2 > 0) & (dum0 >= -12.0), v * np.exp(np.maximum(dum0, -12.0)), 0.0)
+    return v
+
+
 def _kdsdk_material(mat, k, T, positron):
     """sum_i N_i k dsigma_i/dk / (1 + k_p^2 / k^2) [mm-1]."""
     kp2 = MIGDAL * mat.electron_density_per_mm3 * (T + ME) ** 2
-    s = sum(n * _kdsdk(z, k, T, positron) for z, n in atom_densities(mat))
+    atoms = atom_densities(mat)
+    per = _kdsdk_many([z for z, _ in atoms], k, T, positron)
+    s = 0
+    for row, (_, n) in enumerate(atoms):    # the order of the former sum(): equal results
+        s = s + n * per[row]
     return s / (1 + kp2 / (k * k))
+
+
+_CHUNK = 1 << 22    # elements x quadrature points x tracks evaluated at once (bounds the batched arrays)
+
+
+def _chunks(n, per_track):
+    step = max(1, _CHUNK // max(1, per_track))
+    return [slice(a, min(n, a + step)) for a in range(0, n, step)]
 
 
 def dedx_restricted(mat, T, kcut, positron=False, lpm=True):
@@ -187,38 +229,64 @@ def dedx_restricted(mat, T, kcut, positron=False, lpm=True):
     nsub = (20 * amax).astype(int) + 3
     delta = amax / nsub
     out = np.zeros_like(T)
-    live = T > T_MIN
-    for sub in range(int(nsub.max(initial=0))):
-        on = live & (sub < nsub)
-        if not on.any():
-            continue
-        for x, w in zip(_XGL, _WGL):
-            k = (sub + x) * delta[on] * etot[on]
-            out[on] += w * _kdsdk_material(mat, k, T[on], positron)
+    live = np.flatnonzero(T > T_MIN)
+    nmax = int(nsub[live].max(initial=0))
+    ne = len(mat.fractions)
+    for c in _chunks(live.size, ne * nmax * _XGL.size):
+        # Every (sub-interval, Gauss point) of the tracks in one call; lanes past a track's nsub are evaluated at a
+        # valid k and left out of the sum below, which adds the terms in the former order (equal results).
+        idx = live[c]
+        dl, el, Tl, ns = delta[idx], etot[idx], T[idx], nsub[idx]
+        sx = (np.arange(nmax)[:, None] + _XGL[None, :]).reshape(-1, 1)
+        f = _kdsdk_material(mat, sx * dl * el, Tl, positron).reshape(nmax, _XGL.size, idx.size)
+        acc = np.zeros(idx.size)
+        for sub in range(nmax):
+            on = sub < ns
+            for g, w in enumerate(_WGL):
+                acc = np.where(on, acc + w * f[sub, g], acc)
+        out[idx] = acc
     return np.maximum(out * delta * etot, 0.0)
+
+
+def _xsec_atoms(zs, T, kmin, positron, kp2):
+    """ComputeXSectionPerAtom(kmin) times the constant for the elements zs (rows): integral of dsigma/dk per atom
+    from kmin to T [mm2], with the Ter-Mikaelian factor of the material (kp2). All (sub-interval, Gauss point) lanes
+    are evaluated in one call; lanes past a track's nsub are left out of the sum, which adds the terms in the
+    former per-point order (results equal to the former loop)."""
+    etot = T + ME
+    amin, amax = np.log(kmin / etot), np.log(T / etot)
+    nsub = (0.45 * (amax - amin)).astype(int) + 4
+    delta = (amax - amin) / nsub
+    out = np.zeros((len(zs), T.size))
+    nmax = int(nsub.max(initial=0))
+    for c in _chunks(T.size, len(zs) * nmax * _XGL.size):
+        sx = (np.arange(nmax)[:, None] + _XGL[None, :]).reshape(-1, 1)
+        k = np.exp(amin[c] + sx * delta[c]) * etot[c]
+        f = (_kdsdk_many(zs, k, T[c], positron)).reshape(len(zs), nmax, _XGL.size, -1)
+        tm = (1 + kp2[c] / (k * k)).reshape(nmax, _XGL.size, -1)
+        ns = nsub[c]
+        acc = np.zeros((len(zs), ns.size))
+        for sub in range(nmax):
+            on = sub < ns
+            for g, w in enumerate(_WGL):
+                acc = np.where(on, acc + w * f[:, sub, g] / tm[sub, g], acc)
+        out[:, c] = acc
+    return np.maximum(out * delta, 0.0)
 
 
 def _xsec_atom(z, T, kmin, positron, kp2):
     """ComputeXSectionPerAtom(kmin) times the constant: integral of dsigma/dk per atom from kmin to T [mm2], with
     the Ter-Mikaelian factor of the material (kp2)."""
-    etot = T + ME
-    amin, amax = np.log(kmin / etot), np.log(T / etot)
-    nsub = (0.45 * (amax - amin)).astype(int) + 4
-    delta = (amax - amin) / nsub
-    out = np.zeros_like(T)
-    for sub in range(int(nsub.max(initial=0))):
-        on = sub < nsub
-        for x, w in zip(_XGL, _WGL):
-            k = np.exp(amin[on] + (sub + x) * delta[on]) * etot[on]
-            out[on] += w * _kdsdk(z, k, T[on], positron) / (1 + kp2[on] / (k * k))
-    return np.maximum(out * delta, 0.0)
+    return _xsec_atoms([z], T, kmin, positron, kp2)[0]
 
 
 def _partial_xsec(mat, T, kcut, positron):
     """N_i sigma_i [mm-1] per element (rows) for T > kcut."""
     kp2 = MIGDAL * mat.electron_density_per_mm3 * (T + ME) ** 2
     kmin = np.full(T.shape, float(kcut))
-    return np.array([n * _xsec_atom(z, T, kmin, positron, kp2) for z, n in atom_densities(mat)])
+    atoms = atom_densities(mat)
+    per = _xsec_atoms([z for z, _ in atoms], T, kmin, positron, kp2)
+    return np.array([n * per[row] for row, (_, n) in enumerate(atoms)])
 
 
 def xsec_per_mm(mat, T, kcut, positron=False, lpm=True):
