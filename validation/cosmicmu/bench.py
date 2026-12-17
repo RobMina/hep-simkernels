@@ -38,17 +38,30 @@ def _timed(fn, reps):
     return statistics.median(ts), min(ts)
 
 
-def bench_gen(dtype, batch, reps):
+def bench_gen(dtype, batch, reps, first_rounds=(None,)):
+    """Muons per second per shape and device schedule (first_round; None: the backend default), keys made in the jit
+    from the muon indices (a production loop's case) and, for the default schedule, keys passed in."""
+    import jax
     import jax.numpy as jnp
     from hepsimkernels import cosmicmu as CM
     out = {}
     shapes = {"plane": CM.Plane((10.0, 10.0)), "cylinder": CM.Cylinder(5.0, 10.0), "hsphere": CM.HalfSphere(5.0)}
     for name, shape in shapes.items():
-        f = CM.Generator(shape).sampler(dtype=dtype)
+        g = CM.Generator(shape)
+        res = {"batch": batch, "efficiency": g.efficiency}
+        for k1 in first_rounds:
+            run = jax.jit(lambda start, k1=k1: g.sample(CM.particle_keys(1, start + jnp.arange(batch, dtype=jnp.int64),
+                                                                         jnp), dtype=dtype, xp=jnp, first_round=k1))
+            med, best = _timed(lambda: run(0), reps)
+            res[f"iota_k{k1}"] = {"median_s": med, "best_s": best, "muons_per_s": batch / med}
+            print("gen", name, dtype, f"first_round={k1}", f"{batch / med:.4g} muons/s", flush=True)
+        f = g.sampler(dtype=dtype)
         keys = jnp.asarray(CM.particle_keys(1, np.arange(batch)))
         med, best = _timed(lambda: f(keys), reps)
-        out[name] = {"batch": batch, "median_s": med, "best_s": best, "muons_per_s": batch / med}
-        print("gen", name, dtype, f"{batch / med:.4g} muons/s", flush=True)
+        res["keys_in"] = {"median_s": med, "best_s": best, "muons_per_s": batch / med}
+        res["muons_per_s"] = max(v["muons_per_s"] for v in res.values() if isinstance(v, dict))
+        print("gen", name, dtype, "keys in", f"{batch / med:.4g} muons/s", flush=True)
+        out[name] = res
     return out
 
 
@@ -133,6 +146,7 @@ def main(argv=None):
     ap.add_argument("--showers", type=int, default=200_000)
     ap.add_argument("--skip-cryjax", action="store_true")
     ap.add_argument("--only-cryjax", action="store_true")
+    ap.add_argument("--first-rounds", default="default", help="comma list of first_round values, or default")
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     import jax
@@ -141,7 +155,8 @@ def main(argv=None):
     rec = {"dtype": a.dtype, "device": str(jax.devices()[0]), "backend": jax.default_backend(),
            "jax": jax.__version__, "xla_flags": os.environ.get("XLA_FLAGS", "")}
     if not a.only_cryjax:
-        rec["gen"] = bench_gen(a.dtype, a.batch, a.reps)
+        k1s = tuple(None if v == "default" else int(v) for v in a.first_rounds.split(","))
+        rec["gen"] = bench_gen(a.dtype, a.batch, a.reps, k1s)
         rec["box_cosmicmu"] = bench_box_cosmicmu(a.dtype, a.batch, a.reps)
     if not a.skip_cryjax and os.environ.get("CRYDATAPATH"):
         rec["box_cryjax"] = bench_box_cryjax(a.dtype, a.showers, a.reps)

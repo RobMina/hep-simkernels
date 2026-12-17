@@ -32,19 +32,22 @@ The centre of a Cylinder is its mid-height point on the axis; the centre of a Ha
 Lengths are in the caller's unit; `unit` (metres per caller unit, default 1) makes rate() absolute.
 
 Sampling (p, theta). The density h(x, theta) = J(e^x, theta) e^x sin(theta) A(theta) / A0 in x = ln p is bounded on a
-grid of cells (default 256 in x by 128 in theta) by its maximum over a 9 x 9 sub-grid of each cell times (1 + margin);
-an attempt picks a cell by its bound's mass (a float64 uniform and a float64 cumulative table in both dtypes, so that
-cells down to 1e-16 of the total keep their weight in float32), a point uniform in the cell, and accepts it with
-probability h / bound. The acceptance is about 0.9 for the default flux. check_envelope() looks for points where h
-exceeds the bound (none for the default flux and the shapes here).
+grid of cells (default 512 in x by 256 in theta) by its maximum over a 5 x 5 sub-grid of each cell times (1 + margin,
+default 0.005); an attempt picks a cell from an integer alias table (Walker's method: one table lookup, no search) that
+samples the cells' bound masses exactly as rationals of 2^40 (cells down to about 1e-12 of the total keep at least
+their weight), a point uniform in the cell, and accepts it with probability h / bound. The acceptance is about 0.97 for
+the default flux. check_envelope() looks for points where h exceeds the bound (none for the default flux and the shapes
+here).
 
-Random numbers: per-particle keyed counter streams (hepsimkernels.device.rng): a muon's draws depend only on its uint64
-key (particle_keys(seed, index)), the stream and the attempt number, so a muon is the same in any batch size, order,
-subset or padding, on the host and on the device. float32 and float64 draw different streams (the native precision
-of keyed_uniform), so a dtype switch is a statistically equivalent change, not a bit-identical one. The device loop
-does `first_round` attempts for every muon, then `round_attempts` attempts at a time for the muons still pending
-(compacted into a buffer of `pending_cap` lanes), up to `max_attempts`; a muon that has not accepted by then (about
-0.1^64) has ok = False.
+Random numbers: each muon has its own SplitMix64 stream, its state a hash of the muon's uint64 key (particle_keys(seed,
+index)) and its draws at fixed counters (finishing draws 0-4, attempt a at 8 + 4 a + j). A muon's draws depend only on
+its key, so a muon is the same in any batch size, order, subset or padding, on the host and on the device. float32
+takes two or three 24-bit uniforms from each 64-bit draw (an attempt is two draws, the finishing draws two or three);
+float64 takes one 53-bit uniform per draw; a dtype switch is therefore a statistically equivalent change, not a
+bit-identical one. A muon takes its first accepted attempt; on the device every muon makes `first_round` attempts in one
+fused pass, and the muons still pending are compacted into `pending_cap` lanes that run `round_attempts` attempts at a
+time, up to `max_attempts`; this schedule changes the time, never the muons. A muon that has not accepted by then (about
+0.03^64) has ok = False.
 
 Outputs (Muons): position [n, 3] on the surface, momentum [n, 3] in GeV/c along the motion (downward-going:
 -p (sin theta cos phi, sin theta sin phi, cos theta)), p [n], theta and phi of the direction the muon comes from, charge
@@ -84,14 +87,16 @@ P_RANGE = (0.01, 1000.0)        # GeV/c: the reference EcoMug library's default 
 THETA_RANGE = (0.0, 0.5 * math.pi)
 PHI_RANGE = (0.0, 2.0 * math.pi)
 
-GRID = (256, 128)               # cells in ln p and theta
-SUBGRID = 9                     # points per cell edge for the bound
-MARGIN = 0.02                   # bound = sub-grid maximum (1 + MARGIN)
-QUAD = 8                        # Gauss-Legendre points per cell edge for the rate integral
+GRID = (512, 256)               # cells in ln p and theta
+SUBGRID = 5                     # points per cell edge for the bound
+MARGIN = 0.005                  # bound = sub-grid maximum (1 + MARGIN)
+QUAD = 6                        # Gauss-Legendre points per cell edge for the rate integral
 
-_SALT = int.from_bytes(hashlib.sha256(b"hepsimkernels.cosmicmu").digest()[:8], "little")
-S_CELL, S_X, S_THETA, S_ACCEPT, S_PHI, S_CHARGE, S_POS1, S_POS2, S_POS3 = (
-    np.uint64((_SALT + i) % (1 << 64)) for i in range(9))
+_SALT = np.uint64(int.from_bytes(hashlib.sha256(b"hepsimkernels.cosmicmu").digest()[:8], "little"))
+FINISH0 = 0                     # counters of a muon's stream: finishing draws FINISH0 + j,
+ATTEMPT0, ATTEMPT_STRIDE = 8, 4  # attempt a: ATTEMPT0 + ATTEMPT_STRIDE a + j
+_M64 = (1 << 64) - 1
+_BELOW1_32 = np.nextafter(np.float32(1), np.float32(0))
 
 
 def default_flux(p, theta, xp=np):
@@ -114,6 +119,9 @@ class Plane:
     def weight(self, theta, xp):            # A(theta) / area()
         return xp.cos(theta)
 
+    def weight_cs(self, c, s):              # the same from cos(theta) and sin(theta)
+        return c
+
 
 @dataclass(frozen=True)
 class Cylinder:
@@ -128,6 +136,9 @@ class Cylinder:
     def weight(self, theta, xp):
         return xp.sin(theta)
 
+    def weight_cs(self, c, s):
+        return s
+
 
 @dataclass(frozen=True)
 class HalfSphere:
@@ -140,6 +151,9 @@ class HalfSphere:
 
     def weight(self, theta, xp):
         return 0.5 * (1.0 + xp.cos(theta))
+
+    def weight_cs(self, c, s):
+        return 0.5 * (1.0 + c)
 
 
 class Muons(NamedTuple):
@@ -161,19 +175,65 @@ def particle_keys(seed, index, xp=np):
     return _rng.splitmix64(xp.asarray(index).astype(xp.uint64) ^ s, xp)
 
 
-def uniforms(key, stream, ctr, dtype, xp=np):
-    """Uniforms in (0, 1) of the keyed counter streams with a counter per element: key and ctr broadcast (uint64). For a
-    counter shared by all rows (key [n, 1], ctr [1, m]) this is device.rng.keyed_uniform(key[:, 0], stream, ctr[0])."""
+def stream_state(keys, xp=np):
+    """State of each muon's SplitMix64 stream (uint64 [n]) from its key."""
     xp = _rng._xp(xp)
-    dt = _rng._float(dtype)
-    key = xp.asarray(key, dtype=xp.uint64)
-    ctr = xp.asarray(ctr, dtype=xp.uint64)
-    base = _rng.splitmix64(key ^ _rng.splitmix64(np.uint64(stream), xp), xp)
-    h = _rng.splitmix64(base ^ _rng.splitmix64(ctr, xp), xp)
-    if dt == np.float64:
-        return ((h >> np.uint64(11)).astype(xp.float64) + 0.5) * 2.0 ** -53
-    u = ((h >> np.uint64(40)).astype(xp.float32) + np.float32(0.5)) * np.float32(2.0 ** -24)
-    return xp.minimum(u, np.nextafter(np.float32(1), np.float32(0)))
+    return _rng.splitmix64(xp.asarray(keys, dtype=xp.uint64) ^ _SALT, xp)
+
+
+def draw(state, ctr, xp=np):
+    """Output ctr (0, 1, ...) of the SplitMix64 generator with state `state`: 64 random bits that depend only on the
+    muon's key and ctr. ctr is a Python int or an integer scalar or array (traced on the device)."""
+    if isinstance(ctr, (int, np.integer)):
+        step = np.uint64((int(ctr) * int(_rng.GOLDEN)) & _M64)
+    else:
+        step = xp.asarray(ctr).astype(xp.uint64) * _rng.GOLDEN
+    with np.errstate(over="ignore"):
+        return _rng.splitmix64(state + step, xp)
+
+
+def _u53(h, xp):
+    """float64 uniform in (0, 1) from the top 53 bits."""
+    return ((h >> np.uint64(11)).astype(xp.float64) + 0.5) * 2.0 ** -53
+
+
+def _u24(h, shift, xp):
+    """float32 uniform in (0, 1) from the 24 bits of h starting at bit `shift`: (k + 1/2) 2**-24, at most the largest
+    float32 below 1."""
+    k = ((h >> np.uint64(shift)).astype(xp.uint32) & np.uint32(0xFFFFFF)).astype(xp.float32)
+    return xp.minimum((k + np.float32(0.5)) * np.float32(2.0 ** -24), _BELOW1_32)
+
+
+def _alias_table(q, bits, frac_bits):
+    """Integer alias table (Walker, Vose) for cell probabilities q [N] over 2**bits slots of 2**frac_bits units: slot s
+    is cell s if its fraction draw is below thr[s], else cell alias[s]. Each cell's probability is m / 2**(bits +
+    frac_bits) exactly, with m >= q 2**(bits + frac_bits) except for the largest cells, lowered by at most one unit.
+    Returns thr, alias (int64 [2**bits]) and m (int64 [N])."""
+    P, S = 1 << bits, 1 << frac_bits
+    T = P * S
+    mf = q * float(T)
+    m = np.where(q > 0, np.ceil(mf), 0.0).astype(np.int64)
+    excess = int(m.sum()) - T
+    if excess:
+        big = np.argsort(-m, kind="stable")[:abs(excess)]
+        if excess > 0 and np.any(m[big] < 2):
+            raise ValueError("alias table: too many cells for the fraction resolution")
+        m[big] -= int(np.sign(excess))
+    r = np.zeros(P, np.int64)
+    r[:m.size] = m
+    r = r.tolist()
+    thr, alias = [S] * P, list(range(P))
+    small = [i for i in range(P) if r[i] < S]
+    large = [i for i in range(P) if r[i] >= S]
+    while small and large:
+        s, l = small.pop(), large[-1]
+        thr[s], alias[s] = r[s], l
+        r[l] -= S - r[s]
+        if r[l] < S:
+            small.append(large.pop())
+    if small or any(r[i] != S for i in large):
+        raise RuntimeError("alias table construction lost mass")
+    return np.asarray(thr, np.int64), np.asarray(alias, np.int64), m
 
 
 # --- generator ----------------------------------------------------------------------------------------------------------
@@ -214,9 +274,17 @@ class Generator:
 
     # tables ---------------------------------------------------------------------------------------------------------
     def density(self, x, theta, xp=np):
-        """h(x, theta) = J(e^x, theta) e^x sin(theta) A(theta) / area: the sampled density in (ln p, theta)."""
-        p = xp.exp(x)
-        return self.flux(p, theta, xp) * p * xp.sin(theta) * self.shape.weight(theta, xp)
+        """h(x, theta) = J(e^x, theta) e^x sin(theta) A(theta) / area: the sampled density in (ln p, theta). The default
+        flux is evaluated as one exponential of 1.279 x - 3.175 ln(e^x + 2.68) + n ln(cos theta) (eq. 2 times e^x)."""
+        if self.custom:
+            p = xp.exp(x)
+            return self.flux(p, theta, xp) * p * xp.sin(theta) * self.shape.weight(theta, xp)
+        c, s = xp.maximum(xp.cos(theta), 0.0), xp.sin(theta)
+        n = xp.maximum(N_FLOOR, N_ZERO - N_SLOPE * x)
+        with np.errstate(divide="ignore"):
+            lc = xp.log(c)                                     # -inf at the horizon: the flux is 0 there (n > 0)
+        e = (FLUX_RISE + 1.0) * x + FLUX_INDEX * xp.log(xp.exp(x) + FLUX_SHIFT) + n * lc
+        return FLUX_NORM * xp.exp(e) * s * self.shape.weight_cs(c, s)
 
     def _build(self):
         nx, ny = self.grid
@@ -233,15 +301,22 @@ class Generator:
         hx = np.maximum.reduceat(h, np.arange(0, nx * s, s), axis=0)
         hx = np.maximum(hx, h[s::s][:nx])                     # the upper edge of each x block
         hb = np.maximum.reduceat(hx, np.arange(0, ny * s, s), axis=1)
-        hb = np.maximum(hb, hx[:, s::s][:, :ny])
-        self.bound = hb.reshape(-1) * (1.0 + self.margin)     # [nx * ny], row-major (x, theta)
-        mass = self.bound * self.dx * self.dt
+        hb = np.maximum(hb, hx[:, s::s][:, :ny]).reshape(-1)  # [nx * ny], row-major (x, theta)
+        mass = hb * (1.0 + self.margin) * self.dx * self.dt
         total = math.fsum(mass)
         if not total > 0:
             raise ValueError("the flux is zero over the generation ranges")
-        cdf = np.cumsum(mass) / total
-        cdf[-1] = 1.0
-        self.cdf = cdf
+        # cell pick: an integer alias table over 2**bits slots; the bound is the one the table samples exactly
+        ncell = nx * ny
+        bits = max(1, (ncell - 1).bit_length())
+        if bits > 24:
+            raise ValueError("at most 2**24 cells")
+        self._bits, self._frac_bits = bits, min(31, 40 - bits)
+        thr, alias, m = _alias_table(mass / total, self._bits, self._frac_bits)
+        self._thr, self._alias = thr.astype(np.uint32), alias.astype(np.int32)
+        self.bound = m / float(1 << (self._bits + self._frac_bits)) * total / (self.dx * self.dt)
+        if np.any(self.bound < hb):
+            raise RuntimeError("the sampled bound is below the sub-grid maximum")
         self.bound_mass = total
         # rate integral: Gauss-Legendre per cell
         g, w = np.polynomial.legendre.leggauss(QUAD)
@@ -251,6 +326,7 @@ class Generator:
         wt = np.tile(w, ny) * 0.5 * self.dt
         self.integral = float(np.einsum("i,ij,j->", wx, self.density(gx[:, None], gt[None, :], np), wt))
         self.efficiency = self.integral / self.bound_mass
+        self._dev = {}
 
     # rates ----------------------------------------------------------------------------------------------------------
     def rate(self, horizontal_rate=None):
@@ -272,24 +348,44 @@ class Generator:
         t = self.t_lo + self.dt * ny * r.random(n)
         cell = np.minimum((x - self.x_lo) // self.dx, nx - 1).astype(np.int64) * ny + \
             np.minimum((t - self.t_lo) // self.dt, ny - 1).astype(np.int64)
-        return float(np.max(self.density(x, t, np) / self.bound[cell]))
+        with np.errstate(invalid="ignore"):
+            q = self.density(x, t, np) / self.bound[cell]
+        return float(np.max(np.where(self.bound[cell] > 0, q, 0.0)))
 
     # sampling -------------------------------------------------------------------------------------------------------
-    def _attempt(self, key, ctr, dt, xp, cdf, bound):
-        """Attempts (accept, x, theta) for keys key [m, 1] and attempt counters ctr [m, r] (or [1, r])."""
+    def _tables(self, dt, xp):
+        if xp is np:
+            return self._thr, self._alias, self.bound.astype(dt)
+        k = np.dtype(dt).name
+        if k not in self._dev:
+            self._dev[k] = (np.asarray(self._thr), np.asarray(self._alias), self.bound.astype(dt))
+        return tuple(xp.asarray(v) for v in self._dev[k])
+
+    def _attempt(self, state, a, dt, xp, tab):
+        """Attempt a (int, or a traced integer scalar) of the muons with stream states `state`: (accepted, x, theta).
+        float32: two draws, [slot | acceptance 24 | fraction] and [x 24 | theta 24]; float64: four (53-bit uniforms)."""
+        thr, alias, bound = tab
+        c0 = ATTEMPT0 + ATTEMPT_STRIDE * a
+        hA = draw(state, c0, xp)
+        slot = (hA >> np.uint64(64 - self._bits)).astype(xp.int32)
+        frac = (hA & np.uint64((1 << self._frac_bits) - 1)).astype(xp.uint32)
+        cell = xp.where(frac < thr[slot], slot, alias[slot])
+        if dt == np.float32:
+            hB = draw(state, c0 + 1, xp)
+            ux, ut, ua = _u24(hB, 40, xp), _u24(hB, 16, xp), _u24(hA, 40 - self._bits, xp)
+        else:
+            ux, ut, ua = (_u53(draw(state, c0 + j, xp), xp) for j in (1, 2, 3))
         ny = self.grid[1]
-        u = uniforms(key, S_CELL, ctr, np.float64, xp)
-        cell = xp.minimum(xp.searchsorted(cdf, u, side="right"), cdf.shape[0] - 1)
-        ix, iy = cell // ny, cell % ny
-        x = self.x_lo + (ix.astype(dt) + uniforms(key, S_X, ctr, dt, xp)) * self.dx
-        t = self.t_lo + (iy.astype(dt) + uniforms(key, S_THETA, ctr, dt, xp)) * self.dt
-        t = xp.minimum(t, self.theta_range[1])
-        acc = uniforms(key, S_ACCEPT, ctr, dt, xp) * bound[cell] < self.density(x, t, xp)
+        x = self.x_lo + ((cell // ny).astype(dt) + ux) * self.dx
+        t = xp.minimum(self.t_lo + ((cell % ny).astype(dt) + ut) * self.dt, self.theta_range[1])
+        acc = ua * bound[cell] < self.density(x, t, xp)
         return acc, x, t
 
-    def sample(self, keys, dtype=None, xp=np, first_round=2, round_attempts=4, max_attempts=64, pending_cap=None):
+    def sample(self, keys, dtype=None, xp=np, first_round=None, round_attempts=4, max_attempts=64, pending_cap=None):
         """Muons for uint64 keys [n] (particle_keys). dtype: float32 or float64 (default float64 on NumPy, the device
-        float on JAX). With xp = jax.numpy it is jit-compatible (n static); see sampler()."""
+        float on JAX). With xp = jax.numpy it is jit-compatible (n static); see sampler(). A muon takes its first
+        accepted attempt in 0, 1, ..., max_attempts - 1, so first_round, round_attempts and pending_cap (the device
+        schedule) change the time, never the muons."""
         if xp is np:
             dt = np.dtype(np.float64 if dtype is None else dtype)
         else:
@@ -298,78 +394,104 @@ class Generator:
             dt = np.dtype(precision.FLOAT if dtype is None else dtype)
         if dt not in (np.float32, np.float64):
             raise ValueError(f"dtype must be float32 or float64, not {dt}")
-        keys = xp.asarray(keys, dtype=xp.uint64)
-        n = keys.shape[0]
-        cdf = xp.asarray(self.cdf, dtype=xp.float64)
-        bound = xp.asarray(self.bound, dtype=dt)
-        r0 = int(first_round)
-        acc, x, t = self._attempt(keys[:, None], xp.arange(r0, dtype=xp.uint64)[None, :], dt, xp, cdf, bound)
-        first = xp.argmax(acc, axis=1)
-        done = xp.any(acc, axis=1)
-        x = xp.take_along_axis(x, first[:, None], axis=1)[:, 0]
-        t = xp.take_along_axis(t, first[:, None], axis=1)[:, 0]
-        nxt = xp.full((n,), r0, dtype=xp.int64)
-        ra = int(round_attempts)
-        steps = xp.arange(ra, dtype=xp.uint64)[None, :]
+        mx = int(max_attempts)
+        if mx < 1:
+            raise ValueError("max_attempts must be at least 1")
+        state = stream_state(keys, xp)
+        n = state.shape[0]
+        tab = self._tables(dt, xp)
         if xp is np:
-            while True:
-                idx = np.nonzero(~done & (nxt < max_attempts))[0]
+            x, t, done = np.zeros(n, dt), np.zeros(n, dt), np.zeros(n, bool)
+            idx = np.arange(n)
+            for a in range(mx):
                 if idx.size == 0:
                     break
-                a, xx, tt = self._attempt(keys[idx, None], nxt[idx, None].astype(np.uint64) + steps, dt, np, cdf,
-                                          bound)
-                f = np.argmax(a, axis=1)
-                got = np.any(a, axis=1)
-                sel = idx[got]
-                x[sel] = xx[got, f[got]]
-                t[sel] = tt[got, f[got]]
-                done[sel] = True
-                nxt[idx] += ra
+                acc, xa, ta = self._attempt(state[idx], a, dt, np, tab)
+                sel = idx[acc]
+                x[sel], t[sel], done[sel] = xa[acc], ta[acc], True
+                idx = idx[~acc]
         else:
-            from jax import lax
-            cap = int(pending_cap) if pending_cap is not None else min(n, max(1024, n // 16))
-            cap = max(1, min(cap, n))
+            x, t, done = self._device_rounds(state, dt, xp, tab, first_round, round_attempts, mx, pending_cap)
+        return self._finish(state, x, t, done, dt, xp)
 
-            def cond(s):
-                done_, nxt_ = s[0], s[3]
-                return xp.any(~done_ & (nxt_ < max_attempts))
+    def _device_rounds(self, state, dt, xp, tab, first_round, round_attempts, mx, pending_cap):
+        """first_round attempts for every muon in one fused pass (default 1, the fastest on CPU and GPU); the muons still
+        pending are compacted into pending_cap lanes, which run round_attempts attempts per loop step until each accepts
+        or reaches max_attempts (an outer loop takes more lanes if more muons are pending)."""
+        from jax import lax
+        n = state.shape[0]
+        if first_round is None:
+            first_round = 1
+        k1 = max(1, min(int(first_round), mx))
+        acc, x, t = self._attempt(state, 0, dt, xp, tab)
+        done = acc
+        for a in range(1, k1):
+            acc, xa, ta = self._attempt(state, a, dt, xp, tab)
+            new = acc & ~done
+            x, t, done = xp.where(new, xa, x), xp.where(new, ta, t), done | acc
+        if k1 >= mx or n == 0:
+            return x, t, done
+        if pending_cap is None:
+            est = n * max(1.0 - self.efficiency, 0.0) ** k1
+            cap = int(2.0 * est + 8.0 * math.sqrt(est)) + 256
+            cap = -(-cap // 256) * 256
+        else:
+            cap = int(pending_cap)
+        cap = max(1, min(cap, n))
+        ra = max(1, int(round_attempts))
 
-            def body(s):
-                done_, x_, t_, nxt_ = s
-                pend = ~done_ & (nxt_ < max_attempts)
-                idx = xp.nonzero(pend, size=cap, fill_value=n)[0]
-                valid = idx < n
-                ic = xp.minimum(idx, n - 1)
-                a, xx, tt = self._attempt(keys[ic][:, None], nxt_[ic][:, None].astype(xp.uint64) + steps, dt, xp,
-                                          cdf, bound)
-                a = a & valid[:, None]
-                f = xp.argmax(a, axis=1)
-                got = xp.any(a, axis=1)
-                xs = xp.take_along_axis(xx, f[:, None], axis=1)[:, 0]
-                ts = xp.take_along_axis(tt, f[:, None], axis=1)[:, 0]
-                dst = xp.where(got, idx, n)                          # out of range: dropped
-                x_ = x_.at[dst].set(xs, mode="drop")
-                t_ = t_.at[dst].set(ts, mode="drop")
-                done_ = done_.at[dst].set(True, mode="drop")
-                nxt_ = nxt_.at[idx].add(ra, mode="drop")
-                return done_, x_, t_, nxt_
+        def inner_cond(c):
+            d, _, _, a = c
+            return (a < mx) & xp.any(~d)
 
-            done, x, t, nxt = lax.while_loop(cond, body, (done, x, t, nxt))
-        return self._finish(keys, x, t, done, dt, xp)
+        def inner_body(c, st):
+            d, xc, tc, a = c
+            for j in range(ra):
+                acc, xa, ta = self._attempt(st, a + j, dt, xp, tab)
+                new = acc & ~d & (a + j < mx)
+                xc, tc, d = xp.where(new, xa, xc), xp.where(new, ta, tc), d | new
+            return d, xc, tc, a + ra
 
-    def _finish(self, keys, x, t, ok, dt, xp):
-        k = keys[:, None]
-        c0 = xp.zeros((1, 1), dtype=xp.uint64)
+        def outer_cond(s):
+            return xp.any(~s[0] & ~s[3])
 
-        def u(stream):
-            return uniforms(k, stream, c0, dt, xp)[:, 0]
+        def outer_body(s):
+            done_, x_, t_, tried = s
+            idx = xp.nonzero(~done_ & ~tried, size=cap, fill_value=n)[0]
+            valid = idx < n
+            st = state[xp.minimum(idx, n - 1)]
+            init = (~valid, xp.zeros(cap, dt), xp.zeros(cap, dt), xp.asarray(k1, xp.int32))
+            d, xc, tc, _ = lax.while_loop(inner_cond, lambda c: inner_body(c, st), init)
+            dst = xp.where(d & valid, idx, n)                    # out of range: dropped
+            x_ = x_.at[dst].set(xc, mode="drop")
+            t_ = t_.at[dst].set(tc, mode="drop")
+            done_ = done_.at[dst].set(True, mode="drop")
+            tried = tried.at[idx].set(True, mode="drop")
+            return done_, x_, t_, tried
+
+        done, x, t, _ = lax.while_loop(outer_cond, outer_body, (done, x, t, xp.zeros(n, bool)))
+        return x, t, done
+
+    def _finish(self, state, x, t, ok, dt, xp):
+        """phi, charge and the point on the surface: float32 from [phi 24 | charge 24], [pos1 24 | pos2 24], [pos3 24]
+        (half-sphere); float64 from one draw each."""
+        if dt == np.float32:
+            h0, h1 = draw(state, FINISH0, xp), draw(state, FINISH0 + 1, xp)
+            u_phi, u_q, u1, u2 = _u24(h0, 40, xp), _u24(h0, 16, xp), _u24(h1, 40, xp), _u24(h1, 16, xp)
+
+            def u3():
+                return _u24(draw(state, FINISH0 + 2, xp), 40, xp)
+        else:
+            u_phi, u_q, u1, u2 = (_u53(draw(state, FINISH0 + j, xp), xp) for j in range(4))
+
+            def u3():
+                return _u53(draw(state, FINISH0 + 4, xp), xp)
 
         p = xp.exp(x)
-        phi = self.phi_range[0] + (self.phi_range[1] - self.phi_range[0]) * u(S_PHI)
-        charge = xp.where(u(S_CHARGE) < self.p_plus, 1, -1).astype(xp.int8)
+        phi = self.phi_range[0] + (self.phi_range[1] - self.phi_range[0]) * u_phi
+        charge = xp.where(u_q < self.p_plus, 1, -1).astype(xp.int8)
         st, ct, sp, cp = xp.sin(t), xp.cos(t), xp.sin(phi), xp.cos(phi)
         d = xp.stack([st * cp, st * sp, ct], axis=-1)               # direction the muon comes from
-        u1, u2 = u(S_POS1), u(S_POS2)
         sh = self.shape
         cx, cy, cz = (float(c) for c in sh.center)
         if isinstance(sh, Plane):
@@ -381,7 +503,7 @@ class Generator:
             pos = xp.stack([cx + R * xp.cos(a), cy + R * xp.sin(a), cz + (u2 - 0.5) * float(sh.height)], axis=-1)
         else:
             R = float(sh.radius)
-            half_disc = u(S_POS3) * (1.0 + ct) < 1.0                # shadow: half-disc with probability 1 / (1 + cos)
+            half_disc = u3() * (1.0 + ct) < 1.0                     # shadow: half-disc with probability 1 / (1 + cos)
             r = R * xp.sqrt(u1)
             psi = math.pi * u2
             a = r * xp.cos(psi)

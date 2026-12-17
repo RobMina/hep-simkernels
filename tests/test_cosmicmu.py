@@ -37,13 +37,52 @@ def test_default_flux_formula():
     assert float(CM.default_flux(np.float64(3.0), np.float64(1.6))) == 0.0                # below the horizon
 
 
-def test_uniforms_match_keyed_uniform():
-    keys = CM.particle_keys(7, np.arange(50))
-    ctr = RNG.counters((6,))
-    for dt in (np.float64, np.float32):
-        a = CM.uniforms(keys[:, None], 123, ctr[None, :], dt)
-        b = RNG.keyed_uniform(keys, 123, ctr, dt)
-        assert a.dtype == dt and np.array_equal(a, b)
+def test_draws_are_splitmix_streams():
+    """draw(state, c) is output c of SplitMix64 from state; the 24-bit and 53-bit fields are uniform and the float32
+    fields of one draw uncorrelated."""
+    state = CM.stream_state(CM.particle_keys(7, np.arange(200_000)))
+    for c in (0, 1, 9, 1000):
+        want = RNG.splitmix64(state + np.uint64((c * int(RNG.GOLDEN)) % (1 << 64)))
+        assert np.array_equal(CM.draw(state, c), want)
+        assert np.array_equal(CM.draw(state, np.int64(c)), want)
+    h = CM.draw(state, 3)
+    us = [CM._u24(h, 40, np), CM._u24(h, 16, np), CM._u53(h, np)]
+    assert us[0].dtype == np.float32 and us[2].dtype == np.float64
+    for u in us:
+        assert 0 < u.min() and u.max() < 1
+        ok, chi2, k = _chi2_ok(np.histogram(u, np.linspace(0, 1, 101))[0], np.full(100, u.size / 100))
+        assert ok, (chi2, k)
+    assert abs(np.corrcoef(us[0], us[1])[0, 1]) < 5 / math.sqrt(us[0].size)
+
+
+@pytest.mark.parametrize("bits,frac_bits", [(4, 31), (10, 30), (17, 23)])
+def test_alias_table_is_exact(bits, frac_bits):
+    """The table's slots give each cell exactly m units, and m is at least the cell's share except for one unit off
+    the largest cells."""
+    r = np.random.default_rng(bits)
+    n = (1 << bits) - 3
+    q = r.random(n) ** 8
+    q[::7] = 0.0
+    q[5] = 1e-15
+    q /= q.sum()
+    thr, alias, m = CM._alias_table(q, bits, frac_bits)
+    S, T = 1 << frac_bits, 1 << (bits + frac_bits)
+    assert m.sum() == T and np.all((thr >= 0) & (thr <= S))
+    got = np.bincount(np.arange(1 << bits), weights=thr, minlength=1 << bits) + \
+        np.bincount(alias, weights=S - thr, minlength=1 << bits)
+    assert np.array_equal(got[:n].astype(np.int64), m) and np.all(got[n:] == 0)
+    assert np.all(m[q == 0] == 0) and np.all(m >= np.ceil(q * T) - 1) and m[5] >= 1
+
+
+def test_default_density_is_eq2():
+    for name, shape in SHAPES.items():
+        g = CM.Generator(shape)
+        x = np.linspace(math.log(0.01), math.log(1000.0), 57)[:, None]
+        t = np.linspace(0.0, math.pi / 2 - 1e-6, 41)[None, :]
+        p = np.exp(x)
+        want = CM.default_flux(p, t) * p * np.sin(t) * shape.weight(t, np)
+        assert np.allclose(g.density(x, t), want, rtol=1e-12, atol=0)
+        assert g.efficiency > 0.95, (name, g.efficiency)
 
 
 @pytest.mark.parametrize("name", list(SHAPES))
@@ -116,12 +155,26 @@ def test_jax_matches_numpy_and_padding(name):
     ref = g.sample(keys)
     dev = g.sampler(dtype=np.float64, pending_cap=16)(jnp.asarray(keys))
     pad = g.sampler(dtype=np.float64, first_round=1)(jnp.asarray(CM.particle_keys(5, np.arange(4100))))
-    for a, b, c in zip(ref, dev, pad):
-        a, b, c = np.asarray(a), np.asarray(b), np.asarray(c)[:4000]
+    sch = g.sampler(dtype=np.float64, first_round=3, round_attempts=1, pending_cap=7)(jnp.asarray(keys))
+    for a, b, c, d in zip(ref, dev, pad, sch):
+        a, b, c, d = np.asarray(a), np.asarray(b), np.asarray(c)[:4000], np.asarray(d)
         if a.dtype.kind == "f":
-            assert np.allclose(a, b, rtol=1e-12, atol=1e-12) and np.allclose(a, c, rtol=1e-12, atol=1e-12)
+            assert all(np.allclose(a, v, rtol=1e-12, atol=1e-12) for v in (b, c, d))
         else:
-            assert np.array_equal(a, b) and np.array_equal(a, c)
+            assert all(np.array_equal(a, v) for v in (b, c, d))
+
+
+def test_float32_host_matches_device_schedules():
+    """float32 on NumPy and on JAX with two schedules: the same accepted attempts, so equal up to float32 rounding."""
+    jax, jnp = _jax()
+    g = CM.Generator(SHAPES["hsphere"])
+    keys = CM.particle_keys(8, np.arange(5000))
+    ref = g.sample(keys, dtype=np.float32)
+    a = g.sampler(dtype=np.float32, first_round=1, pending_cap=32)(jnp.asarray(keys))
+    b = g.sampler(dtype=np.float32, first_round=2)(jnp.asarray(keys))
+    assert np.array_equal(np.asarray(a.charge), ref.charge) and np.array_equal(np.asarray(b.charge), ref.charge)
+    for v in (np.asarray(a.p), np.asarray(b.p)):
+        assert np.isclose(v, ref.p, rtol=1e-5).mean() > 0.999     # a float32 acceptance at the edge may differ
 
 
 @pytest.mark.parametrize("name", list(SHAPES))
