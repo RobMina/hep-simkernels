@@ -1,0 +1,33 @@
+{
+ "declared": "2026-12-17, before any Geant4 output",
+ "geant4": "11.3.2, FTFP_BERT_EMZ (EM option 4) at its defaults, default production cuts (0.7 mm)",
+ "events_per_half": 250000,
+ "kernel_primaries": 100000,
+ "kernel_batch": 20000,
+ "max_step_mm": 5.0,
+ "z_max": 2.0,
+ "p_min": 0.01,
+ "p_floor": 0.0001,
+ "count_quantile": 0.99,
+ "min_class": 1000,
+ "min_bin_count": 10,
+ "T_max_MeV": 56.0,
+ "T_bins": 40,
+ "edep_bins": 40,
+ "angle_bins": 20,
+ "envelope_quantiles": [
+  0.5,
+  0.9,
+  0.99
+ ],
+ "envelope_rel": {
+  "0.5": 0.05,
+  "0.9": 0.05,
+  "0.99": 0.1
+ },
+ "tier_E": "energy flow (escape fraction, exit T, exit face, per-box deposits and their spectra, photon / delta / annihilation yields, air loss): strict; an arm (the null included) passes if its failures are at most the 99 % Poisson quantile of the failures expected by chance (the sum of its tests' alphas) and no test has p < p_floor",
+ "tier_A": "exit angle to the face normal and exit radius on the main faces; eslab's multiple scattering is known to differ from option 4 by percent-level shape (validation/g4slab), which estep inherits. Mode pending the user: 'strict' (as tier E), 'envelope' (proposed: the exit-angle quantiles within 5 % at q50 and q90 and 10 % at q99, the strict tests reported), or 'report' (no pass line)",
+ "tier_A_mode": "envelope",
+ "not_compared": "the photons, deltas and annihilation photons are not transported by estep or by g4estep (killed at birth); estep is NumPy only (no device twin), so there is no float32 arm",
+ "tier_A_mode_decided": "the user, 2026-12-17: the exit-angle quantiles within 5 % at q50 and q90 and 10 % at q99; the strict angle and radius tests reported without a pass line"
+}
