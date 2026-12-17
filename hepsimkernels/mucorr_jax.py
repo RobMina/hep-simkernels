@@ -6,6 +6,8 @@ charge) evaluates them as mucorr.shell / mucorr.barkas do (linear interpolation 
 asymptotic form above the last eta node, the per-element Barkas constants) and adds the analytic Bloch, Mott and
 Kokoulin terms, as mucorr.bracket. Everything computes in the dtype of p (cast the plan with cast(plan, dtype) or let
 eloss_jax do it), so the functions serve float32 and float64 chains.
+Mixed-material steps (eloss_jax MatConsts gathered per lane, stack_consts): Lanes(stack(plans), index) takes the place
+of a plan wherever one is accepted (bracket, eloss_jax corrections=); each lane gets its own material's corrections.
 """
 from typing import NamedTuple
 
@@ -30,9 +32,56 @@ def plan(mat):
     return M.plan(mat)
 
 
+class Lanes(NamedTuple):
+    """Corrections of a mixed-material batch: plans, the plans of several materials stacked (stack), and idx, each
+    lane's material index into them (an integer array of p's shape, or one that broadcasts to it)."""
+    plans: Plan
+    idx: object
+
+
+# pad values of the zero-weight terms that stack appends: weight 0, the eta scale and Barkas Z 1 (every term finite)
+_PAD = Plan(k_w=0.0, k_s=1.0, k_a=0.0, k_r=0.0, l_w=0.0, l_s=1.0, l_a=0.0, l_r=0.0, b_w=0.0, b_z=1.0, b_b=0.0, q_w=0.0,
+            q_e=0.0)
+
+
+def stack(plans):
+    """Plans of several materials (plan(mat) each, in the order of the material index) as one Plan whose arrays have a
+    leading material axis. Each material's shell and Barkas terms are padded to the largest count with terms of zero
+    weight, which add exactly zero, so a lane's bracket is its own material's. NumPy float64, as plan."""
+    plans = list(plans)
+    out = []
+    for f, pad in zip(Plan._fields, _PAD):
+        arrs = [np.asarray(getattr(pl, f), float) for pl in plans]
+        n = max(a.shape[0] for a in arrs)
+        out.append(np.stack([np.concatenate([a, np.full((n - a.shape[0],) + a.shape[1:], pad)]) for a in arrs]))
+    return Plan(*out)
+
+
 def cast(pl, dt):
-    """The plan with every array in dtype dt."""
+    """The plan (or Lanes) with every array in dtype dt (the material index of Lanes is kept)."""
+    if isinstance(pl, Lanes):
+        return Lanes(cast(pl.plans, dt), pl.idx)
     return Plan(*(jnp.asarray(v, dt) for v in pl))
+
+
+def _bracket_lanes(ln, p, cut, charge, mass):
+    """bracket per lane, each lane with the plan of its material (ln: Lanes)."""
+    dt = jnp.result_type(p)
+    p = jnp.asarray(p, dt)
+    shape = jnp.shape(p)
+    idx = jnp.broadcast_to(jnp.asarray(ln.idx), shape).reshape(-1)
+    pls = Plan(*(jnp.asarray(v, dt)[idx] for v in ln.plans))
+    lane = []                                    # per-lane arguments; Python scalars stay closed over, as in bracket
+    for v in (cut, charge, mass):
+        lane.append(v is not None and not isinstance(v, (int, float)))
+    flat = [jnp.broadcast_to(jnp.asarray(v, dt), shape).reshape(-1) for v, on in zip((cut, charge, mass), lane) if on]
+
+    def one(pl, p1, *rest):
+        rest = list(rest)
+        c, q, m = (rest.pop(0) if on else v for v, on in zip((cut, charge, mass), lane))
+        return bracket(pl, p1, c, q, m)
+
+    return jax.vmap(one)(pls, p.reshape(-1), *flat).reshape(shape)
 
 
 def _shell_sum(w, s, a, r, ba2, nodes):
@@ -108,7 +157,9 @@ def kokoulin(p, cut, mass=MMU):
 
 def bracket(pl, p, cut, charge=None, mass=MMU):
     """mucorr.bracket on the device: pl a plan (cast to the dtype of p here), p [MeV/c], cut [MeV] (min(cut, Tmax)
-    taken here), charge None (charge-odd terms left out) or scalar / array in units of e."""
+    taken here), charge None (charge-odd terms left out) or scalar / array in units of e. pl may be a Lanes."""
+    if isinstance(pl, Lanes):
+        return _bracket_lanes(pl, p, cut, charge, mass)
     dt = jnp.result_type(p)
     pl = cast(pl, dt)
     p = jnp.maximum(p, 1e-3)

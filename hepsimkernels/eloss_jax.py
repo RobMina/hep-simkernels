@@ -14,7 +14,8 @@ Same physics branches as eloss.py; the numpy module stays the default. How the e
 Materials: a Material (closed over, constants folded) or MatConsts (pytree of scalars or per-step arrays).
 delta_rate / delta_sum: delta electrons above a cut (eloss.delta_rate_per_mm, eloss.sample_deltas summed per track).
 corrections (opt-in, as eloss): dedx_restricted / sample_loss take corrections=True (Material) or a mucorr_jax plan
-(any materials; MatConsts callers pass the plan of the same material) and charge; delta_rate / delta_sum
+(any materials; MatConsts callers pass the plan of the same material, mixed-material MatConsts a mucorr_jax.Lanes)
+and charge; delta_rate / delta_sum
 take corrections=True for the radiative factor (mucorr_jax).
 sample_loss_rounds: the same sampler with its random rounds batched (no K-trip loop), paired to rounding.
 Precision: every kernel computes in the dtype of its inputs (precision.float_of; the device float inside a
@@ -116,7 +117,7 @@ _dedx_jit = jax.jit(_dedx)   # shared kernel: computes in the dtype of its input
 
 def _corr_plan(mat, corrections):
     """corrections -> plan or None: False/None -> None, True -> mucorr_jax.plan(mat) (a Material), a plan passes
-    through. A plan belongs to one material: mixed-material MatConsts (stack_consts) take no corrections."""
+    through. A plan belongs to one material; mixed-material MatConsts (stack_consts) take a mucorr_jax.Lanes."""
     if corrections is None or corrections is False:
         return None
     if corrections is True:
