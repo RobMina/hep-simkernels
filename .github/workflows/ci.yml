@@ -1,4 +1,11 @@
-# Unit tests on every push to main and every pull request (CPU JAX, float64 by default plus float32 subprocess tests).
+# Pull-request CI (every pull request and push to main): two test jobs, each under 15 minutes, and the citation check.
+# - current: Python 3.13 with the tested pins (ci/requirements.txt), the versions mu2e-fastsim runs;
+# - JAX floor: Python 3.10 with the floor pins (ci/requirements-floor.txt), the versions the DUNE fastsims run.
+# The full matrix (Python 3.10-3.14, the hep-simlib main canary) and the @pytest.mark.slow tier (--runslow) run nightly
+# (nightly.yml). pytest runs on the runner's 4 cores with pytest-xdist (--dist worksteal: idle workers take queued tests
+# from busy ones). JAX's persistent compilation cache (shared by the workers) is restored from main's last run of the
+# same job and saved by runs on main; JAX keys each entry by program, compile options and jax/jaxlib version, so an
+# older cache only supplies the programs that are still valid.
 name: ci
 on:
   push:
@@ -12,74 +19,58 @@ concurrency:
   cancel-in-progress: true
 jobs:
   pytest:
-    name: pytest (Python ${{ matrix.python-version }})
+    name: pytest (${{ matrix.name }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        include:
+          - name: Python 3.13
+            python: "3.13"
+            pins: ci/requirements.txt
+            cache: current
+          # The JAX floor of pyproject.toml (ci/requirements-floor.txt, also used as pip constraints, so pip fails if
+          # the two disagree) on the oldest Python. The floor is set by downstream pins (the DUNE fastsims run jax
+          # 0.6.2, the last release with Python 3.10 wheels): a failure here is fixed in the code or its tolerances,
+          # not by raising the floor.
+          - name: JAX floor, Python 3.10
+            python: "3.10"
+            pins: ci/requirements-floor.txt
+            cache: floor
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      JAX_PLATFORMS: cpu
+      JAX_COMPILATION_CACHE_DIR: ${{ github.workspace }}/.jax-cache
+      JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS: "0"
+      JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES: "0"
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
-          python-version: ${{ matrix.python-version }}
-      - name: Install (hep-simlib first, it is not on PyPI; the tested JAX/NumPy/SciPy from 3.12, NumPy only below)
+          python-version: ${{ matrix.python }}
+      - name: Install (the pins, then hep-simlib at the pin, then the package; pip check)
         run: |
-          case "${{ matrix.python-version }}" in 3.10|3.11) ;; *) python -m pip install -r ci/requirements.txt ;; esac
-          python -m pip install 'hep-simlib @ git+https://github.com/RobMina/hep-simlib.git@b5868350f789f49dfc174110e72d55a40758de67'
-          python -m pip install -e '.[test]'
-      - name: Test
-        env:
-          PYTHONDONTWRITEBYTECODE: "1"
-        run: python -m pytest -q -p no:cacheprovider --durations=0 --durations-min=0.5
-
-  floor:
-    # The JAX floor of pyproject.toml (ci/requirements-floor.txt, also used as pip constraints, so pip fails if the two
-    # disagree) on the oldest Python. The floor is set by downstream pins (the DUNE fastsims run jax 0.6.2, the last
-    # release with Python 3.10 wheels): a failure here is fixed in the code or its tolerances, not by raising the floor.
-    name: pytest (JAX floor, Python 3.10)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.10"
-      - name: Install (the floor versions, then hep-simlib at the pin, then the package)
-        run: |
-          python -m pip install -r ci/requirements-floor.txt
-          python -m pip install -c ci/requirements-floor.txt 'hep-simlib @ git+https://github.com/RobMina/hep-simlib.git@b5868350f789f49dfc174110e72d55a40758de67'
-          python -m pip install -c ci/requirements-floor.txt -e '.[jax,test]'
+          python -m pip install -r ${{ matrix.pins }} pytest-xdist==3.9.0
+          python -m pip install -c ${{ matrix.pins }} 'hep-simlib @ git+https://github.com/RobMina/hep-simlib.git@b5868350f789f49dfc174110e72d55a40758de67'
+          python -m pip install -c ${{ matrix.pins }} -e '.[jax,test]'
           python -m pip check
           python -c "import jax, numpy, scipy; print('jax', jax.__version__, 'numpy', numpy.__version__, 'scipy', scipy.__version__)"
-      - name: Test
-        env:
-          PYTHONDONTWRITEBYTECODE: "1"
-        run: python -m pytest -q -p no:cacheprovider --durations=0 --durations-min=0.5
-
-  simlib-main:
-    # Not required: the package against hep-simlib's main branch instead of the pin, so a hep-simlib change that
-    # breaks these kernels shows here before a project moves its pins (README, "hep-simlib pairing").
-    name: pytest (hep-simlib main, Python 3.12)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - name: Restore the JAX compilation cache
+        uses: actions/cache/restore@v4
         with:
-          python-version: "3.12"
-      - name: Install
-        run: |
-          python -m pip install -r ci/requirements.txt
-          python -m pip install 'hep-simlib @ git+https://github.com/RobMina/hep-simlib.git@main'
-          python -m pip install -e '.[test]'
-          python -c "import importlib.metadata as m; print('hep-simlib', m.distribution('hep-simlib').read_text('direct_url.json'))"
+          path: .jax-cache
+          key: jax-${{ matrix.cache }}-${{ hashFiles(matrix.pins) }}-${{ github.sha }}
+          restore-keys: |
+            jax-${{ matrix.cache }}-${{ hashFiles(matrix.pins) }}-
       - name: Test
-        env:
-          PYTHONDONTWRITEBYTECODE: "1"
-        run: python -m pytest -q -p no:cacheprovider --durations=0 --durations-min=0.5
+        run: python -m pytest -q -p no:cacheprovider -n 4 --dist worksteal --durations=0 --durations-min=1.0
+      - name: Save the JAX compilation cache (main only)
+        if: always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/cache/save@v4
+        with:
+          path: .jax-cache
+          key: jax-${{ matrix.cache }}-${{ hashFiles(matrix.pins) }}-${{ github.sha }}
 
   citation:
     name: citation metadata (CITATION.cff, .zenodo.json)

@@ -1,6 +1,6 @@
 """Test hooks: float64 device kernels (the suites check exact device-versus-NumPy parity, which holds in float64 only;
 float32 has its own subprocess tests), no GPU memory preallocation, JAX caches released per module,
-@pytest.mark.slow / weekly opt-in (--runslow, --runweekly), @pytest.mark.pr_params; and the example experiment's
+@pytest.mark.nightly / slow / weekly opt-in (--runnightly, --runslow, --runweekly), @pytest.mark.pr_params; and the example experiment's
 materials registered (example_materials)."""
 import gc
 import os
@@ -18,6 +18,8 @@ import example_materials  # noqa: E402,F401  (registers the example experiment's
 
 
 def pytest_addoption(parser):
+    parser.addoption("--runnightly", action="store_true", default=False,
+                     help="also run @pytest.mark.nightly tests (moved out of pull-request CI for time; nightly.yml)")
     parser.addoption("--runslow", action="store_true", default=False,
                      help="also run @pytest.mark.slow statistical validations (large samples, GB-scale memory)")
     parser.addoption("--runweekly", action="store_true", default=False,
@@ -25,6 +27,7 @@ def pytest_addoption(parser):
 
 
 def pytest_configure(config):
+    config.addinivalue_line("markers", "nightly: full test too long for pull-request CI; skipped unless --runnightly")
     config.addinivalue_line("markers", "slow: large-sample statistical validation; skipped unless --runslow")
     config.addinivalue_line("markers", "pr_params(*ids): parameter ids kept per PR; the other ids are slow")
     config.addinivalue_line("markers", "weekly: validation too long for the nightly run; skipped unless --runweekly")
@@ -40,14 +43,18 @@ def pytest_collection_modifyitems(config, items):
     selected = config.getoption("-m") or ""
     runslow = config.getoption("--runslow") or "slow" in selected
     runweekly = config.getoption("--runweekly") or "weekly" in selected
+    runnightly = config.getoption("--runnightly") or "nightly" in selected
     skip_slow = pytest.mark.skip(reason="slow validation: run with --runslow")
     skip_weekly = pytest.mark.skip(reason="weekly validation: run with --runweekly")
+    skip_nightly = pytest.mark.skip(reason="nightly test: run with --runnightly")
     for item in items:
         if "weekly" in item.keywords:
             if not runweekly:
                 item.add_marker(skip_weekly)
         elif "slow" in item.keywords and not runslow:
             item.add_marker(skip_slow)
+        elif "nightly" in item.keywords and not runnightly:
+            item.add_marker(skip_nightly)
 
 
 @pytest.fixture(autouse=True, scope="module")
