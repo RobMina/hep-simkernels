@@ -1,6 +1,6 @@
 # Unit tests on every push to main and every pull request (CPU JAX, float64 by default plus float32 subprocess tests).
-# The full-suite jobs take ~26-42 min on hosted runners (slowest: the JAX floor and Python 3.14); their limit is 75 min
-# so a slow runner finishes instead of being cancelled. A job that needs more is a reason to look at the suite.
+# The full-suite jobs take ~26-42 min on hosted runners, varying with the runner, and a slow runner has needed more
+# than 45 (cancelled at 93%); their limit is 75 min. A job that needs more is a reason to look at the suite.
 name: ci
 on:
   push:
