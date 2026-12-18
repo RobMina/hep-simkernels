@@ -20,9 +20,9 @@ lookups of the persistent cache, hits, misses (lookups that were not hits), writ
 seconds (a cache read included). Counts are process-wide: every compile inside the block counts (other threads'
 too), so create helper arrays and keys (jax.random.key(0) compiles a small program) before it. compile_logged()
 compiles one ahead-of-time program (jit(f).lower(...)) inside measure() and logs it. A second call of the same jitted
-function (or a second compile of the same lowering) in one process is served from memory and fires no cache event; a
-new jit wrapper of the same function looks the persistent cache up again. JAX looks the cache up even with no
-directory set: lookups and misses then equal the compiles, with no hit.
+function (or a second compile of the same lowering) in one process is served from memory and fires no cache event
+(measure() then counts no lookup and cache_hit is None); a new function object (a new lambda or partial) is looked up
+again. JAX looks the cache up even with no directory set: lookups and misses then equal the compiles, with no hit.
 """
 import os
 import re
@@ -123,8 +123,9 @@ def contents(path):
 
 
 def _reset_if_initialized_elsewhere(path):
-    """JAX sets its cache object up once, at the first compile with a directory set; a later directory change is
-    ignored unless the cache is reset. Reset it (warn if this JAX has no reset) when it is set up on another path."""
+    """JAX sets its cache object up once, at the first compile with a directory set (a compile with none leaves it
+    unset); a later directory change is ignored unless the cache is reset. Reset it (warn if this JAX has no reset)
+    when it is set up on another path."""
     try:
         from jax._src import compilation_cache as cc
     except ImportError:                                             # pragma: no cover
@@ -134,7 +135,7 @@ def _reset_if_initialized_elsewhere(path):
         if hasattr(cc, "reset_cache"):
             cc.reset_cache()
         else:                                                       # pragma: no cover
-            warnings.warn(f"compile cache already set up in {cur}; {path} takes effect in a new process")
+            warnings.warn(f"compile cache already set up ({cur}); {path} takes effect in a new process")
 
 
 def enable(directory, by_device=False):
@@ -149,11 +150,13 @@ def enable(directory, by_device=False):
     path.mkdir(parents=True, exist_ok=True)
     import jax
     jax.config.update("jax_compilation_cache_dir", str(path))
-    _reset_if_initialized_elsewhere(path)      # after the update: a compile in between sets the cache up on path
+    _reset_if_initialized_elsewhere(path)      # after the update: a reset before it would let a compile in between
+    #                                            set the cache up again on the old directory
     jax.config.update("jax_persistent_cache_min_compile_time_secs", 0.0)
     jax.config.update("jax_persistent_cache_min_entry_size_bytes", -1)
     n, b = contents(str(path))
-    _state.update(source="enable", at_enable=dict(dir=str(path), entries=n, bytes=b, state="warm" if n else "cold"))
+    with _lock:
+        _state.update(source="enable", at_enable=dict(dir=str(path), entries=n, bytes=b, state="warm" if n else "cold"))
     _listen()
     return str(path)
 
@@ -185,7 +188,7 @@ def snapshot():
     start: enable()'s count when the cache came from enable(), else now (call before the first compile)."""
     out = describe()
     n, b = contents(out["dir"])
-    at = _state["at_enable"] if out["source"] == "enable" else None
+    at = dict(_state["at_enable"]) if out["source"] == "enable" else None
     out.update(entries=n if out["dir"] else None, bytes=b if out["dir"] else None,
                state=None if not out["dir"] else (at["state"] if at else ("warm" if n else "cold")),
                at_enable=at)
@@ -210,9 +213,10 @@ def totals():
 def measure():
     """Compile accounting of a block: ``with measure() as m: ...`` fills m on exit with the block's lookups of the
     persistent cache, hits, misses (lookups - hits), writes (entries JAX went to write: none for a compile under its
-    min_compile_time_s; an entry another process wrote first counts but is not written again), compiles and compile_s (XLA compile steps and their seconds, a cache read included),
-    saved_s (JAX's figure: each hit's recorded compile time in whole seconds minus the read time, so <= 0 for
-    sub-second kernels) and cache_hit (at least one hit and no miss)."""
+    min_compile_time_s; an entry another process wrote first counts but is not written again), compiles and
+    compile_s (XLA compile steps and their seconds, a cache read included), saved_s (JAX's figure: each hit's
+    recorded compile time in whole seconds minus the read time, so <= 0 for sub-second kernels) and cache_hit (True:
+    at least one hit and no miss; False: a miss; None: no lookup, e.g. a program served from memory)."""
     _listen()
     with _lock:
         before = dict(_totals)
@@ -223,18 +227,18 @@ def measure():
         with _lock:
             d = {k: _totals[k] - before[k] for k in _totals}
         out.update(_derived(d))
-        out["cache_hit"] = out["hits"] > 0 and out["misses"] == 0
+        out["cache_hit"] = None if out["lookups"] == 0 else (out["hits"] > 0 and out["misses"] == 0)
 
 
 def compile_logged(lowered, log=None, **tags):
     """Compile an ahead-of-time program (``jax.jit(f).lower(...)``) under measure(); append to ``log`` (a list, if
-    given) one entry: the tags, compile_s (wall seconds of the compile or cache read), cache_hit (at least one hit
-    and no miss), hits and misses. Returns the compiled executable."""
+    given) one entry: the tags, compile_s (wall seconds of the compile or cache read), cache_hit (as in measure():
+    None when nothing was looked up), lookups, hits and misses. Returns the compiled executable."""
     import time
     t = time.perf_counter()
     with measure() as m:
         compiled = lowered.compile()
     if log is not None:
-        log.append(dict(tags, compile_s=time.perf_counter() - t, cache_hit=m["cache_hit"], hits=m["hits"],
-                        misses=m["misses"]))
+        log.append(dict(tags, compile_s=time.perf_counter() - t, cache_hit=m["cache_hit"],
+                        lookups=m["lookups"], hits=m["hits"], misses=m["misses"]))
     return compiled
