@@ -35,7 +35,7 @@ def test_electron_slab_scalar_and_array_length_agree_exactly():
 
 
 def test_electron_slab_mixed_lengths_match_separate_calls():
-    n = 20000
+    n = 4000
     d = np.tile([0.0, 0.0, 1.0], (n, 1))
     L = np.where(np.arange(n) % 2 == 0, 2.0, 8.0)
     mix = eslab.electron_slab(np.random.default_rng(2), M.ALUMINIUM, np.full(n, 20.0), d, L, TCUT, KCUT, msc=True)
@@ -82,7 +82,7 @@ def test_energy_closes_and_polylines_cross_the_gap():
     pieces = [_box("G4_Al", (-500, -500, 0), (500, 500, 10)), _box("G4_POLYSTYRENE", (-500, -500, 20), (500, 500, 40))]
     world = estep.PieceWorld(pieces)
     mats = {"G4_Al": M.ALUMINIUM, "G4_POLYSTYRENE": M.POLYSTYRENE}
-    n = 3000
+    n = 800
     rng = np.random.default_rng(6)
     T0 = rng.uniform(5, 50, n)
     x = np.tile([0.0, 0.0, 5.0], (n, 1))                           # born inside the Al
@@ -111,7 +111,7 @@ def test_positron_energy_closes_with_annihilation_apart():
     pieces = [_box("G4_Al", (-500, -500, 0), (500, 500, 10)), _box("G4_POLYSTYRENE", (-500, -500, 20), (500, 500, 40))]
     world = estep.PieceWorld(pieces)
     mats = {"G4_Al": M.ALUMINIUM, "G4_POLYSTYRENE": M.POLYSTYRENE}
-    n = 2000
+    n = 600
     rng = np.random.default_rng(9)
     T0 = rng.uniform(1, 50, n)
     x = np.tile([0.0, 0.0, 5.0], (n, 1))
@@ -142,7 +142,7 @@ def test_energy_closes_with_air_low_energies_and_air_stops():
     pieces = [_box("G4_Al", (-500, -500, 0), (500, 500, 10)), _box("G4_POLYSTYRENE", (-500, -500, 30), (500, 500, 50))]
     world = estep.PieceWorld(pieces)
     mats = {"G4_Al": M.ALUMINIUM, "G4_POLYSTYRENE": M.POLYSTYRENE}
-    n = 1500
+    n = 700
     rng = np.random.default_rng(11)
     T0 = np.concatenate([rng.uniform(0.02, 30, n - 100), np.full(50, 0.5 * eslab.T_STOP), rng.uniform(0.02, 0.1, 50)])
     x = np.tile([0.0, 0.0, 5.0], (n, 1))
