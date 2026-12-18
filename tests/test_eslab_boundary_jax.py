@@ -21,12 +21,13 @@ def _tables(n=N, **changes):
         return np.broadcast_to(np.asarray(value)[:, None] if np.ndim(value) else value, (n, SJ.NT)).copy()
 
     values = {name: grid(0.0) for name in SJ.Tables._fields}
-    values.update(lnt0=float(SJ._grid()[0][0]), dlnt=float(np.diff(SJ._grid()[0])[0]), ff_tmin=0.0,
+    values.update(lnt0=float(SJ._grid()[0][0]), dlnt=float(np.diff(SJ._grid()[0])[0]),
                   dedx=grid(0.5), lam1=grid(1e6), rng=grid(1e6), uc=grid(0.1), soft=grid(0.5),
-                  soft_all=grid(0.9), ue=grid(1.0), hard_cum=np.ones((n, 2, SJ.NT)),
-                  scr=np.full((n, 1, SJ.NT), 0.01), env=np.ones((n, 1, SJ.NT)),
+                  soft_all=grid(0.9), lna=grid(np.log(0.005)), gs_rej=np.ones((n, 31, 32)),
+                  gs_spl=np.tile([1.0, 0.0, 0.0, 0.0], (n, 31, 1)),
                   brem_cum=np.ones((n, 1, SJ.NT)), brem_x=np.full((n, SJ.NT, SJ.NX), 0.25),
-                  z=np.full((n, 1), 13.0), ffa=np.zeros((n, 1)), mott=np.zeros((n, 1, 5, 6)))
+                  z=np.full((n, 1), 13.0), ffa=np.zeros((n, 1)), mott=np.zeros((n, 1, 5, 6)),
+                  el_n=np.zeros((n, 1)), el_mass=np.ones((n, 1)), inva23=np.full(n, 0.1), radlen=np.full(n, 89.0))
     values.update({name: grid(value) for name, value in changes.items()})
     mc = SJ.eloss_jax.consts(M.BY_NAME["G4_Al"])
     mc = SJ.eloss_jax.MatConsts(*(np.full(n, v) for v in mc))
@@ -66,7 +67,7 @@ def _legs(st, B, positron=False, plan=None, soft=0.5):
     s1 = jax.random.uniform(ks[3], (n,), dt) * plan
     x1, d1 = _advance(st["x"], st["d"], p, q, B, s1)
     u = jnp.minimum(_expo(ks[4], n, dt) * -jnp.expm1(-plan * soft), SJ.emsc.U_MAX)
-    d2 = SJ._rotate_uz(d1, 1 - u, 2 * jnp.pi * jax.random.uniform(ks[5], (n,), dt))
+    d2 = SJ._rotate_u(d1, u, 2 * jnp.pi * jax.random.uniform(ks[5], (n,), dt))
     return p, q, s1, x1, d2, plan - s1
 
 

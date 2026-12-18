@@ -9,7 +9,7 @@ NumPy (the reference) and, where it runs on a device, in JAX with float32 and fl
 |---|---|---|
 | `eloss`, `eloss_jax` | muon restricted energy loss with fluctuations, delta rays, Birks, radiation length, Highland angle; a round-batched device sampler (`sample_loss_rounds`) and device delta-ray rate and per-track sum | G4MuBetheBlochModel, G4UniversalFluctuation / G4UrbanFluctuation, G4EmSaturation |
 | `eioni` | electron and positron ionisation with delta production | G4MollerBhabhaModel |
-| `emsc` | e+- multiple scattering (mixed class-II scheme on the screened-Rutherford cross section, Mott-corrected) | G4WentzelVIModel / G4GoudsmitSaundersonMscModel (EM option 4), G4ScreeningMottCrossSection |
+| `emsc`, `emsc_jax`, `emsc_vi`, `emsc_vi_jax` | e+- multiple scattering of EM option 4: up to 100 MeV a mixed class-II scheme on the Goudsmit-Saunderson cross section with its Mott correction (PWA rejection functions, scattering-power correction); above it Geant4's WentzelVI step (step limit, true/geometric path, soft + single scattering, lateral displacement) and single Coulomb scattering | G4GoudsmitSaundersonMscModel + G4GSMottCorrection (fUseSafetyPlus), G4WentzelVIModel, G4eCoulombScatteringModel, G4ScreeningMottCrossSection |
 | `ebrem` | bremsstrahlung with Seltzer-Berger tables and 2BS angles | G4SeltzerBergerModel, G4Generator2BS |
 | `ebrem_rel`, `ebrem_rel_jax` | e+- bremsstrahlung above 1 GeV with the LPM effect and Ter-Mikaelian suppression: DCS, restricted loss, cross sections, photon energy and angle (2BS or Tsai), and the eBrem process across the 1 GeV switch through `ebrem` | G4eBremsstrahlungRelModel, G4Generator2BS, G4ModifiedTsai |
 | `eannihil` | positron annihilation in flight and at rest | G4eeToTwoGammaModel, G4SimplePositronAtRestModel |
@@ -46,7 +46,7 @@ NumPy (the reference) and, where it runs on a device, in JAX with float32 and fl
 | `geometry.annulus_exit`, `geometry.annulus_exit_jax` | straight-ray exit from inside a finite annular slab (first outward face, rim or hole) | - |
 | `materials` | NIST materials with density-effect and fluctuation parameters; `register()` for an experiment's own | G4NistMaterialBuilder, G4DensityEffectData, G4IonisParamMat |
 
-Bundled data: compact copies of G4EMLOW 8.6.1 `brem_SB` and of the G4MottData coefficients, each checked against
+Bundled data: compact copies of G4EMLOW 8.6.1 `brem_SB` and `msc_GS/MottCor` and of the G4MottData coefficients, each checked against
 its manifest and content hash on load (through [hep-simlib](https://github.com/RobMina/hep-simlib)'s library store).
 The muonNuclear library is Geant4 output: a small copy (Al, Fe, Cu, Pb) ships for the tests, and the full one (every
 element of `materials.ELEMENTS`, both muon signs) is a release asset that `munuclear.library()` downloads once into

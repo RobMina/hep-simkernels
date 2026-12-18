@@ -22,7 +22,7 @@ from pathlib import Path
 import numpy as np
 from scipy import stats
 
-from hepsimkernels.slabcompare import cuts_from_log  # noqa: F401  (the couple-table reader lives there)
+from hepsimkernels.slabcompare import cuts_from_log, positron_cut_from_log  # noqa: F401  (couple-table readers)
 from hepsimkernels.slabcompare import theta as theta_of
 
 
@@ -33,7 +33,8 @@ def read_half(run: Path, case: dict, half: str) -> dict:
     parts, n_events, cuts = [], 0, set()
     for f in sorted(run.glob(f"{case['case']}_{half}_*.root")):
         tr = tables.read(f, names=("tracks",))["tracks"]
-        cuts.add(cuts_from_log(f.with_suffix(".log").read_text(), case["material"]))
+        log = f.with_suffix(".log").read_text()
+        cuts.add(cuts_from_log(log, case["material"]) + (positron_cut_from_log(log, case["material"]),))
         ev = tr["subrun"].astype(np.int64) * 10_000_000 + tr["event"].astype(np.int64)
         prim = tr["parent"] == 0
         if np.unique(ev[prim]).size != prim.sum():
@@ -63,30 +64,30 @@ def read_half(run: Path, case: dict, half: str) -> dict:
     cc = np.concatenate([p["child_creator"] for p in parts])
     cp = np.concatenate([p["child_pdg"] for p in parts])
     cT = np.concatenate([p["child_T"] for p in parts])
-    kcut, tcut = cuts.pop()
-    return {"n": n_events, "T": np.where(exited, Tend, 0.0), "trans": trans, "refl": refl, "stop": stop,
+    kcut, tcut, pcut = cuts.pop()
+    return {"n": n_events, "pcut": pcut, "T": np.where(exited, Tend, 0.0), "trans": trans, "refl": refl, "stop": stop,
             "annih": annih, "theta": theta, "r": r, "kcut": kcut, "tcut": tcut,
             "photons": cT[(cc == "eBrem") & (cp == 22)], "deltas": cT[(cc == "eIoni") & (cp == 11)]}
 
 
 def merge(a: dict, b: dict) -> dict:
-    out = {"n": a["n"] + b["n"], "kcut": a["kcut"], "tcut": a["tcut"]}
+    out = {"n": a["n"] + b["n"], "kcut": a["kcut"], "tcut": a["tcut"], "pcut": a["pcut"]}
     for k in ("T", "trans", "refl", "stop", "annih", "theta", "r", "photons", "deltas"):
         out[k] = np.concatenate([a[k], b[k]])
     return out
 
 
-def numpy_arm(case, n, tcut, kcut, seed):
+def numpy_arm(case, n, tcut, kcut, seed, pcut=None):
     from hepsimkernels import eslab, materials
     mat = materials.get(case["material"])
     r = eslab.electron_slab(np.random.default_rng(seed), mat, np.full(n, case["T_MeV"]), np.tile([0.0, 0.0, 1.0], (n, 1)),
-                            case["thickness_mm"], tcut, kcut, case["pdg"] == -11, msc=True, annihilation=True)
+                            case["thickness_mm"], tcut, kcut, case["pdg"] == -11, msc=True, annihilation=True, pcut=pcut)
     return {"n": n, "T": r.T, "trans": ~r.stopped & ~r.reflected, "refl": r.reflected,
             "stop": r.stopped & ~r.annihilated, "annih": r.annihilated, "theta": theta_of(r.direction),
             "r": np.hypot(r.position[:, 0], r.position[:, 1]), "photons": r.photons.energy, "deltas": r.deltas.energy}
 
 
-def device_arm(case, n, tcut, kcut, seed, dtype):
+def device_arm(case, n, tcut, kcut, seed, dtype, pcut=None):
     import jax
     import jax.numpy as jnp
     from hepsimkernels import eslab_jax, materials
@@ -94,7 +95,7 @@ def device_arm(case, n, tcut, kcut, seed, dtype):
     T = jnp.full(n, case["T_MeV"], dtype)
     d = jnp.tile(jnp.asarray([0.0, 0.0, 1.0], dtype), (n, 1))
     r = eslab_jax.electron_slab(jax.random.key(seed), mat, T, d, case["thickness_mm"], tcut, kcut, case["pdg"] == -11,
-                                msc=True, annihilation=True)
+                                msc=True, annihilation=True, pcut=pcut)
     g = {k: np.asarray(getattr(r, k), np.float64) for k in ("T", "direction", "position")}
     st, rf, an = (np.asarray(getattr(r, k), bool) for k in ("stopped", "reflected", "annihilated"))
     return {"n": n, "T": g["T"], "trans": ~st & ~rf, "refl": rf, "stop": st & ~an, "annih": an,
@@ -232,17 +233,18 @@ def main(argv=None) -> int:
         A, B = read_half(a.run, case, "A"), read_half(a.run, case, "B")
         G = merge(A, B)
         tcut, kcut = G["tcut"], G["kcut"]
-        c = {"events_g4": [A["n"], B["n"]], "tcut_MeV": tcut, "kcut_MeV": kcut, "arms": {}}
+        c = {"events_g4": [A["n"], B["n"]], "tcut_MeV": tcut, "kcut_MeV": kcut, "pcut_MeV": G["pcut"], "arms": {}}
         if "null" in arms:
             c["arms"]["null"] = compare(A, B, case, nbins, spectra=True)
         if "numpy" in arms:
             t0 = time.time()
-            c["arms"]["numpy"] = compare(G, numpy_arm(case, G["n"], tcut, kcut, 7919 + ci), case, nbins, spectra=True)
+            arm = numpy_arm(case, G["n"], tcut, kcut, 7919 + ci, G["pcut"])
+            c["arms"]["numpy"] = compare(G, arm, case, nbins, spectra=True)
             rec["timing_s"][f"{name}/numpy"] = time.time() - t0
         if "device" in arms:
             nd = min(G["n"], dev_max)
             t0 = time.time()
-            arm = device_arm(case, nd, tcut, kcut, 104729 + ci + (0 if dt == np.float64 else 50), dt)
+            arm = device_arm(case, nd, tcut, kcut, 104729 + ci + (0 if dt == np.float64 else 50), dt, G["pcut"])
             rec["timing_s"][f"{name}/device_{dt.name}"] = time.time() - t0
             c["arms"][f"device_{dt.name}"] = compare(G, arm, case, nbins, spectra=False)
         rec["cases"][name] = c

@@ -1,5 +1,5 @@
-"""Unit tests: the JAX twin of emsc against the NumPy reference: the boundary u_c, the soft and hard cross sections
-(float64, to rounding), the soft and hard samplers (KS), deflections from u in float32, a compound material."""
+"""Unit tests: the JAX twins of emsc (GS class II) and emsc_vi (WentzelVI step) against the NumPy references: tables and
+closed forms in float64, samplers by KS, float32 lanes and small angles."""
 import sys
 from pathlib import Path
 
@@ -16,11 +16,14 @@ import jax.numpy as jnp                                                    # noq
 jax.config.update("jax_enable_x64", True)
 from hepsimkernels import emsc as E                                        # noqa: E402
 from hepsimkernels import emsc_jax as EJ                                   # noqa: E402
+from hepsimkernels import emsc_vi as V                                     # noqa: E402
+from hepsimkernels import emsc_vi_jax as VJ                                # noqa: E402
+from hepsimkernels import eslab_jax as SJ                                  # noqa: E402
 from hepsimkernels import materials as M                                   # noqa: E402
 
-MATS = [M.ALUMINIUM, M.COPPER, M.POLYSTYRENE]
+MATS = [M.ALUMINIUM, M.TUNGSTEN, M.POLYSTYRENE]
 TCUT = 0.2
-T = np.geomspace(1e-3, 1e3, 61)
+T = np.geomspace(1e-3, 100.0, 41)
 
 
 @pytest.fixture(scope="module")
@@ -36,74 +39,163 @@ def _lanes(i, positron, t=T):
 @pytest.mark.parametrize("i", range(len(MATS)))
 def test_tables_match_the_reference(tab, i, positron):
     m, p, t = _lanes(i, positron)
+    mat = MATS[i]
     uc = np.asarray(EJ.u_cut(tab, m, p, t))
-    np.testing.assert_allclose(uc, E.u_cut(MATS[i], T, TCUT, positron), rtol=1e-9)
-    uc2 = np.asarray(EJ.u_cut(tab, m, p, t, max_hard_path=0.5))
-    np.testing.assert_allclose(uc2, E.u_cut(MATS[i], T, TCUT, positron, max_hard_path=0.5), rtol=1e-9)
-    s1 = np.asarray(EJ.soft_transport_xsec(tab, m, p, t, jnp.asarray(uc)))
-    np.testing.assert_allclose(s1, E.soft_transport_xsec(MATS[i], T, uc, TCUT, positron), rtol=1e-9)
-    h = np.asarray(EJ.hard_xsec(tab, m, p, t, jnp.asarray(uc)))
-    np.testing.assert_allclose(h, E.hard_xsec(MATS[i], T, uc, TCUT, positron), rtol=1e-9)
+    np.testing.assert_allclose(uc, E.u_cut(mat, T, TCUT, positron), rtol=1e-9)
+    np.testing.assert_allclose(EJ.soft_transport_xsec(tab, m, p, t, jnp.asarray(uc)),
+                               E.transport_xsec(mat, T, uc, TCUT, positron), rtol=3e-3)
+    np.testing.assert_allclose(EJ.hard_xsec(tab, m, p, t, jnp.asarray(uc)),
+                               E.hard_xsec(mat, T, uc, TCUT, positron), rtol=3e-3)
+    for u in (1e-6, 0.01, 0.4, 1.9):
+        np.testing.assert_allclose(EJ.rejection(tab, m, p, t, jnp.full(T.size, u)),
+                                   E.gs_rejection(mat, T, np.full(T.size, u), positron), rtol=1e-9, atol=1e-12)
+    i_, w_ = EJ.gs_node(t)
+    ir, wr = E.gs_node(T)
+    assert np.array_equal(np.asarray(i_), ir) and np.allclose(np.asarray(w_), wr, atol=1e-9)
 
 
 @pytest.mark.parametrize("positron", [False, True])
-@pytest.mark.parametrize("i,t0", [(0, 1.0), (1, 30.0), (2, 300.0)])
-def test_samplers_match_the_reference(tab, i, t0, positron):
-    n = 20000
-    tt = np.full(n, t0)
-    uc = E.u_cut(MATS[i], tt, TCUT, positron)
-    m, p, tj = _lanes(i, positron, tt)
-    rng = np.random.default_rng(5)
-    soft_ref = E.sample_soft(rng, MATS[i], tt, 2.0, uc, TCUT, positron)
-    soft = np.asarray(EJ.sample_soft(jax.random.PRNGKey(1), tab, m, p, tj, jnp.full(n, 2.0), jnp.asarray(uc)))
-    assert stats.ks_2samp(soft, soft_ref).pvalue > 1e-3
-    u_ref, acc_ref = E.sample_hard(rng, MATS[i], tt, uc, TCUT, positron)
-    u, acc = (np.asarray(x) for x in EJ.sample_hard(jax.random.PRNGKey(2), tab, m, p, tj, jnp.asarray(uc)))
-    assert abs(acc.mean() - acc_ref.mean()) < 5 * np.sqrt(acc_ref.mean() * (1 - acc_ref.mean()) * 2 / n) + 1e-3
-    assert stats.ks_2samp(np.log(u[acc]), np.log(u_ref[acc_ref])).pvalue > 1e-3
+@pytest.mark.parametrize("t0", [0.05, 5.0])
+def test_samplers_match_the_reference(tab, t0, positron):
+    n = 100_000
+    m, p, t = _lanes(1, positron, np.full(n, t0))
+    uc = EJ.u_cut(tab, m, p, t)
+    u, acc = EJ.sample_hard(jax.random.PRNGKey(1), tab, m, p, t, uc)
+    ur, ar = E.sample_hard(np.random.default_rng(1), MATS[1], np.full(n, t0), np.asarray(uc), TCUT, positron)
+    assert abs(float(acc.mean()) - ar.mean()) < 5 * np.sqrt(ar.mean() * (1 - ar.mean()) / n)
+    assert stats.ks_2samp(np.asarray(u)[np.asarray(acc)], ur[ar]).pvalue > 1e-3
+    us = EJ.sample_soft(jax.random.PRNGKey(2), tab, m, p, t, jnp.full(n, 0.01), uc)
+    usr = E.sample_soft(np.random.default_rng(2), MATS[1], np.full(n, t0), 0.01, np.asarray(uc), TCUT, positron)
+    assert stats.ks_2samp(np.asarray(us), usr).pvalue > 1e-3
 
 
 def test_deflect_keeps_small_angles_in_float32():
-    d = jnp.tile(jnp.array([0.0, 0.0, 1.0], jnp.float32), (1000, 1))
-    u = jnp.full(1000, 1e-9, jnp.float32)                    # theta ~ 4.5e-5 rad: cos rounds to 1 in float32
+    d = jnp.tile(jnp.array([0.0, 0.0, 1.0], jnp.float32), (4, 1))
+    u = jnp.array([1e-10, 1e-8, 1e-6, 1e-3], jnp.float32)
     out = EJ.deflect(jax.random.PRNGKey(0), d, u)
-    assert out.dtype == jnp.float32
-    sin = np.hypot(np.asarray(out)[:, 0], np.asarray(out)[:, 1])
-    np.testing.assert_allclose(sin, np.sqrt(1e-9 * (2 - 1e-9)), rtol=1e-3)
+    sint = np.hypot(np.asarray(out[:, 0], float), np.asarray(out[:, 1], float))
+    np.testing.assert_allclose(sint, np.sqrt(np.asarray(u, float) * (2 - np.asarray(u, float))), rtol=1e-5)
 
 
 @pytest.mark.parametrize("positron", [False, True])
 def test_float32_lanes(tab, positron):
-    t32 = EJ.table(MATS, TCUT, dtype=np.float32)
-    m, p, t = jnp.full(T.size, 2), jnp.full(T.size, positron), jnp.asarray(T, jnp.float32)
-    uc = EJ.u_cut(t32, m, p, t)
-    s1 = EJ.soft_transport_xsec(t32, m, p, t, uc)
-    h = EJ.hard_xsec(t32, m, p, t, uc)
-    assert uc.dtype == jnp.float32 and s1.dtype == jnp.float32 and h.dtype == jnp.float32
-    # below the cut (T <= tcut) the electron term must survive in float32 (no 0/0 in the largest angle)
-    ref = E.soft_transport_xsec(M.POLYSTYRENE, T, np.asarray(uc, float), TCUT, positron)
-    np.testing.assert_allclose(np.asarray(s1), ref, rtol=2e-4)
-    np.testing.assert_allclose(np.asarray(h), E.hard_xsec(M.POLYSTYRENE, T, np.asarray(uc, float), TCUT, positron),
-                               rtol=2e-4)
+    t32 = jnp.asarray(T, jnp.float32)
+    m, p, _ = _lanes(0, positron)
+    t32tab = EJ.table(MATS, TCUT, dtype=np.float32)
+    uc = EJ.u_cut(t32tab, m, p, t32)
+    assert uc.dtype == jnp.float32
+    np.testing.assert_allclose(uc, E.u_cut(MATS[0], T, TCUT, positron), rtol=2e-4)
+    np.testing.assert_allclose(EJ.hard_xsec(t32tab, m, p, t32, uc),
+                               E.hard_xsec(MATS[0], T, np.asarray(uc, float), TCUT, positron), rtol=5e-3)
 
 
-def test_g_has_no_float32_cancellation():
-    # ln(1 + x) - x / (1 + x) cancels near the old series cutoff x = 1e-3 (CI saw 1.6e-3 relative on the cross sections)
-    x = np.geomspace(1e-6, 1e3, 2001)
-    g32 = np.asarray(EJ._g(jnp.asarray(x, jnp.float32)), np.float64)
-    g64 = np.asarray(EJ._g(jnp.asarray(x, jnp.float64)))
-    np.testing.assert_allclose(g64, E._g(x), rtol=1e-12)
-    np.testing.assert_allclose(g32, E._g(x), rtol=2e-6)
+# --- WentzelVI twin ---------------------------------------------------------------------------------------------------
+
+def _vitab(mat, dt=np.float64):
+    tb = SJ.build_tables(mat, 0.6, 0.02)
+    return SJ.Tables(*(jnp.asarray(v, dt) for v in tb))
 
 
 @pytest.mark.parametrize("positron", [False, True])
-def test_u_electron_float32_has_no_cancellation(positron):
-    # 1 - cos with cos ~ 1 - 1e-6 lost up to 12 % in float32 above ~100 MeV (CI: 1.6e-3 on the soft cross section)
-    T = np.geomspace(1e-3, 1e5, 241)
-    ref = E.u_electron(T, TCUT, positron)
-    u32 = np.asarray(EJ.u_electron(jnp.asarray(T, jnp.float32), TCUT, jnp.full(T.size, positron)), np.float64)
-    u64 = np.asarray(EJ.u_electron(jnp.asarray(T, jnp.float64), TCUT, jnp.full(T.size, positron)))
-    np.testing.assert_allclose(u64, ref, rtol=1e-12)
-    # float32 inputs (T rounded to 6e-8) and a dozen operations: well within 1e-5; the float64 reference itself
-    # cancels to ~1e-16 / u, below 3e-10 here
-    np.testing.assert_allclose(u32, ref, rtol=1e-5)
+@pytest.mark.parametrize("mat", [M.ALUMINIUM, M.BY_NAME["G4_MYLAR"]])
+def test_vi_closed_forms_match_numpy(mat, positron):
+    Tv = np.geomspace(101.0, 900.0, 17)
+    k = V.Kin(mat, Tv, 0.6, positron)
+    kj = VJ.kin(_vitab(mat), jnp.asarray(Tv), 0.6, positron)
+    np.testing.assert_allclose(kj["u_nuc"], k.u_nuc, rtol=1e-12)
+    np.testing.assert_allclose(kj["u_el"], k.u_el, rtol=1e-9)
+    np.testing.assert_allclose(VJ.transport_xsec(kj, kj["u_nuc"]), V.transport_xsec(k, k.u_nuc), rtol=1e-9)
+    np.testing.assert_allclose(VJ.transport_xsec(kj, kj["u_nuc"], electrons=False), 1.0 / V.lambda_eff(k), rtol=1e-9)
+    u1 = 0.1 * k.u_nuc
+    cum, prob = VJ.single_rates(kj, jnp.asarray(u1))
+    cr, pr = V.single_rates(k, u1)
+    np.testing.assert_allclose(np.stack(cum), cr, rtol=1e-9)
+    np.testing.assert_allclose(np.stack(prob), pr, rtol=1e-9, atol=1e-15)
+    np.testing.assert_allclose(np.stack(VJ.coulomb_xsec(kj)[0]), V.coulomb_xsec(k)[0], rtol=1e-9)
+
+
+def test_vi_step_and_path_conversion_match_numpy():
+    mat = M.ALUMINIUM
+    tb = SJ.build_tables(mat, 0.6, 0.02)
+    tj = _vitab(mat)
+    n = 9
+    Tv = np.geomspace(110.0, 800.0, n)
+    phys = np.geomspace(1e-5, 30.0, n)
+    rng_mm = np.interp(np.log(Tv), tb.lnt0 + tb.dlnt * np.arange(SJ.NT), tb.rng)
+    pres = np.full(n, 0.5)
+    k = V.Kin(mat, Tv, 0.6)
+    energy_of = lambda r: np.asarray(VJ.inverse_range(tj, jnp.asarray(r, jnp.float64)))   # noqa: E731
+    st = V.step_limit(k, phys, rng_mm, pres, float(tb.radlen), energy_of)
+    sj = VJ.step_limit(tj, jnp.asarray(Tv), 0.6, False, jnp.asarray(phys), jnp.asarray(rng_mm), jnp.asarray(pres))
+    np.testing.assert_allclose(sj["t"], st.t, rtol=1e-9)
+    np.testing.assert_allclose(sj["z"], st.z, rtol=1e-9)
+    g = 0.5 * st.z
+    V.true_length(st, g, phys, energy_of)
+    sj = VJ.true_length(tj, sj, jnp.asarray(g), jnp.asarray(phys), 0.6, False)
+    for a, b in ((sj["t"], st.t), (sj["u_min"], st.u_min), (sj["xtsec"], st.xtsec)):
+        np.testing.assert_allclose(a, b, rtol=1e-9, atol=1e-300)
+    assert np.array_equal(np.asarray(sj["single"]), st.single)
+
+
+def test_vi_effective_energy_branches_match_numpy():
+    # tungsten lanes whose range is below the safety take t = range > 0.1 lambda_eff (big branch); g = z / 2 then
+    # stays above 0.1 lambda (medium branch); the other lanes are boundary- or phys-limited
+    mat = M.TUNGSTEN
+    tb = SJ.build_tables(mat, 0.6, 0.02)
+    tj = _vitab(mat)
+    Tv = np.array([110.0, 130.0, 150.0, 300.0, 110.0, 400.0])
+    rng_mm = np.interp(np.log(Tv), tb.lnt0 + tb.dlnt * np.arange(SJ.NT), tb.rng)
+    phys = np.array([1e4, 1e4, 1e4, 1e4, 3.0, 1e4])
+    pres = np.array([1e4, 1e4, 1e4, 0.5, 0.5, 0.5])
+    k = V.Kin(mat, Tv, 0.6)
+    energy_of = lambda r: np.asarray(VJ.inverse_range(tj, jnp.asarray(r, jnp.float64)))   # noqa: E731
+    st = V.step_limit(k, phys, rng_mm, pres, float(tb.radlen), energy_of)
+    sj = VJ.step_limit(tj, jnp.asarray(Tv), 0.6, False, jnp.asarray(phys), jnp.asarray(rng_mm), jnp.asarray(pres))
+    assert (st.kin.T < Tv).sum() >= 2                                    # the big branch is taken
+    for a, b in ((sj["t"], st.t), (sj["z"], st.z), (sj["teff"], st.kin.T), (sj["lam"], st.lam)):
+        np.testing.assert_allclose(a, b, rtol=1e-9)
+    g = 0.5 * st.z
+    V.true_length(st, g, phys, energy_of)
+    sj = VJ.true_length(tj, sj, jnp.asarray(g), jnp.asarray(phys), 0.6, False)
+    for a, b in ((sj["t"], st.t), (sj["u_min"], st.u_min), (sj["xtsec"], st.xtsec), (sj["teff"], st.kin.T)):
+        np.testing.assert_allclose(a, b, rtol=1e-9, atol=1e-300)
+    assert np.array_equal(np.asarray(sj["single"]), st.single)
+
+
+def test_inverse_range_inverts_the_range_table():
+    tj = _vitab(M.TUNGSTEN)
+    lnt = float(tj.lnt0) + float(tj.dlnt) * np.arange(SJ.NT)
+    Tq = np.geomspace(0.01, 900.0, 50)
+    R = np.interp(np.log(Tq), lnt, np.asarray(tj.rng))
+    np.testing.assert_allclose(VJ.inverse_range(tj, jnp.asarray(R)), Tq, rtol=1e-6)
+
+
+@pytest.mark.parametrize("dt", [np.float64, np.float32])
+def test_vi_sample_scattering_matches_numpy(dt):
+    mat = M.TUNGSTEN
+    n, Tv, t = 100_000, 200.0, 2.0
+    tj = _vitab(mat, dt)
+    k = V.Kin(mat, np.full(n, Tv), 0.6)
+    energy_of = lambda r: np.full(np.shape(r), Tv)                     # noqa: E731
+    st = V.step_limit(k, np.full(n, t), np.full(n, 500.0), np.full(n, 10.0), 3.5, energy_of)
+    V.true_length(st, st.z, np.full(n, t), energy_of)
+    dn, disp = V.sample_scattering(np.random.default_rng(3), st, np.tile([0.0, 0.0, 1.0], (n, 1)))
+    Tj = jnp.full(n, Tv, dt)
+    sj = VJ.step_limit(tj, Tj, 0.6, False, jnp.full(n, t, dt), jnp.full(n, 500.0, dt), jnp.full(n, 10.0, dt))
+    sj = VJ.true_length(tj, sj, sj["z"], jnp.full(n, t, dt), 0.6, False)
+    dj, dispj = VJ.sample_scattering(jax.random.PRNGKey(3), tj, sj, jnp.tile(jnp.array([0.0, 0.0, 1.0], dt), (n, 1)),
+                                     0.6, False, jnp.ones(n, bool))
+    assert dj.dtype == dt
+    th, thj = np.arccos(np.clip(dn[:, 2], -1, 1)), np.hypot(*np.asarray(dj[:, :2], float).T)
+    assert stats.ks_2samp(np.hypot(*dn[:, :2].T), thj).pvalue > 1e-3
+    r, rj = np.hypot(*disp[:, :2].T), np.hypot(*np.asarray(dispj[:, :2], float).T)
+    assert stats.ks_2samp(r, rj).pvalue > 1e-3
+    assert np.isfinite(th).all()
+
+
+def test_u_electron_float32_has_no_cancellation():
+    Tv = np.geomspace(100.0, 1e3, 20)
+    for positron in (False, True):
+        ref = E.u_electron(Tv, 0.6, positron)
+        got = np.asarray(VJ.u_electron(jnp.asarray(Tv, jnp.float32), 0.6, positron), float)
+        np.testing.assert_allclose(got, ref, rtol=1e-4)
