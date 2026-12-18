@@ -10,7 +10,8 @@
 // Physics list (default QGSP_BERT) at its default production cuts; every secondary is killed at birth, so the primary's
 // loss is unchanged and delta rays are not followed. muhad_disp=1: G4EmParameters::SetMuHadLateralDisplacement(true)
 // before the physics is built (multiple-scattering lateral displacement for muons and hadrons, off in EM option 0; on
-// in Mu2e Offline's Mu2eG4 prolog.fcl, setMuHadLateralDisplacement).
+// in Mu2e Offline's Mu2eG4 prolog.fcl, setMuHadLateralDisplacement). max_step_mm > 0 (diagnostic, off by default): a
+// G4UserLimits step limit in the iron plates (with G4StepLimiterPhysics).
 // Per primary, OUT.bin holds NFIELD doubles (little-endian, in this order):
 //   q, end_type (0 stopped, 1 left through the back face, 2 the front face, 3 a side face, 4 ended otherwise, e.g. a
 //   decay in flight), end x y z [mm], end px py pz [MeV/c] (zero when stopped), end kinetic energy [MeV], path length
@@ -48,10 +49,12 @@
 #include "G4ProductionCutsTable.hh"
 #include "G4RunManager.hh"
 #include "G4Step.hh"
+#include "G4StepLimiterPhysics.hh"
 #include "G4SystemOfUnits.hh"
 #include "G4Track.hh"
 #include "G4TransportationManager.hh"
 #include "G4UserEventAction.hh"
+#include "G4UserLimits.hh"
 #include "G4UserStackingAction.hh"
 #include "G4UserSteppingAction.hh"
 #include "G4UserTrackingAction.hh"
@@ -72,6 +75,7 @@ struct Config {
   double slab = 40.0, scint = 10.0, air = 25.0;
   long events = 1000, seed = 1;
   int muhadDisp = 0;
+  double maxStep = 0;  // max_step_mm > 0: a step limit in the iron plates (diagnostic; off by default)
 };
 
 Config gConfig;
@@ -157,6 +161,7 @@ class Detector : public G4VUserDetectorConstruction {
       } else {
         if (b - a != lastT) {  // one logical volume per plate thickness
           plateLV = new G4LogicalVolume(new G4Box("plate", hw, hw, 0.5 * (b - a)), fe, "plate");
+          if (gConfig.maxStep > 0) plateLV->SetUserLimits(new G4UserLimits(gConfig.maxStep * mm));
           lastT = b - a;
         }
         lv = plateLV;
@@ -303,6 +308,7 @@ void parse(int argc, char** argv) {
     else if (k == "events") gConfig.events = std::stol(v);
     else if (k == "seed") gConfig.seed = std::stol(v);
     else if (k == "muhad_disp") gConfig.muhadDisp = std::stoi(v);
+    else if (k == "max_step_mm") gConfig.maxStep = std::stod(v);
     else throw std::runtime_error("unknown key " + k);
   }
   if (gConfig.out.empty()) throw std::runtime_error("out= is required");
@@ -310,6 +316,7 @@ void parse(int argc, char** argv) {
   if (gConfig.particle != "mu-" && gConfig.particle != "mu+") throw std::runtime_error("particle must be mu- or mu+");
   if (!(gConfig.front < gConfig.gunZ && gConfig.gunZ < 0)) throw std::runtime_error("need front < gun_z < 0");
   if (gConfig.muhadDisp != 0 && gConfig.muhadDisp != 1) throw std::runtime_error("muhad_disp must be 0 or 1");
+  if (!(gConfig.maxStep >= 0)) throw std::runtime_error("max_step_mm must be >= 0");
 }
 
 std::string js(const std::string& s) { return "\"" + s + "\""; }
@@ -345,6 +352,7 @@ int main(int argc, char** argv) {
   G4PhysListFactory factory;
   G4VModularPhysicsList* pl = factory.GetReferencePhysList(gConfig.physics);
   if (!pl) return 3;
+  if (gConfig.maxStep > 0) pl->RegisterPhysics(new G4StepLimiterPhysics());
   rm->SetUserInitialization(pl);
   if (gConfig.muhadDisp) G4EmParameters::Instance()->SetMuHadLateralDisplacement(true);
   Record rec;
@@ -372,7 +380,8 @@ int main(int argc, char** argv) {
     << gConfig.gunZ << ", \"front_mm\": " << gConfig.front << ", \"halfwidth_mm\": " << gConfig.halfwidth
     << ", \"plates\": " << js(gConfig.plates) << ", \"slab_mm\": " << gConfig.slab << ", \"scint_mm\": "
     << gConfig.scint << ", \"air_mm\": " << gConfig.air << ", \"events\": " << gConfig.events << ", \"seed\": "
-    << gConfig.seed << ", \"muhad_disp\": " << gConfig.muhadDisp << ", \"muhad_lateral_displacement\": "
+    << gConfig.seed << ", \"muhad_disp\": " << gConfig.muhadDisp << ", \"max_step_mm\": " << gConfig.maxStep
+    << ", \"muhad_lateral_displacement\": "
     << (G4EmParameters::Instance()->MuHadLateralDisplacement() ? "true" : "false") << "},\n \"z_end_mm\": " << gZend << ", \"n_layers\": " << gLayers.size()
     << ",\n \"fields\": " << NFIELD << ",\n \"materials\": [";
   const char* names[] = {"G4_Fe", "G4_PLASTIC_SC_VINYLTOLUENE", "G4_AIR", "G4_STAINLESS-STEEL"};
