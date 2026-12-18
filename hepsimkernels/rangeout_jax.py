@@ -9,8 +9,10 @@ at m_stop = m_in + R rho / 10; a track that never stops gets m_stop = m + R_c(T_
 range in the material of its last element). Optionally the material path before a gate path parameter t_gate.
 
 The range tables share their T grid: R_c(T) is linear in T between grid points, T_c(R) its inverse, searched in one
-flattened array with the codes offset by 1e15 (RangeTables.flat): the same arithmetic as the NumPy tables, so the
-results agree with them to the rounding of fused multiply-adds.
+flattened array with code c offset by c x code_offset (RangeTables.flat). The default offset is the smallest power of
+two above twice the largest range, so R + offset keeps R to ~1e-16 of the table span and the search finds R's own
+bin. A caller that must reproduce tables built with a larger offset passes it (a 1e15 offset rounds R + offset to
+0.125-0.25 and may pick a neighbouring bin within that distance of a grid point).
 """
 from typing import NamedTuple
 
@@ -21,24 +23,26 @@ import jax.numpy as jnp
 
 jax.config.update("jax_enable_x64", True)
 
-CODE_OFFSET = 1e15     # per-code offset of the flattened range array (the inverse search)
 
 
 class RangeTables(NamedTuple):
     tg: object         # [G] kinetic-energy grid (MeV), shared
     rg: object         # [M, G] CSDA range (mm), made non-decreasing
-    flat: object       # [M G] rg + CODE_OFFSET x code, flattened (sorted: one search for every code)
-    off: object        # [M] CODE_OFFSET x code
+    flat: object       # [M G] rg + code_offset x code, flattened (sorted: one search for every code)
+    off: object        # [M] code_offset x code
 
 
-def tables(tabs):
-    """RangeTables of [(T grid, range)] per material code (the grids must agree)."""
+def tables(tabs, code_offset=None):
+    """RangeTables of [(T grid, range)] per material code (the grids must agree). code_offset: the per-code offset of
+    the inverse search (None: the smallest power of two above twice the largest range)."""
     tg = np.asarray(tabs[0][0], np.float64)
     for t, _ in tabs:
         if len(t) != len(tg) or not np.allclose(t, tg):
             raise ValueError("range tables on different T grids")
     rg = np.maximum.accumulate(np.stack([np.asarray(r, np.float64) for _, r in tabs]), axis=1)
-    off = CODE_OFFSET * np.arange(len(tabs))
+    if code_offset is None:
+        code_offset = 2.0 ** np.ceil(np.log2(max(2.0 * float(rg.max(initial=0.0)), 1.0)))
+    off = float(code_offset) * np.arange(len(tabs))
     return RangeTables(tg, rg, (rg + off[:, None]).ravel(), off)
 
 
