@@ -259,8 +259,9 @@ from hepsimkernels.device import compile_cache
 mode = sys.argv[2]
 path = compile_cache.enable(sys.argv[1], by_device=(mode == "by_device")) if mode != "env" else None
 start = compile_cache.snapshot()
+x = jnp.arange(19.0)                                   # helper arrays before the measured block
 with compile_cache.measure() as m:
-    jax.jit(lambda x: jnp.cos(x) * 2.0 - x.sum())(jnp.arange(19.0)).block_until_ready()
+    jax.jit(lambda v: jnp.cos(v) * 2.0 - v.sum())(x).block_until_ready()
 print(json.dumps({"path": path, "start": start, "m": m, "sub": compile_cache.device_subdir()}))
 """
 
@@ -290,7 +291,8 @@ def test_compile_cache_cold_then_warm_accounting(tmp_path):
 def test_compile_cache_by_device_subdirectory(tmp_path):
     r = _account(tmp_path / "cache", "by_device")
     assert r["path"] == str((tmp_path / "cache").resolve() / r["sub"])
-    assert r["sub"].startswith(jax.default_backend() + "-") and f"-jax{compile_cache._safe(jax.__version__)}-" in r["sub"]
+    assert r["sub"].startswith(jax.default_backend() + "-")
+    assert f"-jax{compile_cache._safe(jax.__version__)}-" in r["sub"]
     assert r["start"]["state"] == "cold" and r["m"]["misses"] >= 1
 
 
@@ -305,8 +307,9 @@ MOVE = """
 import json, sys
 import jax, jax.numpy as jnp
 from hepsimkernels.device import compile_cache
-compile_cache.enable(sys.argv[1])
-jax.jit(lambda x: jnp.sin(x) + 1.0)(jnp.arange(29.0)).block_until_ready()
+if sys.argv[1] != "none":
+    compile_cache.enable(sys.argv[1])
+jax.jit(lambda x: jnp.sin(x) + 1.0)(jnp.arange(29.0)).block_until_ready()   # with no directory: JAX decides no cache
 compile_cache.enable(sys.argv[2])                      # after the cache was set up on the first directory
 with compile_cache.measure() as m:
     jax.jit(lambda x: jnp.cos(x) - 2.0)(jnp.arange(31.0)).block_until_ready()
@@ -315,9 +318,11 @@ print(json.dumps({"m": m, "a": compile_cache.contents(sys.argv[1]), "b": compile
 """
 
 
-def test_compile_cache_enable_moves_an_initialized_cache(tmp_path):
-    """A second enable() in one process takes effect: entries go to the new directory, not the first one."""
-    a, b = tmp_path / "a", tmp_path / "b"
+@pytest.mark.parametrize("first", ["dir", "none"])
+def test_compile_cache_enable_moves_an_initialized_cache(tmp_path, first):
+    """A later enable() in one process takes effect: entries go to its directory, whether the cache was first set up
+    on another directory or a kernel was compiled before any directory was set."""
+    a, b = (tmp_path / "a", tmp_path / "b") if first == "dir" else ("none", tmp_path / "b")
     env = {k: v for k, v in os.environ.items() if k != "JAX_COMPILATION_CACHE_DIR"}
     env["PYTHONPATH"] = str(ROOT)
     r = json.loads(subprocess.run([sys.executable, "-c", MOVE, str(a), str(b)], check=True, env=env,
