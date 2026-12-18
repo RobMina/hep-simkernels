@@ -75,7 +75,38 @@ python validation/g4fieldslab/analyze.py --combine WORK/out/*.json --output-dir 
 
 ## Result
 
-Pending (amendment 2 analysis).
+Amendment 2 analysis, full Geant4 campaign (2 x 100k per case, 12 cases), kernels with the delta cut, the
+single-scattering tail, the lateral displacement and the dE/dx corrections (`record_float64.json`,
+`record_float32.json`, summary statistics). **The kernel arms fail**, including tests beyond the declared expected
+failures:
+
+| Arm | Tests | Failing (Bonferroni p < 1e-3) | Bonferroni min p | Verdict |
+|---|---|---|---|---|
+| null (Geant4 B vs A) | 114 | 0 | 1 | pass |
+| NumPy float64 | 114 | 65 | < 1e-300 | fail |
+| device float64 | 114 | 68 | < 1e-300 | fail |
+| device float32 | 114 | 67 | < 1e-300 | fail |
+| parity (`field=None`, `corrections=False` vs main), NumPy and device, both floats | 16 sets each | bit-identical | | pass |
+| vacuum vs `ehelix.propagate` (uniform, tms3) | q99 8e-12 mm (NumPy), 1.5e-11 mm (device float64), 0.072 mm (device float32) | | | pass |
+| device vs NumPy, every case | stopped fraction, mean stop depth, mean deflection | | | pass |
+
+Kernel against Geant4 (ranges over the cases and the three kernel arms; widths are standard deviations):
+
+| Test | Cases failing | Kernel vs Geant4 | Declared expected? |
+|---|---|---|---|
+| exit x, y | A1-A4, B5 | width +4 to +10 % | yes |
+| last-plane x, y | B1-B6, C1, C2 | width +2 to +13 % | yes |
+| exit angle x, y | A1, A2, B5 (NumPy); A1-A4, B5 (device) | width -0.5 to -4 % (A), +7 to +9 % (B5); bend mean +0.5 to +3.3 % (A), -3.6 to -3.9 % (B5) | **no: failure** |
+| last-plane angle x, y | B1-B6, C1, C2 | width -0.8 to +8.2 %, largest at 2-5 GeV/c; bend mean -0.3 to -1.1 % (B), +24 to +31 % of a small mean (C) | **no: failure** |
+| stop z | B1-B6, C1, C2 | mean -0.2 to -0.4 % (B), -0.1 % (C); width +4 to +7 % (B), -0.1 to +2.3 % (C) | **no: failure** |
+| layers reached | B1-B6, C1, C2 | width +1 to +7 % | **no: failure** |
+| exit p, stopped / back / side fractions, correct-sign fraction | none | exit p mean within 0.7 % | pass |
+
+The exit momentum passes in every case, so the mean energy loss and its straggling agree. The stop depth, the
+layers reached and the last-plane angles fail on the scattering: in a diagnostic on 20k muons (not a record), the
+kernel's path length to the stop agrees with Geant4's to under 0.1 % (B3, C1), and with scattering switched off its
+stop z moves past Geant4's, so the short stop z and the wider last-plane angles come from too much scattering near
+the end of the range, not from the loss.
 
 ### Stage 1 (superseded reference and kernel; failed as declared)
 
