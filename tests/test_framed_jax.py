@@ -16,12 +16,12 @@ def _rot(rng):
     return q * np.sign(np.linalg.det(q))
 
 
-def _case(seed=3, n=400, nf=4, per=12):
+def _case(seed=3, n=1500, nf=4, per=12):
     rng = np.random.default_rng(seed)
     axes = np.stack([_rot(rng) for _ in range(nf + 1)])          # frame nf holds no box
     box_frame = np.repeat(np.arange(nf), per)
     c = rng.uniform(-300, 300, (len(box_frame), 3))
-    h = rng.uniform(5, 60, (len(box_frame), 3))
+    h = rng.uniform(10, 100, (len(box_frame), 3))
     o = rng.uniform(-800, 800, (n, 3))
     d = rng.normal(size=(n, 3))
     d /= np.linalg.norm(d, axis=1)[:, None]
@@ -61,7 +61,7 @@ def test_rows_are_the_reference_rows(search):
     axes, bf, lo, hi, o, d, t0, t1 = _case()
     fr, fid, bid = FJ.frames(axes, bf, lo, hi)
     assert list(fid) == [0, 1, 2, 3]                             # the empty frame gets no slot
-    r, got = _rows(fr, fid, bid, o, d, t0, t1, (16, 2048, 8192), search)
+    r, got = _rows(fr, fid, bid, o, d, t0, t1, (16, 8192, 16384), search)
     ref = _reference(axes, bf, lo, hi, o, d, t0, t1)
     assert not bool(r.overflow) and len(ref) > 50
     assert [g[:3] for g in got] == [x[:3] for x in ref]
@@ -72,11 +72,11 @@ def test_rows_are_the_reference_rows(search):
 
 
 def test_overflow_and_rerun():
-    axes, bf, lo, hi, o, d, t0, t1 = _case(seed=5)
+    axes, bf, lo, hi, o, d, t0, t1 = _case(seed=5, n=400)
     fr, fid, bid = FJ.frames(axes, bf, lo, hi)
     ref = _reference(axes, bf, lo, hi, o, d, t0, t1)
     caps = (1, 256, 256)
-    for _ in range(4):
+    for _ in range(6):
         r, got = _rows(fr, fid, bid, o, d, t0, t1, caps)
         if not bool(r.overflow):
             break

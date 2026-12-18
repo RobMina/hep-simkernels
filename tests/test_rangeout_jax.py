@@ -90,5 +90,10 @@ def test_range_and_energy_invert():
     for c in range(3):
         cc = np.full(len(T), c)
         np.testing.assert_allclose(RJ.energy_of(tb, RJ.range_of(tb, T, cc), cc), T, rtol=1e-9)
+    big = RJ.tables(_tabs(), code_offset=1e15)                   # a coarse offset: the inverse within its rounding
+    cc = np.full(len(T), 2)
+    R = np.asarray(RJ.range_of(big, T, cc))
+    assert np.isclose(float(big.off[1]), 1e15) and float(tb.off[1]) < 1e15
+    np.testing.assert_allclose(RJ.range_of(big, RJ.energy_of(big, R, cc), cc), R, atol=0.5)
     with pytest.raises(ValueError, match="grids"):
         RJ.tables([(np.arange(3.0), np.arange(3.0)), (np.arange(4.0), np.arange(4.0))])
