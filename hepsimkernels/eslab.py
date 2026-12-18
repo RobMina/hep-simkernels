@@ -342,6 +342,7 @@ def electron_slab(rng, mat, T, d, length, tcut, kcut, positron=False, msc=False,
                 idx = live[m]
                 kp = emsc_vi.Kin(mat, T[idx], tcut, positron)
                 keep = rng.random(idx.size) * sh_max[m] <= emsc_vi.coulomb_xsec(kp)[0][-1]
+                keep &= T[idx] >= emsc.MSC_ENERGY_LIMIT     # G4VEmProcess: model active at the post-step energy
                 j, kj = idx[keep], kp.take(np.flatnonzero(keep))
                 if j.size:
                     d[j], trec = emsc_vi.sample_coulomb(rng, kj, d[j])

@@ -92,7 +92,7 @@
   }
  ],
  "release": {
-  "commit": "emsc-option4",
+  "commit": "b67415b",
   "entry_point": "hepsimkernels.emsc.convert_gs_mott",
   "repository": "RobMina/hep-simkernels"
  },

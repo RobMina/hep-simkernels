@@ -179,6 +179,39 @@ def test_vi_cross_sections():
     assert V.single_rates(kp, np.zeros(2))[0][-1] == pytest.approx(full / (1 + 2e-4 * 169), rel=0.02)
 
 
+def test_vi_lambda_eff_leaves_out_atomic_electrons():
+    # Geant4 fills the msc table with CrossSectionPerVolume at a cut of 0 (cosTetMaxElec = 1): nucleus only
+    for mat, lo, hi in ((W, 1.002, 1.02), (AL, 1.02, 1.06), (MY, 1.04, 1.12)):
+        k = V.Kin(mat, np.array([200.0]), 0.6)
+        lam = V.lambda_eff(k)[0]
+        assert lam == pytest.approx(1.0 / V.transport_xsec(k, k.u_nuc, electrons=False)[0], rel=1e-12)
+        assert lo < lam * V.transport_xsec(k, k.u_nuc)[0] < hi        # the electron share at a 0.6 MeV cut
+
+
+def test_vi_path_conversion_is_independent_of_the_other_lanes():
+    # tracks in the big (step_limit) and medium (true_length) branches next to plain ones, together and one by one;
+    # the last one takes the big branch only (g = z), so its effective energy must survive the others' medium step
+    Tv = np.array([110.0, 130.0, 150.0, 300.0, 200.0])
+    rng_mm = np.array([50.0, 55.0, 60.0, 110.0, 90.0])
+    phys = np.array([1e4, 1e4, 1e4, 5.0, 1e4])
+    pres = np.array([1e4, 1e4, 1e4, 0.5, 1e4])
+    gfrac = np.array([0.5, 0.5, 0.5, 0.5, 1.0])
+    energy_of = lambda r: 0.9 * np.full(np.shape(r), 100.0)           # noqa: E731
+
+    def run(m):
+        st = V.step_limit(V.Kin(W, Tv[m], 0.6), phys[m], rng_mm[m], pres[m], 3.5, energy_of)
+        V.true_length(st, gfrac[m] * st.z, phys[m], energy_of)
+        return st
+
+    whole = run(np.arange(Tv.size))
+    assert (whole.kin.T < Tv).any() and (whole.kin.T == Tv).any()     # both effective and pre-step kinematics
+    for i in range(Tv.size):
+        one = run(np.array([i]))
+        for name in ("t", "z", "u_min", "xtsec", "lam"):
+            assert getattr(one, name)[0] == getattr(whole, name)[i], name
+        assert one.kin.T[0] == whole.kin.T[i]
+
+
 def test_vi_step_limit_and_path_conversion():
     T = np.full(4, 200.0)
     k = V.Kin(AL, T, 0.6)
@@ -206,8 +239,9 @@ def test_vi_sample_scattering_reproduces_the_transport_mean_free_path():
     d = np.tile([0.0, 0.0, 1.0], (n, 1))
     dn, disp = V.sample_scattering(rng, st, d)
     u = 1 - dn[:, 2]
-    lam = V.lambda_eff(V.Kin(W, np.array([T]), 0.08))[0]
-    # the singles carry the Mott ratio and form factor that lambda_eff leaves out: ~1 % in W here
+    k1 = V.Kin(W, np.array([T]), 0.08)
+    lam = 1.0 / V.transport_xsec(k1, k1.u_nuc)[0]           # nucleus and atomic electrons up to the cut
+    # the singles carry the Mott ratio and form factor that this Wentzel lambda leaves out: ~1 % in W here
     assert u.mean() == pytest.approx(-np.expm1(-st.t[0] / lam), rel=0.05)
     # lateral displacement of order t theta / sqrt(3); z displacement pulls back (geometric < true path)
     r = np.hypot(disp[:, 0], disp[:, 1])

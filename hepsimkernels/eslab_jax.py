@@ -394,7 +394,7 @@ def _slab_body(key, tab, mc, I, n, dt, L, tcut, kcut, dsmax, positron, msc, anni
             xn, dn = x + step[:, None] * d, d
             apply = jnp.ones(n, bool)
         if msc:
-            # WentzelVI step (pre-step T >= MSC_ENERGY_LIMIT): geometric length to the face, true length, scattering
+            # WentzelVI step (pre-step T > MSC_ENERGY_LIMIT): geometric length to the face, true length, scattering
             # and displacement at the step end in the frame of the post-step direction
             onv = live & vi
             gv = g1                                             # the first leg's query, proposed vst["z"] for these
@@ -497,7 +497,8 @@ def _slab_body(key, tab, mc, I, n, dt, L, tcut, kcut, dsmax, positron, msc, anni
             dn = jnp.where(acc[:, None], dh, dn)
             # WentzelVI regime: single Coulomb scattering above theta_max (thinned to the post-step rate)
             kp = VJ.kin(tab, Th, tcut, positron)
-            keep = hh & vi & (jax.random.uniform(ks[21], (n,), dt) * sh <= VJ.coulomb_xsec(kp)[0][-1])
+            keep = hh & vi & (Th >= emsc.MSC_ENERGY_LIMIT)      # G4VEmProcess: model active at the post-step energy
+            keep = keep & (jax.random.uniform(ks[21], (n,), dt) * sh <= VJ.coulomb_xsec(kp)[0][-1])
             dc, trec = VJ.sample_coulomb(ks[22], tab, kp, dn)
             trec = jnp.where(keep, trec, 0.0)
             dn = jnp.where(keep[:, None], dc, dn)

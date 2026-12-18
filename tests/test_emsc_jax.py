@@ -105,6 +105,7 @@ def test_vi_closed_forms_match_numpy(mat, positron):
     np.testing.assert_allclose(kj["u_nuc"], k.u_nuc, rtol=1e-12)
     np.testing.assert_allclose(kj["u_el"], k.u_el, rtol=1e-9)
     np.testing.assert_allclose(VJ.transport_xsec(kj, kj["u_nuc"]), V.transport_xsec(k, k.u_nuc), rtol=1e-9)
+    np.testing.assert_allclose(VJ.transport_xsec(kj, kj["u_nuc"], electrons=False), 1.0 / V.lambda_eff(k), rtol=1e-9)
     u1 = 0.1 * k.u_nuc
     cum, prob = VJ.single_rates(kj, jnp.asarray(u1))
     cr, pr = V.single_rates(k, u1)
@@ -132,6 +133,31 @@ def test_vi_step_and_path_conversion_match_numpy():
     V.true_length(st, g, phys, energy_of)
     sj = VJ.true_length(tj, sj, jnp.asarray(g), jnp.asarray(phys), 0.6, False)
     for a, b in ((sj["t"], st.t), (sj["u_min"], st.u_min), (sj["xtsec"], st.xtsec)):
+        np.testing.assert_allclose(a, b, rtol=1e-9, atol=1e-300)
+    assert np.array_equal(np.asarray(sj["single"]), st.single)
+
+
+def test_vi_effective_energy_branches_match_numpy():
+    # tungsten lanes whose range is below the safety take t = range > 0.1 lambda_eff (big branch); g = z / 2 then
+    # stays above 0.1 lambda (medium branch); the other lanes are boundary- or phys-limited
+    mat = M.TUNGSTEN
+    tb = SJ.build_tables(mat, 0.6, 0.02)
+    tj = _vitab(mat)
+    Tv = np.array([110.0, 130.0, 150.0, 300.0, 110.0, 400.0])
+    rng_mm = np.interp(np.log(Tv), tb.lnt0 + tb.dlnt * np.arange(SJ.NT), tb.rng)
+    phys = np.array([1e4, 1e4, 1e4, 1e4, 3.0, 1e4])
+    pres = np.array([1e4, 1e4, 1e4, 0.5, 0.5, 0.5])
+    k = V.Kin(mat, Tv, 0.6)
+    energy_of = lambda r: np.asarray(VJ.inverse_range(tj, jnp.asarray(r, jnp.float64)))   # noqa: E731
+    st = V.step_limit(k, phys, rng_mm, pres, float(tb.radlen), energy_of)
+    sj = VJ.step_limit(tj, jnp.asarray(Tv), 0.6, False, jnp.asarray(phys), jnp.asarray(rng_mm), jnp.asarray(pres))
+    assert (st.kin.T < Tv).sum() >= 2                                    # the big branch is taken
+    for a, b in ((sj["t"], st.t), (sj["z"], st.z), (sj["teff"], st.kin.T), (sj["lam"], st.lam)):
+        np.testing.assert_allclose(a, b, rtol=1e-9)
+    g = 0.5 * st.z
+    V.true_length(st, g, phys, energy_of)
+    sj = VJ.true_length(tj, sj, jnp.asarray(g), jnp.asarray(phys), 0.6, False)
+    for a, b in ((sj["t"], st.t), (sj["u_min"], st.u_min), (sj["xtsec"], st.xtsec), (sj["teff"], st.kin.T)):
         np.testing.assert_allclose(a, b, rtol=1e-9, atol=1e-300)
     assert np.array_equal(np.asarray(sj["single"]), st.single)
 

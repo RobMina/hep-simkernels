@@ -89,12 +89,15 @@ def _f_tr(x, fb):
     return jnp.maximum(jnp.where(small, ser, lg - x1 - fb * (xl + x1 - 2 * lg)), 0.0)
 
 
-def transport_xsec(k, u_max):
+def transport_xsec(k, u_max, electrons=True):
     """emsc_vi.transport_xsec."""
     ue = jnp.minimum(u_max, k["u_el"])
     tot = 0.0
     for s, kk, fb, n, z in zip(k["s"], k["kin"], k["fb"], k["n"], k["z"]):
-        tot = tot + n * kk * (_f_tr(ue / s, fb) + z * _f_tr(u_max / s, fb))
+        xs = z * _f_tr(u_max / s, fb)
+        if electrons:
+            xs = xs + _f_tr(ue / s, fb)
+        tot = tot + n * kk * xs
     return jnp.where(u_max > 0, tot, 0.0)
 
 
@@ -186,7 +189,7 @@ def step_limit(tab, T, tcut, positron, phys, rng_mm, presafety):
     """emsc_vi.step_limit (ComputeTruePathLengthLimit + ComputeGeomPathLength): a dict with t, z and the step state."""
     k = kin(tab, T, tcut, positron)
     tl = jnp.minimum(phys, rng_mm)
-    lam0 = 1.0 / transport_xsec(k, k["u_nuc"])
+    lam0 = 1.0 / transport_xsec(k, k["u_nuc"], electrons=False)          # emsc_vi.lambda_eff
     rlimit = jnp.maximum(V.RANGE_FACTOR * rng_mm, k["u_nuc"] * lam0 * V.INV_SS_FACTOR)
     lim = jnp.minimum(jnp.maximum(jnp.minimum(tl, rlimit), V.TLIMIT_MIN), 50 * tab.radlen[()] / V.GEOM_FACTOR)
     free = (tl < V.TLIMIT_MIN) | (rng_mm < presafety)
@@ -200,7 +203,7 @@ def step_limit(tab, T, tcut, positron, phys, rng_mm, presafety):
     e1 = jnp.where(rng_mm > t, inverse_range(tab, jnp.maximum(rng_mm - t, 0.0)), 0.0)
     teff = jnp.where(big, 0.5 * (e1 + T), T)
     k2 = kin(tab, teff, tcut, positron)
-    lam2 = jnp.where(big, 1.0 / transport_xsec(k2, k2["u_nuc"]), lam0)
+    lam2 = jnp.where(big, 1.0 / transport_xsec(k2, k2["u_nuc"], electrons=False), lam0)
     zb = jnp.where(t * V.NUMLIMIT < lam2, lam2 * -jnp.expm1(-t / lam2), lam2)
     z = jnp.where(single, t, jnp.where(big, zb, zs))
     lam = jnp.where(single, jnp.inf, lam2)
@@ -225,7 +228,7 @@ def true_length(tab, st, g, phys, tcut, positron):
     e1 = jnp.where(st["range"] > tm, inverse_range(tab, jnp.maximum(st["range"] - tm, 0.0)), 0.0)
     teff = jnp.where(medium, 0.5 * (e1 + st["T0"]), st["teff"])
     k = kin(tab, teff, tcut, positron)
-    lam = jnp.where(medium, 1.0 / transport_xsec(k, k["u_nuc"]), lam)
+    lam = jnp.where(medium, 1.0 / transport_xsec(k, k["u_nuc"], electrons=False), lam)
     taum = g / jnp.where(medium, lam, 1.0)
     t = jnp.where(medium, jnp.where(taum < 0.999999, -lam * jnp.log1p(-jnp.minimum(taum, 0.999999)), st["range"]), t)
     t = jnp.where(single, g, t)

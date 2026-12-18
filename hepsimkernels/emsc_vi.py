@@ -95,18 +95,23 @@ class Kin:
         return k
 
 
-def transport_xsec(k, u_max):
+def transport_xsec(k, u_max, electrons=True):
     """Sum_i n_i sigma_tr,i(cos theta = 1 - u_max) [mm-1] (ComputeTransportCrossSectionPerAtom): electrons up to
-    min(u_max, u_el), the nucleus times Z up to u_max; zero where u_max <= 0."""
+    min(u_max, u_el) (left out with electrons=False, a production cut of 0), the nucleus times Z up to u_max; zero
+    where u_max <= 0."""
     u_max = np.asarray(u_max, float)
-    ue = np.minimum(u_max, k.u_el)
-    xs = _f_tr(ue / k.s, k.fb) + k.z[:, None] * _f_tr(u_max / k.s, k.fb)
+    xs = k.z[:, None] * _f_tr(u_max / k.s, k.fb)
+    if electrons:
+        xs = xs + _f_tr(np.minimum(u_max, k.u_el) / k.s, k.fb)
     return np.where(u_max > 0, (k.n[:, None] * k.kin * xs).sum(axis=0), 0.0)
 
 
 def lambda_eff(k):
-    """Transport mean free path [mm] of the msc model: 1 / transport_xsec at theta_max of the nucleus."""
-    return 1.0 / transport_xsec(k, k.u_nuc)
+    """Transport mean free path [mm] of the msc model: 1 / transport_xsec at theta_max of the nucleus, without the
+    atomic electrons. Geant4 reads it from the msc table, which G4VEmModel::Value fills with CrossSectionPerVolume at
+    a cut of 0, so cosTetMaxElec = 1 there; only the per-step cross section of the soft part (true_length) uses the
+    production cut."""
+    return 1.0 / transport_xsec(k, k.u_nuc, electrons=False)
 
 
 def single_rates(k, u1):
@@ -220,9 +225,10 @@ def _geom_length(st, energy_of):
 
 
 def _effective(st, m, t, energy_of):
-    """Kin and lambda_eff at the mean of the pre-step energy and the energy after t (tracks m), elsewhere unchanged."""
+    """Kin and lambda_eff at the mean of the pre-step energy and the energy after t (tracks m), elsewhere unchanged
+    (a lane's effective energy from step_limit stays, whatever the other lanes do)."""
     e1 = np.where(st.range > t, energy_of(np.maximum(st.range - t, 0.0)), 0.0)
-    teff = np.where(m, 0.5 * (e1 + st.T0), st.T0)
+    teff = np.where(m, 0.5 * (e1 + st.T0), st.kin.T)                 # elsewhere the energy of the current kin
     kin = _kin_like(st.kin, teff)
     lam = np.where(m, lambda_eff(kin), st.lam)
     return kin, lam

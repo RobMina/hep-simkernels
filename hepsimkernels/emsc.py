@@ -2,7 +2,7 @@
 
 Option 4 scatters e+- with G4GoudsmitSaundersonMscModel (GS) below MSC_ENERGY_LIMIT = 100 MeV and with
 G4WentzelVIModel plus single Coulomb scattering above it. This module holds the GS part and the per-element Wentzel
-pieces; emsc_vi holds the WentzelVI step physics, which eslab applies to steps that start at or above the limit.
+pieces; emsc_vi holds the WentzelVI step physics, which eslab applies to steps that start above the limit.
 
 GS cross section, with option 4's Mott correction (G4EmParameters::UseMottCorrection), for a whole material:
 
@@ -274,7 +274,7 @@ def gs_mott_manifest_fields(arrays):
         source=dict(description="G4EMLOW 8.6.1 msc_GS/MottCor (shipped with Geant4 11.3.2)", samples=[], files=files),
         generator=dict(name="Geant4", release="11.3.2", physics_list="FTFP_BERT_EMZ",
                        configuration="G4EMLOW 8.6.1 msc_GS/MottCor"),
-        release=dict(repository="RobMina/hep-simkernels", commit="emsc-option4",
+        release=dict(repository="RobMina/hep-simkernels", commit="b67415b",
                      entry_point="hepsimkernels.emsc.convert_gs_mott"),
         seeds={}, geometry=dict(tag="none (element data)", hash=None), config_hash=None,
         split=dict(training=None, held_out=None, rule="not trained: Geant4 data converted unchanged"),
