@@ -393,7 +393,7 @@ def test_single_scattering_tail():
     lo, hi = box(40.0)
     n, P = 20000, 3000.0
     o, d, p = gun(n, P)
-    th0 = eloss.highland_theta0(np.array([P - 25.0]), 40.0 / eloss.radiation_length_mm(FE))[0]
+    th0 = T.lynch_dahl_theta0(FE, 40.0, P - 25.0)[0]             # the field transport's default width
     out = {}
     for tail in (False, True):
         r = T.step_transport(np.random.default_rng(5), column_of(ps), {FE.name: FE}, o, d, p, lo, hi,
@@ -436,7 +436,7 @@ def test_lateral_displacement_switch():
     lo, hi = box(40.0)
     n, P = 4000, 3000.0
     o, d, p = gun(n, P)
-    th0 = eloss.highland_theta0(np.array([P - 25.0]), 40.0 / eloss.radiation_length_mm(FE))[0]
+    th0 = T.lynch_dahl_theta0(FE, 40.0, P - 25.0)[0]
     r = {}
     for disp in (None, False):
         r[disp] = T.step_transport(np.random.default_rng(7), column_of(ps), {FE.name: FE}, o, d, p, lo, hi,
@@ -452,6 +452,92 @@ def test_lateral_displacement_switch():
         o, d, p, 3, charge=-1.0, return_end=True)
     assert np.max(np.abs(g[4][:, :2])) < 1e-6
     assert np.std(thx(g[5])) == pytest.approx(np.std(thx(r[False][5])), rel=0.06)
+
+
+def _ld_single_element(z, a_mol, rho, length_mm, p, mass=eloss.MMU):
+    """Lynch-Dahl theta0 of one element written out (NIM B58 (1991) 6, eq. 7), independent of transport.py."""
+    e2 = p * p + mass * mass
+    pb = p * p / np.sqrt(e2)
+    beta2 = p * p / e2
+    chic2 = 0.157 * z * (z + 1) / a_mol * rho * length_mm / 10.0 / pb ** 2
+    chia2 = 2.007e-5 * z ** (2 / 3) * (1 + 3.34 * (z / 137.035999) ** 2 / beta2) / p ** 2
+    v = 0.5 * (chic2 / chia2) / (1 - 0.98)
+    return np.sqrt(chic2 / (1 + 0.98 ** 2) * ((1 + v) / v * np.log1p(v) - 1))
+
+
+def test_lynch_dahl_width():
+    """The Lynch-Dahl width: the formula for iron, within Highland's accuracy at 0.1-10 X0, additive along a path
+    (thin layers at one momentum sum to the slab; a compound is the sum of its elements), and the device twin."""
+    p = np.array([200.0, 500.0, 1000.0, 3000.0, 10000.0])
+    for L in (1.0, 40.0, 400.0):
+        np.testing.assert_allclose(T.lynch_dahl_theta0(FE, L, p), _ld_single_element(26, 55.845, FE.rho, L, p),
+                                   rtol=1e-3)                    # ELEMENTS' A for Fe and the fraction 1 of G4_Fe
+    x0 = eloss.radiation_length_mm(FE)
+    for xx in (0.1, 1.0, 10.0):                                  # within Highland's stated 11 % (PDG eq. 34.15)
+        hl = eloss.highland_theta0(p, np.full(len(p), xx))
+        assert np.all(np.abs(T.lynch_dahl_theta0(FE, xx * x0, p) / hl - 1) < 0.11), (xx, T.lynch_dahl_theta0(
+            FE, xx * x0, p) / hl)
+    z, k, a, b = T.lynch_dahl_elements({FE.name: FE, VT.name: VT})
+    one = T.lynch_dahl_theta0_sq(*T.lynch_dahl_cumulants(np.outer(np.full(5, 40.0), k[FE.name]), a, b, p))
+    c = l = 0.0
+    for _ in range(10):
+        dc, dl = T.lynch_dahl_cumulants(np.outer(np.full(5, 4.0), k[FE.name]), a, b, p)
+        c, l = c + dc, l + dl
+    np.testing.assert_allclose(T.lynch_dahl_theta0_sq(c, l), one, rtol=1e-12)
+    assert np.all(T.lynch_dahl_theta0_sq(c, l) > 0) and T.lynch_dahl_theta0_sq(np.zeros(2), np.zeros(2)).tolist() == [
+        0.0, 0.0]
+    ks = sorted(VT.fractions)
+    assert sum(T.lynch_dahl_cumulants(np.outer([10.0], k[VT.name]), a, b, np.array([1000.0]))[0]) == pytest.approx(
+        T.chi_c2(VT, 10.0, np.array([1000.0]))[0], rel=1e-12), ks
+    # a falling momentum along the path: the width is between the widths at the entry and exit momenta
+    pp = np.geomspace(1000.0, 300.0, 50)
+    c = l = np.zeros(1)
+    for q in pp:
+        dc, dl = T.lynch_dahl_cumulants(np.outer([20.0], k[FE.name]), a, b, np.array([q]))
+        c, l = c + dc, l + dl
+    w = np.sqrt(T.lynch_dahl_theta0_sq(c, l))[0]
+    assert T.lynch_dahl_theta0(FE, 1000.0, 1000.0)[0] < w < T.lynch_dahl_theta0(FE, 1000.0, 300.0)[0]
+    pytest.importorskip("jax")
+    from hepsimkernels import transport_jax as TJ
+    ke = np.outer([0.5, 4.0, 40.0, 400.0, 2000.0], k[FE.name]) + np.outer([0.0, 1.0, 0.0, 10.0, 0.0], k[VT.name])
+    dc, dl = T.lynch_dahl_cumulants(ke, a, b, p)
+    gc, gl = (np.asarray(v) for v in TJ.lynch_dahl_cumulants(ke, a, b, p))
+    np.testing.assert_allclose(gc, dc, rtol=1e-12)
+    np.testing.assert_allclose(gl, dl, rtol=1e-12)
+    np.testing.assert_allclose(np.asarray(TJ.lynch_dahl_theta0_sq(dc, dl)), T.lynch_dahl_theta0_sq(dc, dl), rtol=1e-12)
+
+
+def test_msc_width_option():
+    """msc_width: "lynch_dahl" (default) and "highland" give their own core width through 40 mm iron at 3 GeV/c
+    (NumPy and device); the option applies only with a field."""
+    ps = W.PieceSet([zbox(FE, 0.0, 40.0)])
+    lo, hi = box(40.0)
+    n, P = 20000, 3000.0
+    o, d, p = gun(n, P)
+    expect = {"lynch_dahl": T.lynch_dahl_theta0(FE, 40.0, P - 25.0)[0],
+              "highland": eloss.highland_theta0(np.array([P - 25.0]), 40.0 / eloss.radiation_length_mm(FE))[0]}
+    assert expect["lynch_dahl"] / expect["highland"] - 1 > 0.015      # the two differ by more than the test's noise
+    got = {}
+    for w in (None, "lynch_dahl", "highland"):
+        r = T.step_transport(np.random.default_rng(9), column_of(ps), {FE.name: FE}, o, d, p, lo, hi,
+                             field=[0, 0, 0.0], charge=-1.0, return_end=True, tail=False, msc_width=w)
+        got[w] = thx(r[5])
+    np.testing.assert_array_equal(got[None], got["lynch_dahl"])
+    for w in ("lynch_dahl", "highland"):
+        assert np.std(got[w]) == pytest.approx(expect[w], rel=0.02), (w, np.std(got[w]), expect[w])
+    with pytest.raises(ValueError):
+        T.step_transport(np.random.default_rng(9), column_of(ps), {FE.name: FE}, o, d, p, lo, hi, msc_width="highland")
+    with pytest.raises(ValueError):
+        T.step_transport(np.random.default_rng(9), column_of(ps), {FE.name: FE}, o, d, p, lo, hi, field=[0, 0, 0.0],
+                         charge=-1.0, msc_width="moliere")
+    pytest.importorskip("jax")
+    from hepsimkernels import transport_jax as TJ
+    for w in ("lynch_dahl", "highland"):
+        g = TJ.StepTransport([zbox(FE, 0.0, 40.0)], {FE.name: FE}, lo, hi, batch_size=4096, seg_cap=16,
+                             field=[0, 0, 0.0], tail=False, msc_width=w).run(o, d, p, 4, charge=-1.0, return_end=True)
+        assert np.std(thx(g[5])) == pytest.approx(expect[w], rel=0.02), (w, np.std(thx(g[5])), expect[w])
+    with pytest.raises(ValueError):
+        TJ.StepTransport([zbox(FE, 0.0, 40.0)], {FE.name: FE}, lo, hi, msc_width="highland")
 
 
 def test_dedx_corrections_in_the_transport(monkeypatch):
@@ -587,6 +673,13 @@ seg, dist, pend, stopped = TJ.StepTransport(pieces, {FE.name: FE}, lo, hi, batch
     o, d, p, 9, charge=-1.0)
 r = T.csda_range(FE, np.array([500.0]), T.CORRECTIONS)[0]
 assert stopped.all() and abs(np.mean(dist - 1.0) / r - 1) < 0.03, np.mean(dist - 1.0) / r
+z, k, a, b = T.lynch_dahl_elements({FE.name: FE, VT.name: VT})
+pl = np.array([200.0, 500.0, 1000.0, 3000.0, 10000.0])
+ke = np.outer([0.5, 4.0, 40.0, 400.0, 2000.0], k[FE.name]) + np.outer([0.0, 1.0, 0.0, 10.0, 0.0], k[VT.name])
+ref = T.lynch_dahl_theta0_sq(*T.lynch_dahl_cumulants(ke, a, b, pl))
+f32 = lambda v: np.asarray(v, np.float32)
+got = np.asarray(TJ.lynch_dahl_theta0_sq(*TJ.lynch_dahl_cumulants(f32(ke), f32(a), f32(b), f32(pl))), float)
+assert np.all(np.abs(got / ref - 1) < 1e-4), got / ref - 1
 print("ok")
 '''
 

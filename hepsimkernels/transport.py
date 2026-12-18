@@ -5,8 +5,9 @@
 * slab_loss: energy loss through a thick layer integrated in slices so dE/dx follows the slowing muon;
 * world_loss: material column of the GDML world between a track origin and a horizontal plane, in height bands
   (energy loss per material, x/X0 and lever arm per band for msc_to_plane);
-* scattering pieces for detector packages: highland_var_increment (Highland per layer of a stack), chi_c2,
-  theta_nuclear, tail_threshold and single_scatter_tail (the Rutherford tail above the Gaussian core).
+* scattering pieces for detector packages: highland_var_increment (Highland per layer of a stack),
+  lynch_dahl_elements / lynch_dahl_cumulants / lynch_dahl_theta0_sq (the Lynch-Dahl width summed along a path),
+  chi_c2, theta_nuclear, tail_threshold and single_scatter_tail (the Rutherford tail above the Gaussian core).
 
 Detector packages own the geometry-specific parts (which plane, which footprint, which world bands).
 """
@@ -157,6 +158,75 @@ def highland_var_increment(p, x_prev, x_new, mass=eloss.MMU):
         return np.where(x > 0, x * (1 + 0.038 * np.log(np.maximum(x, 1e-30) / beta2)) ** 2, 0.0)
 
     return (13.6 ** 2 / (beta2 * p * p)) * np.maximum(g(x_new) - g(x_prev), 0.0)
+
+
+LD_F = 0.98              # Lynch-Dahl: fraction of the single-scattering distribution the Gaussian width fits
+LD_CHIA2 = 2.007e-5      # Lynch-Dahl screening angle:
+LD_COULOMB = 3.34        # chi_a^2 = LD_CHIA2 Z^(2/3) (1 + LD_COULOMB (Z alpha / beta)^2) / p^2
+ALPHA_FS = eloss.ALPHA
+
+
+def lynch_dahl_elements(mats):
+    """Per-element constants of the Lynch-Dahl width for the materials `mats` ({name: Material}, or a list).
+
+    Returns (Z [E], k {name: [E]}, a [E], b [E]) over the elements of all the materials: k the per-mm chi_c^2
+    scale of each element in each material (chi_c^2 = k length / (p beta)^2, 0.157 w Z (Z + 1) / A rho, as chi_c2),
+    a = ln(LD_CHIA2 Z^(2/3)) and b = LD_COULOMB (Z alpha)^2, so ln chi_a^2 = a + ln(1 + b / beta^2) - 2 ln p."""
+    from .materials import ELEMENTS
+    items = list(mats.items()) if isinstance(mats, dict) else [(m.name, m) for m in mats]
+    syms = sorted({e for _, m in items for e in m.fractions}, key=lambda e: (ELEMENTS[e][0], e))
+    z = np.array([float(ELEMENTS[e][0]) for e in syms])
+    k = {}
+    for name, m in items:
+        k[name] = np.array([0.157 * m.fractions.get(e, 0.0) * ELEMENTS[e][0] * (ELEMENTS[e][0] + 1) / ELEMENTS[e][1]
+                            * m.rho * 0.1 for e in syms])
+    return z, k, np.log(LD_CHIA2 * z ** (2 / 3)), LD_COULOMB * (z * ALPHA_FS) ** 2
+
+
+def lynch_dahl_cumulants(ke, a, b, p, mass=eloss.MMU):
+    """(chi_c^2 [rad^2], sum of chi_c^2 ln chi_a^2) of a layer at momentum p: ke [N, E] the per-element
+    length-weighted k (lynch_dahl_elements' k times the length through each material, summed), a, b [E] as there.
+    Both add over layers, so a stack (or a track whose momentum falls along it) is the sum of its layers' values at
+    each layer's momentum (Lynch-Dahl's rule for mixtures and compounds, applied along the path)."""
+    p = np.maximum(np.asarray(p, float), 1e-3)
+    beta2 = p * p / (p * p + mass * mass)
+    pb2 = (p * p) ** 2 / (p * p + mass * mass)
+    ce = np.asarray(ke, float) / pb2[:, None]
+    lnchia2 = a[None, :] + np.log1p(b[None, :] / beta2[:, None]) - 2 * np.log(p)[:, None]
+    return ce.sum(axis=1), (ce * lnchia2).sum(axis=1)
+
+
+def lynch_dahl_theta0_sq(chic2, lsum, f=LD_F):
+    """Plane-projected Gaussian width^2 [rad^2] of Lynch and Dahl (NIM B58 (1991) 6, eq. 7; PDG eq. 34.16's
+    alternative): theta0^2 = chi_c^2 / (1 + F^2) [(1 + v) / v ln(1 + v) - 1], v = Omega / (2 (1 - F)),
+    Omega = chi_c^2 / chi_a^2, with chi_a^2 = exp(lsum / chi_c^2) the chi_c^2-weighted screening angle
+    (lynch_dahl_cumulants). Zero where chi_c^2 is zero."""
+    c = np.asarray(chic2, float)
+    cs = np.where(c > 0, c, 1.0)
+    lnv = np.log(cs) - np.asarray(lsum, float) / cs + np.log(0.5 / (1 - f))
+    v = np.exp(np.minimum(lnv, 80.0))
+    big = lnv > -6.9
+    vs = np.where(big, v, 1.0)
+    fv = np.where(big, (1 + 1 / vs) * np.log1p(vs) - 1, v / 2 - v * v / 6)
+    return np.where(c > 0, c / (1 + f * f) * fv, 0.0)
+
+
+def lynch_dahl_theta0(mat, length_mm, p, mass=eloss.MMU):
+    """Lynch-Dahl plane width [rad] of a unit-charge particle through `length_mm` of `mat` at fixed momentum p."""
+    z, k, a, b = lynch_dahl_elements([mat])
+    p = np.atleast_1d(np.asarray(p, float))
+    ke = np.broadcast_to(np.asarray(length_mm, float), p.shape)[:, None] * k[mat.name][None, :]
+    return np.sqrt(lynch_dahl_theta0_sq(*lynch_dahl_cumulants(ke, a, b, p, mass)))
+
+
+MSC_WIDTHS = ("lynch_dahl", "highland")
+
+
+def _msc_width(msc_width):
+    w = "lynch_dahl" if msc_width is None else msc_width
+    if w not in MSC_WIDTHS:
+        raise ValueError(f"msc_width must be one of {MSC_WIDTHS}")
+    return w
 
 
 def _step_momenta(pvec):
@@ -650,7 +720,7 @@ def tail_constants(mat):
 
 def step_transport(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400, radiative=True, field=None,
                    charge=None, substep=SUBSTEP, ambient=materials.AIR, return_end=False, delta_cut=None, tail=None,
-                   displacement=None, corrections=None):
+                   displacement=None, corrections=None, msc_width=None):
     """Transport of tracks from o along d with |p| p through the material of `column` until they leave the box
     [lo, hi] or range out; straight lines (field=None) or helices in a magnetic field.
 
@@ -666,7 +736,10 @@ def step_transport(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400,
     True): the lateral displacement of each arc's scattering (msc_sample's dy and the tail's lever), as Geant4 with
     G4EmParameters::SetMuHadLateralDisplacement(true) (as Mu2e Offline's Mu2eG4 prolog.fcl sets it); False keeps the
     end point on the helix and applies the angle only, as Geant4's default muon EM physics (QGSP_BERT, FTFP_BERT:
-    displacement off).
+    displacement off). msc_width (field only; None = "lynch_dahl"): the Gaussian width of each arc's scattering,
+    "lynch_dahl" (Lynch-Dahl on the chi_c^2 and screening angle summed along the track, each arc at its own
+    momentum: lynch_dahl_theta0_sq) or "highland" (Highland with the log term on the cumulative x/X0, the model
+    before; highland_var_increment).
     corrections (both paths; None = CORRECTIONS, on): the G4MuBetheBlochModel corrections of muIoni (shell, Barkas,
     Bloch, Mott, the Kokoulin radiative correction; mucorr) in every material's dE/dx, delta spectrum, range table and
     the air / ambient loss; in a field with each track's charge (charge-odd Barkas and Mott terms), the range tables
@@ -679,9 +752,9 @@ def step_transport(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400,
     corr = CORRECTIONS if corrections is None else bool(corrections)
     if field is None:
         if (charge is not None or substep != SUBSTEP or ambient is not materials.AIR or delta_cut is not None
-                or tail is not None or displacement is not None):
-            raise ValueError("step_transport: charge, substep, ambient, delta_cut, tail and displacement apply only "
-                             "with a field")
+                or tail is not None or displacement is not None or msc_width is not None):
+            raise ValueError("step_transport: charge, substep, ambient, delta_cut, tail, displacement and msc_width "
+                             "apply only with a field")
         out = _step_transport_straight(rng, column, mats, o, d, p, lo, hi, step, max_iter, radiative, corr)
         if return_end:
             out = out + _segment_ends(out[0], len(o), o, d)
@@ -689,7 +762,7 @@ def step_transport(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400,
     return _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, radiative, field, charge,
                                  substep, ambient, return_end, delta_cuts(delta_cut, mats),
                                  True if tail is None else bool(tail),
-                                 True if displacement is None else bool(displacement), corr)
+                                 True if displacement is None else bool(displacement), corr, _msc_width(msc_width))
 
 
 def _segment_ends(seg, n, o, d):
@@ -872,7 +945,8 @@ def _charges(charge, n):
 
 
 def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, radiative, field, charge, substep,
-                          ambient, return_end, cuts, tail, displacement=True, corrections=False):
+                          ambient, return_end, cuts, tail, displacement=True, corrections=False,
+                          msc_width="lynch_dahl"):
     """step_transport in a magnetic field (NumPy reference of transport_jax.StepTransport(field=...)).
 
     Each iteration moves every live track along one helix arc of path h = min(substep, step) (ehelix.helix, in the
@@ -887,13 +961,15 @@ def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, ra
       3. the arc again with the log mean of the entry and exit |p| (_log_mean: the bending of a linear fall of |p|
          along the arc), cut at the stop point for a range-out (bending with the log mean of p_in and
          STOP_P_FRACTION p_in) or at the box exit;
-      4. Highland scattering of the arc's material (cumulative x/X0 for the log term, at sqrt(p_in p_out)) applied at
-         the arc's end as an angle and the displacement of a scatter at the material's x/X0 centroid (its lever to the
-         end and the spread about it, msc_sample); with tail, the nuclear single scatters of the arc's material
-         (single_scatter_tail: chi_c^2 of the arc at sqrt(p_in p_out), form-factor angle the chi_c^2-weighted
-         theta_nuclear of its materials) above the angle where the tail of the cumulative chi_c^2 crosses the
-         cumulative Gaussian core (tail_threshold on the summed chi_c^2 and Highland variance), added to the angle
-         with the same lever as the core; a track that left the box is slid back onto the face it crossed.
+      4. multiple scattering of the arc's material, the Gaussian width the increase of the track's cumulative width over
+         the arc (msc_width "lynch_dahl": lynch_dahl_theta0_sq of the chi_c^2 and chi_c^2 ln chi_a^2 summed along the
+         track, the arc's at sqrt(p_in p_out); "highland": Highland on the cumulative x/X0, at sqrt(p_in p_out)),
+         applied at the arc's end as an angle and the displacement of a scatter at the material's x/X0 centroid (its
+         lever to the end and the spread about it, msc_sample); with tail, the nuclear single scatters of the arc's
+         material (single_scatter_tail: chi_c^2 of the arc at sqrt(p_in p_out), form-factor angle the chi_c^2-weighted
+         theta_nuclear of its materials) above the angle where the tail of the cumulative chi_c^2 crosses the cumulative
+         Gaussian core (tail_threshold on the summed chi_c^2 and Gaussian variance), added to the angle with the same
+         lever as the core; a track that left the box is slid back onto the face it crossed.
     A track whose |p| falls to 1 MeV/c without a range-out (ambient loss) stops where it is. The transport stops
     with RuntimeError after max_iter x ceil(step / h) arcs.
 
@@ -910,6 +986,10 @@ def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, ra
     pos, dirn = np.array(o, float), np.array(d, float)
     pc = np.array(p, float)
     dist, xcum, vcum, ccum = np.zeros(n), np.zeros(n), np.zeros(n), np.zeros(n)
+    ld = msc_width == "lynch_dahl"
+    if ld:
+        _, ld_k, ld_a, ld_b = lynch_dahl_elements(mats)
+        lcum, lsum = np.zeros(n), np.zeros(n)
     stopped = np.zeros(n, bool)
     x0 = {m: eloss.radiation_length_mm(v) for m, v in mats.items()}
     tk_c = {m: tail_constants(v) for m, v in mats.items()}
@@ -937,6 +1017,7 @@ def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, ra
         col = column(x, cd, cl)
         xs, s1, s2, solid = np.zeros(len(a)), np.zeros(len(a)), np.zeros(len(a)), np.zeros(len(a))
         kz, kc = np.zeros(len(a)), np.zeros(len(a))
+        ke = np.zeros((len(a), len(ld_a))) if ld else None
         live = np.ones(len(a), bool)
         stop_at = np.full(len(a), np.inf)
         for m in sorted(col):
@@ -971,6 +1052,8 @@ def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, ra
             solid += ln
             kz += tk_c[m][0] * ln
             kc += tk_c[m][0] * ln * tk_c[m][1]
+            if ld:
+                ke += ln[:, None] * ld_k[m][None, :]
         if ambient is not None:
             lv = np.flatnonzero(live)
             rest = np.clip(cl[lv] - solid[lv], 0.0, None)
@@ -994,7 +1077,14 @@ def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, ra
             c1, c2 = s1[sc] / xs[sc], s2[sc] / xs[sc]
             t = a[sc]
             psc = np.sqrt(pin[sc] * np.maximum(pout[sc], 1.0))
-            var = highland_var_increment(psc, xcum[t], xcum[t] + xs[sc])
+            if ld:
+                dc, dl = lynch_dahl_cumulants(ke[sc], ld_a, ld_b, psc)
+                var = np.maximum(lynch_dahl_theta0_sq(lcum[t] + dc, lsum[t] + dl)
+                                 - lynch_dahl_theta0_sq(lcum[t], lsum[t]), 0.0)
+                lcum[t] += dc
+                lsum[t] += dl
+            else:
+                var = highland_var_increment(psc, xcum[t], xcum[t] + xs[sc])
             e1 = np.maximum(cl[sc] - c1, 0.0)
             dth, dy = msc_sample(rng, var, e1, e1 ** 2 + np.maximum(c2 - c1 ** 2, 0.0))
             xcum[t] += xs[sc]

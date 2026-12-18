@@ -23,7 +23,8 @@ The kernels (`analyze.py`) run the same box as z layers (`ZLayers`: a step_trans
 navigator) with the registered `G4_Fe`, `G4_PLASTIC_SC_VINYLTOLUENE` and `G4_AIR`, step 500 mm, helix substeps of
 10 mm, the delta cut at Geant4's e- production thresholds (0.955 MeV in iron, 0.282 MeV in vinyltoluene) and the
 single-scattering tail on, and the G4MuBetheBlochModel dE/dx corrections (`mucorr`: shell, Barkas, Bloch, Mott,
-Kokoulin) with each case's charge (amendment 2; the transport's default). Arms: Geant4 half B against half A (the null: it measures the tests' own false-failure rate); NumPy float64
+Kokoulin) with each case's charge (amendment 2; the transport's default), and the Lynch-Dahl scattering width
+(amendment 3; the transport's default). Arms: Geant4 half B against half A (the null: it measures the tests' own false-failure rate); NumPy float64
 on 100k muons per case; the device kernel in float64 and in float32 on 200k (CPU JAX).
 
 Observables: the fractions stopped, leaving through the back, leaving through the front or a side, and the fraction
@@ -57,6 +58,13 @@ captures and amendment 2, the pilot's 10k smoke analysis (the first 5k events of
 subset of the reference) and a diagnostic of the lateral spread behind 40 mm of iron on the captures were looked at;
 neither is a record, and neither changed a test or a threshold.
 
+Amendment 3 (2026-12-18, recorded in `criteria.json` before the analysis re-run it affects): after the amendment-2
+analysis failed (result below; that verdict stands), the kernels' Gaussian scattering width per arc comes from
+Lynch and Dahl (F = 0.98) on the chi_c^2 and the chi_c^2-weighted screening angle summed along the track, each arc
+at its own momentum, in place of Highland on the cumulative x/X0 (`msc_width="lynch_dahl"`, the default;
+`"highland"` gives the previous model). The reference, its captures, tests, thresholds and the pass rule are
+unchanged; so is the list of expected failures.
+
 Expected failures (stated 2026-12-17, after the analysis stage was submitted and before its records were combined;
 the model decision was taken on 2026-12-16): the exit x and y and the last-plane x and y of the kernel arms. Geant4's
 WentzelVI takes about one multiple-scattering step through a slab, and its exit spread, with lateral displacement
@@ -75,9 +83,13 @@ python validation/g4fieldslab/analyze.py --combine WORK/out/*.json --output-dir 
 
 ## Result
 
+Amendment 3: pending (the analysis re-run).
+
+### Amendment 2 (superseded kernel; failed)
+
 Amendment 2 analysis, full Geant4 campaign (2 x 100k per case, 12 cases), kernels with the delta cut, the
-single-scattering tail, the lateral displacement and the dE/dx corrections (`record_float64.json`,
-`record_float32.json`, summary statistics). **The kernel arms fail**, including tests beyond the declared expected
+single-scattering tail, the lateral displacement and the dE/dx corrections (`record_amend2_float64.json`,
+`record_amend2_float32.json`, summary statistics). **The kernel arms fail**, including tests beyond the declared expected
 failures:
 
 | Arm | Tests | Failing (Bonferroni p < 1e-3) | Bonferroni min p | Verdict |

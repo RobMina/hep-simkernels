@@ -127,6 +127,27 @@ def highland_var_increment(p, x_prev, x_new, mass=eloss.MMU):
     return (13.6 ** 2 / (beta2 * p * p)) * jnp.maximum(g(x_new) - g(x_prev), 0.)
 
 
+def lynch_dahl_cumulants(ke, a, b, p, mass=eloss.MMU):
+    """transport.lynch_dahl_cumulants on the device."""
+    p = jnp.maximum(p, 1e-3)
+    beta2 = p * p / (p * p + mass * mass)
+    pb2 = (p * p) ** 2 / (p * p + mass * mass)
+    ce = ke / pb2[:, None]
+    lnchia2 = a[None, :] + jnp.log1p(b[None, :] / beta2[:, None]) - 2 * jnp.log(p)[:, None]
+    return ce.sum(axis=1), (ce * lnchia2).sum(axis=1)
+
+
+def lynch_dahl_theta0_sq(chic2, lsum, f=T.LD_F):
+    """transport.lynch_dahl_theta0_sq on the device."""
+    cs = jnp.where(chic2 > 0, chic2, 1.)
+    lnv = jnp.log(cs) - lsum / cs + float(np.log(0.5 / (1 - f)))    # a Python float keeps the device float
+    v = jnp.exp(jnp.minimum(lnv, 80.))
+    big = lnv > -6.9
+    vs = jnp.where(big, v, 1.)
+    fv = jnp.where(big, (1 + 1 / vs) * jnp.log1p(vs) - 1, v / 2 - v * v / 6)
+    return jnp.where(chic2 > 0, chic2 / (1 + f * f) * fv, 0.)
+
+
 def msc_sample(key, var, e1, e2):
     """transport.msc_sample on the device: correlated (angle, displacement) [n, 2] in two transverse planes."""
     kt, ky = jax.random.split(key)
@@ -220,14 +241,14 @@ class StepTransport:
     field (default None: the straight-line transport, unchanged): a magnetic field, as transport.step_transport's
     (transport._step_transport_field on the device): a constant B vector [T], a NumPy field object with device()
     (field.FieldBank, field.ToroidalMap, field.UniformRegions; its device twin is passed to the compiled program as an
-    argument, so its arrays follow the device float), a device field (field_jax.FieldBank, field_jax.UniformRegions)
-    or a callable B(x) on device arrays (compiled in). substep [mm]: the helix arc of each iteration (at most step);
-    ambient: the material of the path not in the world (default air, None = vacuum). delta_cut, tail and
-    displacement: as transport.step_transport's (default: transport.DELTA_CUT, the tail and the displacement on). run() then needs the charge of
-    every track. One segment per arc (its chord's direction, its path length); seg_cap defaults from the box diagonal
-    over the substep, capped at max_iter x ceil(step / substep) + 1. The buffers are batch_size x seg_cap per
-    column: a +-5 m box at the 10 mm substep gives ~2300 segments, ~1.4 GB of float64 buffers at batch_size 8192, so
-    a large box takes a smaller batch_size or an explicit seg_cap.
+    argument, so its arrays follow the device float), a device field (field_jax.FieldBank, field_jax.UniformRegions) or
+    a callable B(x) on device arrays (compiled in). substep [mm]: the helix arc of each iteration (at most step);
+    ambient: the material of the path not in the world (default air, None = vacuum). delta_cut, tail, displacement and
+    msc_width: as transport.step_transport's (default: transport.DELTA_CUT, the tail and the displacement on, the
+    Lynch-Dahl width). run() then needs the charge of every track. One segment per arc (its chord's direction, its path
+    length); seg_cap defaults from the box diagonal over the substep, capped at max_iter x ceil(step / substep) + 1. The
+    buffers are batch_size x seg_cap per column: a +-5 m box at the 10 mm substep gives ~2300 segments, ~1.4 GB of
+    float64 buffers at batch_size 8192, so a large box takes a smaller batch_size or an explicit seg_cap.
 
     seg_cap: polyline segments kept per track (each step closes at most one; default from the box diagonal, capped at
     max_iter + 1 so a large box with a short step cannot size the buffers past what a track can fill); a track
@@ -247,13 +268,14 @@ class StepTransport:
 
     def __init__(self, pieces, mats, lo, hi, step=500.0, batch_size=8192, seg_cap=None, max_iter=400,
                  radiative=True, sampler=None, grid=None, navigator=None, field=None, substep=T.SUBSTEP,
-                 ambient=materials.AIR, delta_cut=None, tail=None, displacement=None, corrections=None):
+                 ambient=materials.AIR, delta_cut=None, tail=None, displacement=None, corrections=None,
+                 msc_width=None):
         if batch_size < 1 or step <= 0:
             raise ValueError("batch_size and step must be positive")
         if field is None and (substep != T.SUBSTEP or ambient is not materials.AIR or delta_cut is not None
-                              or tail is not None or displacement is not None):
-            raise ValueError("step transport: substep, ambient, delta_cut, tail and displacement apply only with a "
-                             "field")
+                              or tail is not None or displacement is not None or msc_width is not None):
+            raise ValueError("step transport: substep, ambient, delta_cut, tail, displacement and msc_width apply "
+                             "only with a field")
         if field is not None and not (np.isfinite(substep) and substep > 0):
             raise ValueError("substep must be finite and positive [mm]")
         self.navigator = navigator
@@ -284,6 +306,9 @@ class StepTransport:
             self.tail = True if tail is None else bool(tail)
             self.displacement = True if displacement is None else bool(displacement)
             self.tail_c = [T.tail_constants(m) for m in self.mats]
+            self.msc_width = T._msc_width(msc_width)
+            _, ldk, lda, ldb = T.lynch_dahl_elements(dict(zip(self.names, self.mats)))
+            self.ld = (np.array([ldk[m] for m in self.names]).reshape(len(self.names), len(lda)), lda, ldb)
             self.arc_cap = self.max_iter * int(np.ceil(self.step / self.h_sub))
             self.seg_cap = (int(seg_cap) if seg_cap is not None
                             else min(int(np.ceil(1.5 * diag / self.h_sub)) + 8, self.arc_cap + 1))
@@ -483,7 +508,7 @@ class StepTransport:
             return jnp.where(ln[:, None] > 0, v / jnp.where(ln > 0, ln, 1.)[:, None], fallback), ln
 
         def arc_body(st):
-            (i, pos, dirn, pc, dist, xcum, stopped, active, bufs, nseg, over, vcum, ccum) = st
+            (i, pos, dirn, pc, dist, xcum, stopped, active, bufs, nseg, over, vcum, ccum, lcum, lsum) = st
             k = jax.random.fold_in(key, i)
             act = active
             pin = jnp.where(act, pc, 1.)
@@ -552,7 +577,15 @@ class StepTransport:
             xsafe = jnp.where(xs > 0, xs, 1.)
             c1, c2 = s1 / xsafe, s2 / xsafe
             psc = jnp.sqrt(pin * jnp.maximum(pout, 1.))
-            var = highland_var_increment(psc, xcum, xcum + xs)
+            if self.msc_width == "lynch_dahl":
+                ldk, lda, ldb = (jnp.asarray(v, dtype=pc.dtype) for v in self.ld)
+                dc, dl = lynch_dahl_cumulants(m0 @ ldk, lda, ldb, psc)
+                var = jnp.where(sc, jnp.maximum(lynch_dahl_theta0_sq(lcum + dc, lsum + dl)
+                                                - lynch_dahl_theta0_sq(lcum, lsum), 0.), 0.)
+                lcum = jnp.where(sc, lcum + dc, lcum)
+                lsum = jnp.where(sc, lsum + dl, lsum)
+            else:
+                var = highland_var_increment(psc, xcum, xcum + xs)
             e1 = jnp.maximum(L - c1, 0.)
             dth, dy = msc_sample(jax.random.fold_in(k, MSC_FOLD), var, e1, e1 * e1 + jnp.maximum(c2 - c1 * c1, 0.))
             xcum = jnp.where(sc, xcum + xs, xcum)
@@ -583,16 +616,16 @@ class StepTransport:
             spent = live & ~left & (pc <= 1.)
             pc = jnp.where(spent, 0., pc)
             return (i + 1, pos, dirn, pc, dist, xcum, stopped | dead | spent, live & ~left & (pc > 1.), bufs, nseg,
-                    over, vcum, ccum)
+                    over, vcum, ccum, lcum, lsum)
 
         def cond(st):
             return (st[0] < self.arc_cap) & jnp.any(st[7])
 
         bufs = (jnp.zeros((n, S, 3)), jnp.zeros((n, S, 3)), jnp.zeros((n, S)), jnp.zeros((n, S)), jnp.zeros((n, S)))
         st = (0, o, d, p, zero, zero, jnp.zeros(n, bool), valid & (p > 1.), bufs, jnp.zeros(n, jnp.int32),
-              jnp.array(False), zero, zero)
+              jnp.array(False), zero, zero, zero, zero)
         st = lax.while_loop(cond, arc_body, st)
-        (_, pos, dirn, pc, dist, _, stopped, active, bufs, nseg, over, _, _) = st
+        (_, pos, dirn, pc, dist, _, stopped, active, bufs, nseg, over, _, _, _, _) = st
         return bufs, nseg, dist, pc, stopped, over, jnp.any(active & valid), pos, dirn
 
     # -- host drivers ----------------------------------------------------------------------------------------------
