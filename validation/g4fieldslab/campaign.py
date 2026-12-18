@@ -1,4 +1,4 @@
-"""Geant4 reference of magnetised-iron muon stepping (request L1): the fieldslab.cc command line of every case and shard,
+"""Geant4 reference of magnetised-iron muon stepping: the fieldslab.cc command line of every case and shard,
 and the geometry and field of a case for the analysis.
 
     python validation/g4fieldslab/campaign.py RUN_DIR [--campaign validation/g4fieldslab/campaign.json] [--scale 0.05]

@@ -96,6 +96,29 @@ def test_uniform_regions_device_twin():
 
 # -- the field=None path ----------------------------------------------------------------------------------------------
 
+def test_straight_transport_without_corrections_is_main():
+    """field=None with corrections=False against main before the field option (3a70890, the parity commit of
+    validation/g4fieldslab): copper then polystyrene, 200 muons at 150-600 MeV/c in a 0.3 rad cone, step 100 mm, the
+    sampled physics; the counts exactly, the sums and three lanes to 1e-9 (NumPy's SIMD transcendental functions may
+    round differently by CPU)."""
+    ps = W.PieceSet([zbox(M.COPPER, 0.0, 150.0), zbox(M.POLYSTYRENE, 150.0, 400.0)])
+    mats = {M.COPPER.name: M.COPPER, M.POLYSTYRENE.name: M.POLYSTYRENE}
+    lo, hi = box(400.0)
+    rng = np.random.default_rng(3)
+    n = 200
+    o = np.tile([0.0, 0.0, -1.0], (n, 1))
+    th, ph = 0.3 * np.sqrt(rng.random(n)), rng.uniform(0, 2 * np.pi, n)
+    d = np.c_[np.sin(th) * np.cos(ph), np.sin(th) * np.sin(ph), np.cos(th)]
+    p = rng.uniform(150.0, 600.0, n)
+    seg, dist, pend, stopped = T.step_transport(np.random.default_rng(11), column_of(ps), mats, o, d, p, lo, hi,
+                                                step=100.0, corrections=False)
+    assert (len(seg[0]), int(np.sum(stopped))) == (781, 113)
+    np.testing.assert_allclose([np.sum(dist), np.sum(pend)], [51077.60002747423, 19416.372682598565], rtol=1e-9)
+    np.testing.assert_allclose(dist[[0, 7, 99]], [147.10027940165486, 405.3667936024242, 407.9531607782915],
+                               rtol=1e-9)
+    np.testing.assert_allclose(pend[[0, 7, 99]], [0.0, 228.7555719723463, 218.42733523678893], rtol=1e-9)
+
+
 def test_field_none_is_the_straight_transport():
     ps, _, z_end = stack(3)
     lo, hi = box(z_end)
@@ -478,6 +501,40 @@ def test_dedx_corrections_in_the_transport(monkeypatch):
     assert st.corrections and st.plans[0] is not None
     st0 = TJ.StepTransport(ps, {FE.name: FE}, lo, hi, batch_size=64, field=tms3(), corrections=False)
     assert st0.plans == [None]
+
+
+def test_charge_reaches_the_field_transport_loss(monkeypatch):
+    """The charge-odd terms of the corrections (Barkas, Mott) reach the field transport's loss, NumPy and device: with
+    the fluctuations replaced by the mean, no field (mu+ and mu- on the same line with the same scattering), no
+    ambient material, no single deltas and no radiative draws, mu+ minus mu- at the exit of a 20 mm iron plate is the
+    difference of the two corrected dE/dx times E/p and the plate's thickness at the mid-plate |p|."""
+    n, P, L = 64, 300.0, 20.0
+    ps = W.PieceSet([zbox(FE, 0.0, L)])
+    lo, hi = box(L)
+    o, d, p = gun(n, P)
+    kw = dict(field=[0, 0, 0.0], ambient=None, delta_cut=1e9, tail=False, radiative=False)
+    with monkeypatch.context() as mp:                 # mean loss per slice
+        mp.setattr(eloss, "sample_loss", lambda rng, mat, pp, ln, tc, mass=eloss.MMU, corrections=False, charge=None:
+                   eloss.dedx_restricted(mat, pp, tc, mass, corrections, charge) * ln)
+        end = {q: T.step_transport(np.random.default_rng(4), column_of(ps), {FE.name: FE}, o, d, p, lo, hi, charge=q,
+                                   **kw)[2] for q in (-1.0, 1.0)}
+        off = {q: T.step_transport(np.random.default_rng(4), column_of(ps), {FE.name: FE}, o, d, p, lo, hi, charge=q,
+                                   corrections=False, **kw)[2] for q in (-1.0, 1.0)}
+    np.testing.assert_array_equal(off[1.0], off[-1.0])          # without the corrections the loss is charge-even
+    pm = np.array([0.5 * (P + float(np.mean(end[-1.0])))])
+    dd = (eloss.dedx_restricted(FE, pm, 1e9, corrections=True, charge=1.0)
+          - eloss.dedx_restricted(FE, pm, 1e9, corrections=True, charge=-1.0))
+    want = -float(dd[0] * np.hypot(pm[0], eloss.MMU) / pm[0]) * L        # mu+ loses more: ends lower
+    got = end[1.0] - end[-1.0]
+    assert abs(want) > 1e-3
+    np.testing.assert_allclose(got, want, rtol=0.02)
+    pytest.importorskip("jax")
+    from hepsimkernels import eloss_jax as EJX, precision as dprec, transport_jax as TJ
+    mean_only = lambda k, cc, pp, ss, tc, mean=None: EJX.dedx_restricted(cc, pp, tc) * ss if mean is None else mean
+    st = TJ.StepTransport([zbox(FE, 0.0, L)], {FE.name: FE}, lo, hi, batch_size=64, sampler=mean_only, **kw)
+    dev = {q: np.asarray(st.run(o, d, p, 4, charge=q)[2], float) for q in (-1.0, 1.0)}
+    tol = 64 * float(np.spacing(np.float32(P))) if dprec.SINGLE else 1e-9
+    assert np.max(np.abs((dev[1.0] - dev[-1.0]) - got)) < 0.02 * abs(want) + tol
 
 
 def test_device_slab_loss_with_a_delta_cut():

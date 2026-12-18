@@ -1,4 +1,4 @@
-// Geant4 reference for hep-simkernels' step_transport in a magnetic field (request L1): a muon gun at normal incidence
+// Geant4 reference for hep-simkernels' step_transport in a magnetic field: a muon gun at normal incidence
 // on iron plates in a magnetic field, the primary's crossings and end state.
 //   fieldslab key=value ...   (keys in parse(); every key has a default except out)
 // Geometry (campaign.py): z the beam axis, y the field direction, x the bend plane. An air envelope spans
@@ -10,7 +10,7 @@
 // Physics list (default QGSP_BERT) at its default production cuts; every secondary is killed at birth, so the primary's
 // loss is unchanged and delta rays are not followed. muhad_disp=1: G4EmParameters::SetMuHadLateralDisplacement(true)
 // before the physics is built (multiple-scattering lateral displacement for muons and hadrons, off in EM option 0; on
-// in the Mu2e production configuration).
+// in Mu2e Offline's Mu2eG4 prolog.fcl, setMuHadLateralDisplacement).
 // Per primary, OUT.bin holds NFIELD doubles (little-endian, in this order):
 //   q, end_type (0 stopped, 1 left through the back face, 2 the front face, 3 a side face, 4 ended otherwise, e.g. a
 //   decay in flight), end x y z [mm], end px py pz [MeV/c] (zero when stopped), end kinetic energy [MeV], path length

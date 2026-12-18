@@ -225,7 +225,9 @@ class StepTransport:
     ambient: the material of the path not in the world (default air, None = vacuum). delta_cut, tail and
     displacement: as transport.step_transport's (default: transport.DELTA_CUT, the tail and the displacement on). run() then needs the charge of
     every track. One segment per arc (its chord's direction, its path length); seg_cap defaults from the box diagonal
-    over the substep, capped at max_iter x ceil(step / substep) + 1.
+    over the substep, capped at max_iter x ceil(step / substep) + 1. The buffers are batch_size x seg_cap per
+    column: a +-5 m box at the 10 mm substep gives ~2300 segments, ~1.4 GB of float64 buffers at batch_size 8192, so
+    a large box takes a smaller batch_size or an explicit seg_cap.
 
     seg_cap: polyline segments kept per track (each step closes at most one; default from the box diagonal, capped at
     max_iter + 1 so a large box with a short step cannot size the buffers past what a track can fill); a track
@@ -448,7 +450,8 @@ class StepTransport:
     def _batch_field(self, key, o, d, p, q, valid, world, tg, rg, lo, hi, field):
         """transport._step_transport_field on the device: one helix arc per iteration for every lane (finished lanes
         masked), the same arc, loss, range-out, scattering and exit rules; streams fold_in(key, arc) per arc, then per
-        material as _batch, MSC_FOLD for the scattering."""
+        material as _batch, MSC_FOLD for the scattering, DELTA_FOLD for the single delta rays and TAIL_FOLD for the
+        single-scattering tail."""
         n, S, M = o.shape[0], self.seg_cap, len(self.names)
         rows = jnp.arange(n)
         rads = [RJ.table(m) for m in self.mats] if self.radiative else []

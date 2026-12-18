@@ -297,8 +297,8 @@ class UniformRegions:
 
     def safety(self, x):
         """Lower bound [mm] of the distance at which the field can change: the clearance to the faces of the region
-        that gives the field (zero outside every region; the region boxes after it may cut in earlier, so this is a
-        bound only when the regions do not overlap)."""
+        that gives the field (zero outside every region; with the first containing region giving the field, a region
+        listed before it may cut in earlier, so this is a bound only when the regions do not overlap)."""
         x = np.asarray(x, dtype=float)
         inside = np.all((x[:, None, :] >= self.lo) & (x[:, None, :] <= self.hi), axis=2)
         k = np.argmax(inside, axis=1)

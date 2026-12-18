@@ -1,7 +1,9 @@
-"""Check (i) of criteria.json: field=None is the transport of main (the branch with corrections=False, amendment 2). Hashes the outputs of the validation/step_transport
-track sets from the hep-simkernels tree on PYTHONPATH (run it once with main, once with the branch), then compares.
+"""Check (i) of criteria.json: field=None is the transport of main (the branch with corrections=False, amendment 2).
+Hashes the outputs of the validation/step_transport track sets from the hep-simkernels tree on PYTHONPATH (run it once
+with main, once with the branch; --rev records the tree's commit), then compares.
 
-    PYTHONPATH=MAIN  HEPSIMK_DEVICE_FLOAT=float64 python validation/g4fieldslab/parity.py --hash main_float64.json
+    PYTHONPATH=MAIN  HEPSIMK_DEVICE_FLOAT=float64 python validation/g4fieldslab/parity.py --hash main_float64.json \
+        --rev $(git -C MAIN rev-parse HEAD)
     PYTHONPATH=BRANCH HEPSIMK_DEVICE_FLOAT=float64 python validation/g4fieldslab/parity.py --hash branch_float64.json
     python validation/g4fieldslab/parity.py --compare main_float64.json branch_float64.json --output parity_float64.json
 
@@ -81,7 +83,7 @@ def digest(res) -> str:
     return h.hexdigest()
 
 
-def hash_tree(out: Path) -> None:
+def hash_tree(out: Path, rev: str | None = None) -> None:
     import jax
     from hepsimkernels import precision, transport as T, transport_jax as TJ
     if precision.FLOAT == np.float64:
@@ -90,7 +92,7 @@ def hash_tree(out: Path) -> None:
     # main's transport has no dE/dx corrections; the branch hashes with them off (amendment 2), so the check measures
     # what the field option changes on the straight path
     off = {"corrections": False} if "corrections" in inspect.signature(T.step_transport).parameters else {}
-    rec = {"device_float": dt, "corrections_off": bool(off), "sets": {}}
+    rec = {"device_float": dt, "corrections_off": bool(off), "rev": rev, "sets": {}}
     for name, ps, mats, o, d, p, lo, step, seed in track_sets():
         col = (lambda ps_: lambda o_, d_, t_: ps_.column(o_, d_, t_, moments=True))(ps)
         rn = T.step_transport(np.random.default_rng(seed), col, mats, o, d, p, lo, HI, step=step, **off)
@@ -110,7 +112,8 @@ def compare(a: Path, b: Path, out: Path) -> int:
     for k in kernels:
         diff = sorted(s for s in ra["sets"] if ra["sets"][s][k] != rb["sets"].get(s, {}).get(k))
         tag = "numpy_float64" if k == "numpy" else k
-        checks[f"parity/{tag}"] = {"sets": len(ra["sets"]), "different": diff,
+        checks[f"parity/{tag}"] = {"sets": len(ra["sets"]), "different": diff, "main_rev": ra.get("rev"),
+                                   "branch_rev": rb.get("rev"), "branch_corrections_off": rb.get("corrections_off"),
                                    "pass": not diff and set(ra["sets"]) == set(rb["sets"])}
     crit = (HERE / "criteria.json").read_bytes()
     out.write_text(json.dumps({"criteria_sha256": hashlib.sha256(crit).hexdigest(), "checks": checks}, indent=1) + "\n")
@@ -123,9 +126,10 @@ def main(argv=None) -> int:
     ap.add_argument("--hash", type=Path)
     ap.add_argument("--compare", type=Path, nargs=2)
     ap.add_argument("--output", type=Path)
+    ap.add_argument("--rev", help="with --hash: the commit of the tree on PYTHONPATH, recorded")
     a = ap.parse_args(argv)
     if a.hash:
-        hash_tree(a.hash)
+        hash_tree(a.hash, a.rev)
         return 0
     return compare(*a.compare, a.output)
 

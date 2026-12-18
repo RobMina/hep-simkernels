@@ -664,8 +664,9 @@ def step_transport(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400,
     the cut and single delta rays above it (slab_loss tcut). tail (field only; None = True): the nuclear
     single-scattering tail above the Gaussian core of each arc (single_scatter_tail). displacement (field only; None =
     True): the lateral displacement of each arc's scattering (msc_sample's dy and the tail's lever), as Geant4 with
-    G4EmParameters::SetMuHadLateralDisplacement(true) (Mu2e's ShieldingM setting); False keeps the end point on the
-    helix and applies the angle only, as Geant4's default muon EM physics (QGSP_BERT, FTFP_BERT: displacement off).
+    G4EmParameters::SetMuHadLateralDisplacement(true) (as Mu2e Offline's Mu2eG4 prolog.fcl sets it); False keeps the
+    end point on the helix and applies the angle only, as Geant4's default muon EM physics (QGSP_BERT, FTFP_BERT:
+    displacement off).
     corrections (both paths; None = CORRECTIONS, on): the G4MuBetheBlochModel corrections of muIoni (shell, Barkas,
     Bloch, Mott, the Kokoulin radiative correction; mucorr) in every material's dE/dx, delta spectrum, range table and
     the air / ambient loss; in a field with each track's charge (charge-odd Barkas and Mott terms), the range tables

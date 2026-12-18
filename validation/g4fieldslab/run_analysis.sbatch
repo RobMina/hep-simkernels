@@ -27,8 +27,8 @@ if [ "$i" -lt $((3 * ${#cases[@]})) ]; then
 else
   P=$K/validation/g4fieldslab/parity.py
   for f in float64 float32; do
-    $B PYTHONPATH=$M HEPSIMK_DEVICE_FLOAT=$f python3 $P --hash $W/out/hash_main_$f.tmp
-    $E HEPSIMK_DEVICE_FLOAT=$f python3 $P --hash $W/out/hash_branch_$f.tmp
+    $B PYTHONPATH=$M HEPSIMK_DEVICE_FLOAT=$f python3 $P --hash $W/out/hash_main_$f.tmp --rev $(git -C $M rev-parse HEAD)
+    $E HEPSIMK_DEVICE_FLOAT=$f python3 $P --hash $W/out/hash_branch_$f.tmp --rev $(git -C $K rev-parse HEAD)
     $E python3 $P --compare $W/out/hash_main_$f.tmp $W/out/hash_branch_$f.tmp --output $W/out/parity_$f.json || true
     $E HEPSIMK_DEVICE_FLOAT=$f python3 $K/validation/g4fieldslab/analyze.py --vacuum --output $W/out/vacuum_$f.json
   done
