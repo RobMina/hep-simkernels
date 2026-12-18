@@ -13,7 +13,7 @@ and its centre rotated by Rz(20) Ry(15) Rx(30) about the origin), so no face is 
 and e- born uniformly in the aluminium, isotropic (the decay electrons of muons stopped there); and 40 MeV e- entering
 the stack at 30 degrees from the normal. Each case runs in Geant4 as halves A and B (independent seeds); the null
 compares A with B, the estep arm is compared with A + B. estep takes Geant4's production thresholds per material
-(from the run's JSON) as its delta and photon cuts."""
+(from the run's JSON) as its delta, photon and e+ (GS positron correction) cuts."""
 import argparse
 import json
 import math
@@ -174,6 +174,7 @@ def _draw_chunk(job):
     thr = json.loads((Path(run) / "g4" / f"{case}_A.json").read_text())["thresholds_MeV"]
     tcut = {m: thr[m]["e-"] for m in thr}
     kcut = {m: thr[m]["gamma"] for m in thr}
+    pcut = {m: thr[m]["e+"] for m in thr}
     world = piece_world(geo)
     _, wh = boxes(geo)
     nb = len(boxes(geo)[0])
@@ -184,7 +185,7 @@ def _draw_chunk(job):
     u = np.array([p[2] for p in chunk])
     T0 = np.array([p[3] for p in chunk])
     r = estep.transport(rng, world, mats, x, u, T0, tcut, kcut, -np.array(wh), np.array(wh), positron=pdg < 0,
-                        max_step=CRIT["max_step_mm"], air=M.AIR)
+                        max_step=CRIT["max_step_mm"], air=M.AIR, pcut=pcut)
     m = len(chunk)
     ed = np.zeros((m, nb))
     for p, dep in r.edep.items():

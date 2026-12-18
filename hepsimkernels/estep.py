@@ -143,10 +143,12 @@ def _box_exit(x, u, lo, hi):
 
 
 def transport(rng, world, mats, x, u, T, tcut, kcut, lo, hi, positron=False, max_step=MAX_STEP_MM,
-              air=materials.AIR, msc=True, annihilation=True, segments=False, max_iter=MAX_ITER):
+              air=materials.AIR, msc=True, annihilation=True, segments=False, max_iter=MAX_ITER, pcut=None):
     """Carry e- (or e+, positron=True; a scalar or per track [n] bool) from x [n, 3] along u with kinetic energies
     T [MeV] through the PieceWorld `world` (materials {name: Material}) until they stop or leave the box [lo, hi].
-    tcut, kcut: delta and photon production thresholds [MeV] (scalars or {material name: value}). segments=True
+    tcut, kcut: delta and photon production thresholds [MeV] (scalars or {material name: value}); pcut: the e+
+    production threshold in the same form, which sets eslab's GS scattering-power correction of positrons (default
+    tcut, as eslab.electron_slab). segments=True
     also returns the polyline of each track (straight between steps). Returns Result."""
     x = np.array(x, float).reshape(-1, 3)
     u = np.array(u, float).reshape(-1, 3)
@@ -246,7 +248,8 @@ def transport(rng, world, mats, x, u, T, tcut, kcut, lo, hi, positron=False, max
                     e1, e2 = _frame(u[tr])
                     d0 = np.tile([0.0, 0.0, 1.0], (len(tr), 1))
                     r = eslab.electron_slab(rng, mats[name], T[tr], d0, L[s], cut(tcut, name), cut(kcut, name),
-                                            positron=flag, msc=msc, annihilation=annihilation)
+                                            positron=flag, msc=msc, annihilation=annihilation,
+                                            pcut=None if pcut is None else cut(pcut, name))
 
                     def glob(v, k=slice(None)):
                         return v[:, :1] * e1[k] + v[:, 1:2] * e2[k] + v[:, 2:3] * u[tr][k]
