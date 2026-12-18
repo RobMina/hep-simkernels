@@ -5,7 +5,7 @@ libstdc++'s std::sort order, segmented scans, connected components and a host-op
 
     shapes         bucket / pow2 / buckets / tier / pad_rows: power-of-two (or geometric) padded sizes
     capacity       Capacities, derive: fixed shapes from a capacity file, usage and overflow recording
-    compile_cache  enable / describe: the JAX persistent compilation cache
+    compile_cache  enable / describe / snapshot / measure: the JAX persistent compilation cache and compile accounting
     budget         memory_budget, batch_bounds: batches sized from the device's free memory
     lanes          run_resident, ladder, rank_fit, gather: the resident lane pool and slot selection
     hoist          hoist: device tables as operands, not compiled constants

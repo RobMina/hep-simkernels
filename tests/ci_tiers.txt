@@ -22,6 +22,7 @@ nightly tests/test_device_kernels.py::test_std_sort_matches_libstdcxx[int32]
 nightly tests/test_ebrem_rel_jax.py::test_jax_dcs_loss_and_xsec_match_numpy[G4_W]
 nightly tests/test_eloss_length.py::test_device_electron_length_loss_follows_numpy[float32]
 nightly tests/test_eloss_length.py::test_sample_loss_rounds_paired_with_sample_loss[float32]
+nightly tests/test_emsc.py::test_mean_cosine_follows_lewis
 nightly tests/test_estep.py::test_oblique_track_does_not_jump_a_thin_neighbour
 nightly tests/test_estep.py::test_stepped_slab_matches_one_slab_crossing
 nightly tests/test_field_transport_jax.py::test_device_float32

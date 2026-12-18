@@ -9,7 +9,7 @@ NumPy (the reference) and, where it runs on a device, in JAX with float32 and fl
 |---|---|---|
 | `eloss`, `eloss_jax` | muon restricted energy loss with fluctuations, delta rays, Birks, radiation length, Highland angle; a round-batched device sampler (`sample_loss_rounds`) and device delta-ray rate and per-track sum | G4MuBetheBlochModel, G4UniversalFluctuation / G4UrbanFluctuation, G4EmSaturation |
 | `eioni` | electron and positron ionisation with delta production | G4MollerBhabhaModel |
-| `emsc` | e+- multiple scattering (mixed class-II scheme on the screened-Rutherford cross section, Mott-corrected) | G4WentzelVIModel / G4GoudsmitSaundersonMscModel (EM option 4), G4ScreeningMottCrossSection |
+| `emsc`, `emsc_jax`, `emsc_vi`, `emsc_vi_jax` | e+- multiple scattering of EM option 4: up to 100 MeV a mixed class-II scheme on the Goudsmit-Saunderson cross section with its Mott correction (PWA rejection functions, scattering-power correction); above it Geant4's WentzelVI step (step limit, true/geometric path, soft + single scattering, lateral displacement) and single Coulomb scattering | G4GoudsmitSaundersonMscModel + G4GSMottCorrection (fUseSafetyPlus), G4WentzelVIModel, G4eCoulombScatteringModel, G4ScreeningMottCrossSection |
 | `ebrem` | bremsstrahlung with Seltzer-Berger tables and 2BS angles | G4SeltzerBergerModel, G4Generator2BS |
 | `ebrem_rel`, `ebrem_rel_jax` | e+- bremsstrahlung above 1 GeV with the LPM effect and Ter-Mikaelian suppression: DCS, restricted loss, cross sections, photon energy and angle (2BS or Tsai), and the eBrem process across the 1 GeV switch through `ebrem` | G4eBremsstrahlungRelModel, G4Generator2BS, G4ModifiedTsai |
 | `eannihil` | positron annihilation in flight and at rest | G4eeToTwoGammaModel, G4SimplePositronAtRestModel |
@@ -47,7 +47,7 @@ NumPy (the reference) and, where it runs on a device, in JAX with float32 and fl
 | `geometry.annulus_exit`, `geometry.annulus_exit_jax` | straight-ray exit from inside a finite annular slab (first outward face, rim or hole) | - |
 | `materials` | NIST materials with density-effect and fluctuation parameters; `register()` for an experiment's own | G4NistMaterialBuilder, G4DensityEffectData, G4IonisParamMat |
 
-Bundled data: compact copies of G4EMLOW 8.6.1 `brem_SB` and of the G4MottData coefficients, each checked against
+Bundled data: compact copies of G4EMLOW 8.6.1 `brem_SB` and `msc_GS/MottCor` and of the G4MottData coefficients, each checked against
 its manifest and content hash on load (through [hep-simlib](https://github.com/RobMina/hep-simlib)'s library store).
 The muonNuclear library is Geant4 output: a small copy (Al, Fe, Cu, Pb) ships for the tests, and the full one (every
 element of `materials.ELEMENTS`, both muon signs) is a release asset that `munuclear.library()` downloads once into
@@ -117,7 +117,7 @@ its own copy:
 |---|---|
 | `device.shapes` | `bucket` (power-of-two, or geometric tiers with `growth`), `buckets`, `tier`, `pad_rows`: padded shapes, so a stream of inputs compiles a handful of programs |
 | `device.capacity` | `Capacities`, `derive`: fixed shapes from a capacity file sized from recorded demand; an overflow falls back to the bucket and is counted, never truncated |
-| `device.compile_cache` | `enable`, `describe`: the JAX persistent compilation cache for every compile |
+| `device.compile_cache` | `enable` (optionally one subdirectory per device model and JAX version), `describe` (settings and their source), `snapshot` (entries, cold or warm), `measure`, `totals`, `compile_logged`: the JAX persistent compilation cache for every compile, and per-block cache lookups, hits, misses, writes and compile seconds |
 | `device.budget` | `memory_budget`, `batch_bounds`: whole-event batches sized from the device's free memory |
 | `device.lanes` | `run_resident`: the resident lane pool (refill, compaction into power-of-two buckets, an optional pre-compiled bucket ladder, a tail chunk for small buckets); `rank_fit`, `gather` |
 | `device.masked` | `apply_masked`: a lane-wise function (e.g. a keyed rejection sampler) on the masked lanes only, gathered into fixed slots and looped over chunks so no lane is dropped; unselected lanes are never evaluated, and each selected lane runs the same per-lane program as at full width (bit-identical on CPU) |
