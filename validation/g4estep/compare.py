@@ -3,6 +3,8 @@
   python compare.py commands RUN [--events 250000]   # geometry and primaries files, RUN/commands.txt (stdlib only:
                                                      # it runs in the Geant4 image)
   python compare.py draw RUN [--n N] [--seed S]      # estep (NumPy float64) on the same sources, RUN/arms/*.npz
+                    [--workers W] [--chunk J]        #   W processes; or only batch J (one grid job) into arms/parts
+  python compare.py merge RUN [--n N]                # join the --chunk batches into RUN/arms/*.npz (same arrays)
   python compare.py compare RUN                      # tests, RUN/summary.json and a markdown table on stdout
 
 Geometry (generic, public): a stack of four 20 mm polystyrene counters and one 19.05 mm aluminium plate with air gaps
@@ -201,6 +203,16 @@ def cmd_draw(a):
     (run / "arms").mkdir(exist_ok=True)
     jobs = [(k, case, str(run), a.n, a.seed, i) for k, case in enumerate(CASES)
             for i in range(0, a.n, CRIT["kernel_batch"])]
+    if a.chunk is not None:
+        # one batch only (one grid job): arms/parts/<case>_<start>.npz; `merge` joins them in start order
+        k, case, _, _, _, start = jobs[a.chunk]
+        (run / "arms" / "parts").mkdir(exist_ok=True)
+        t0 = time.time()
+        out = _draw_chunk(jobs[a.chunk])
+        np.savez_compressed(run / "arms" / "parts" / f"{case}_{start:07d}.npz", **out)
+        print(f"chunk {a.chunk}/{len(jobs)}: {case} start {start}, {len(out['T0'])} primaries, "
+              f"wall {time.time() - t0:.1f} s")
+        return
     t0 = time.time()
     if a.workers > 1:
         import multiprocessing as mp
@@ -216,6 +228,22 @@ def cmd_draw(a):
         print(f"estep {case}: {a.n} primaries, escaped {out['fate'].mean():.4f}")
     print(f"draw: {len(CASES) * a.n} primaries, {a.workers} workers, wall {wall:.1f} s, "
           f"{1e3 * wall * a.workers / (len(CASES) * a.n):.2f} core-ms per primary")
+
+
+def cmd_merge(a):
+    """Join the batches of `draw --chunk` (arms/parts) into the per-case arms, as one `draw` run writes them."""
+    import numpy as np
+    run = Path(a.run)
+    for case in CASES:
+        parts = []
+        for start in range(0, a.n, CRIT["kernel_batch"]):
+            f = run / "arms" / "parts" / f"{case}_{start:07d}.npz"
+            if not f.exists():
+                raise SystemExit(f"merge: missing {f}")
+            parts.append(dict(np.load(f)))
+        out = {kk: np.concatenate([p[kk] for p in parts]) for kk in parts[0]}
+        np.savez_compressed(run / "arms" / f"estep_float64_{case}.npz", **out)
+        print(f"estep {case}: {len(out['T0'])} primaries from {len(parts)} batches, escaped {out['fate'].mean():.4f}")
 
 
 # ---------------------------------------------------------------- tests
@@ -372,9 +400,12 @@ def main():
     d = sp.add_parser("draw"); d.add_argument("run"); d.add_argument("--n", type=int, default=100_000)
     d.add_argument("--seed", type=int, default=0)
     d.add_argument("--workers", type=int, default=1)
+    d.add_argument("--chunk", type=int, default=None,
+                   help="run only batch CHUNK of the 4 x ceil(n / kernel_batch) batches (one grid job), into arms/parts")
+    g = sp.add_parser("merge"); g.add_argument("run"); g.add_argument("--n", type=int, default=100_000)
     m = sp.add_parser("compare"); m.add_argument("run")
     a = ap.parse_args()
-    {"commands": cmd_commands, "draw": cmd_draw, "compare": cmd_compare}[a.cmd](a)
+    {"commands": cmd_commands, "draw": cmd_draw, "merge": cmd_merge, "compare": cmd_compare}[a.cmd](a)
 
 
 if __name__ == "__main__":
