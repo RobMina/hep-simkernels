@@ -10,11 +10,11 @@ Same physics and step logic as eslab; how the NumPy constructs map to JAX:
   * the step loop is a lax.while_loop over all tracks, finished tracks masked; photons, deltas and annihilation photons
     are returned as per-track counts and energy sums, not as lists (lane_step_photons optionally records each step's
     bremsstrahlung emission only, without photon transport);
-  * hard elastic collisions (GS regime) need no thinning: the energy does not change between loss points, so the rate
-    at the pre-step energy is exact; annihilation is thinned against its value at half the pre-step energy as in eslab;
-  * the GS Mott rejection function is evaluated on the device from the material's 31-energy tables (emsc_jax), the
-    WentzelVI step above emsc.MSC_ENERGY_LIMIT from closed forms (emsc_vi_jax), its SampleScattering loop a nested
-    lax.while_loop; msc deflections use u = 1 - cos theta (no cosine rounding in float32).
+  * annihilation is thinned against its value at half the pre-step energy as in eslab;
+  * the GS step below emsc.MSC_ENERGY_LIMIT is emsc_gs_jax (Geant4's fUseSafetyPlus step and SampleMSC, the Mott
+    rejection function evaluated from the material's 31-energy tables), the WentzelVI step above it emsc_vi_jax
+    (closed forms, its SampleScattering loop a nested lax.while_loop); msc deflections use u = 1 - cos theta (no
+    cosine rounding in float32).
 The kernel computes in the dtype of T (shared kernel, hepsimkernels.precision.float_of): float64 from host code,
 the device float inside a dprec.jit stage. Energies in MeV, lengths in mm.
 """
@@ -28,7 +28,8 @@ import jax.numpy as jnp
 from jax import lax
 
 from . import eannihil, ebrem, eioni, eloss, eloss_jax, emsc, emsc_vi, eslab
-from . import emsc_jax as EJ
+from . import emsc_gs as EG
+from . import emsc_gs_jax as GJ
 from . import emsc_vi_jax as VJ
 from .musecondaries_jax import direction as _direction
 from . import ehelix_jax as EH
@@ -51,12 +52,8 @@ class Tables(NamedTuple):
     sig_d: object     # (NT,) delta above tcut
     dedx: object      # (NT,) restricted continuous loss [MeV/mm]
     sig_a: object     # (NT,) annihilation in flight
-    lam1: object      # (NT,) first transport mean free path [mm] (GS)
+    lam1: object      # (NT,) first transport mean free path [mm] (GS with the Mott correction)
     rng: object       # (NT,) restricted CSDA range [mm]
-    uc: object        # (NT,) soft/hard boundary for the slab's hard path (GS)
-    soft: object      # (NT,) soft transport below uc (GS)
-    soft_all: object  # (NT,) all collisions as soft (range-trapped tracks)
-    hard: object      # (NT,) hard trial rate above uc, accepted with the rejection function (GS)
     lna: object       # (NT,) ln of the GS screening parameter A
     gs_rej: object    # (31, 32) GS Mott rejection function on (energy node, sin(theta/2) node)
     gs_spl: object    # (31, 4) its last-bin cubic
@@ -69,6 +66,14 @@ class Tables(NamedTuple):
     el_mass: object   # (nel,) target mass [MeV] (Coulomb recoil)
     inva23: object    # () atom-weighted A^(-2/3)
     radlen: object    # () radiation length [mm]
+    gs_lnuc: object   # (NR, 241) GS step (emsc_gs_jax.host_tables): ln u_c on (ln rate, ln T) of emsc
+    gs_lsig1: object  # (241,) ln Sigma_1 on emsc's T grid
+    gs_soft: object   # (241, NU) ln of the soft share of Sigma_1 on (ln T, ln u_c)
+    gs_lnl0: object   # (NT,) ln lambda_0 (elastic mean free path)
+    gs_lsn: object    # (NT,) ln(Sigma_0 / N) (trial rate of the screened Rutherford sampler)
+    gs_q1: object     # (NT,) Mott first-moment factor mcToQ1
+    gs_g2: object     # (NT,) Mott second-moment factor mcToG2PerG1
+    gs_dfac: object   # () the trapped test's range factor
 
 
 def _grid():
@@ -77,9 +82,10 @@ def _grid():
 
 
 def build_tables(mat, tcut, kcut, positron=False, max_hard_path=np.inf, pcut=None):
-    """Host float64 tables of `mat` for the cuts, particle and the msc hard path (eslab: max_step / hard_per_step);
-    pcut: the e+ production threshold of the GS scattering-power correction (default tcut)."""
-    key = (mat.name, float(tcut), float(kcut), bool(positron), float(max_hard_path), None if pcut is None else float(pcut))
+    """Host float64 tables of `mat` for the cuts and particle; pcut: the e+ production threshold of the GS
+    scattering-power correction (default tcut). max_hard_path is accepted for callers and not used (the GS step of
+    option 4 sets its own hard collisions per half step, emsc_gs)."""
+    key = (mat.name, float(tcut), float(kcut), bool(positron), None if pcut is None else float(pcut))
     if key in _CACHE:
         return _CACHE[key]
     lnt, T = _grid()
@@ -88,10 +94,6 @@ def build_tables(mat, tcut, kcut, positron=False, max_hard_path=np.inf, pcut=Non
     sa = eannihil.xsec_per_mm(mat, T) if positron else np.zeros_like(T)
     lam1 = emsc.lambda1(mat, T, tcut, positron, pcut)
     rng = eslab.csda_range(mat, T, tcut, kcut, positron)
-    uc = emsc.u_cut(mat, T, tcut, positron, max_hard_path, pcut)
-    soft = emsc.soft_transport_xsec(mat, T, uc, tcut, positron, pcut)
-    soft_all = emsc.soft_transport_xsec(mat, T, emsc.U_MAX, tcut, positron, pcut)
-    hard = emsc.hard_xsec(mat, T, uc, tcut, positron, pcut)
     lna = np.log(emsc.gs_params(mat, T, tcut, positron, pcut)[0])
     _, gs_rej, gs_spl = emsc.gs_material(mat, positron)
     z, n, a, ff, mass, inva23 = emsc_vi.material(mat)
@@ -103,8 +105,9 @@ def build_tables(mat, tcut, kcut, positron=False, max_hard_path=np.inf, pcut=Non
     brem_cum = np.cumsum(part, axis=0) / np.where(tot > 0, tot, 1.0)
     brem_x = _brem_inverse_cdf(mat, T, kcut, positron)
     mott = emsc.mott_coefficients()[np.minimum(z, 92).astype(int)]
-    out = Tables(lnt[0], lnt[1] - lnt[0], sb, sd, dedx, sa, lam1, rng, uc, soft, soft_all, hard, lna, gs_rej, gs_spl,
-                 brem_cum, brem_x, z, ff, mott, n, mass, np.float64(inva23), np.float64(eloss.radiation_length_mm(mat)))
+    out = Tables(lnt[0], lnt[1] - lnt[0], sb, sd, dedx, sa, lam1, rng, lna, gs_rej, gs_spl, brem_cum, brem_x, z, ff,
+                 mott, n, mass, np.float64(inva23), np.float64(eloss.radiation_length_mm(mat)),
+                 **GJ.host_tables(mat, tcut, positron, pcut, T))
     _CACHE[key] = out
     return out
 
@@ -312,15 +315,15 @@ def _slab_body(key, tab, mc, I, n, dt, L, tcut, kcut, dsmax, positron, msc, anni
             safe = jnp.minimum(zl, L - zl) if safety is None else safety(x)
             vi = T > emsc.MSC_ENERGY_LIMIT
             rT = I(tab.rng, T)
-            trapped = (rT < safe) & ~vi
-            mcap = jnp.where(trapped, jnp.inf, jnp.minimum(jnp.maximum(emsc.STEP_LAMBDA1 * I(tab.lam1, T),
-                                                                        eslab.MSC_MIN_STEP), dsmax))
             kv = VJ.kin(tab, T, tcut, positron)
-            sh = jnp.where(vi, VJ.coulomb_xsec(kv)[0][-1], jnp.where(trapped, 0.0, I(tab.hard, T)))
+            sh = jnp.where(vi, VJ.coulomb_xsec(kv)[0][-1], 0.0)
             free_h = jnp.where(sh > 0, expo(ks[2]) / jnp.where(sh > 0, sh, 1.0), jnp.inf)
             phys = jnp.minimum(jnp.minimum(free, rem), jnp.minimum(free_a, free_h))
             vst = VJ.step_limit(tab, T, tcut, positron, phys, rT, safe)
-            mcap = jnp.where(vi, jnp.where(vst["t"] < phys, vst["t"], jnp.inf), mcap)
+            # GS (pre-step T <= MSC_ENERGY_LIMIT): Geant4's fUseSafetyPlus step (emsc_gs)
+            gst = GJ.step_limit(ks[3], tab, I, T, phys, rT, jnp.maximum(safe, 0.0))
+            mt = jnp.where(vi, vst["t"], gst.t)
+            mcap = jnp.where(mt < phys, mt, jnp.inf)
         else:
             mcap = free_h = jnp.full(n, jnp.inf, dt)
         limit = jnp.minimum(rem, mcap)
@@ -339,48 +342,42 @@ def _slab_body(key, tab, mc, I, n, dt, L, tcut, kcut, dsmax, positron, msc, anni
             def hface(xx, uu, smax):
                 return jnp.minimum(_to_plane(xx, uu, pm, q, B, L, smax, unroll),
                                    _to_plane(xx, uu, pm, q, B, 0.0, smax, unroll))
-        if msc and field:
-            tau = jax.random.uniform(ks[3], (n,), dt)
-            leg1 = tau * plan
-            q1 = jnp.where(vi, vst["z"], leg1)                  # WentzelVI lanes: their whole geometric step
-            g1 = hface(x, d, q1) if boundary is None else material_face(x, d, q1, live)
-            out1 = leg1 >= g1
-            p1, d1 = _helix(x, d, pm, q, B, jnp.where(out1, g1, leg1))
-            tmid = jnp.maximum(T - dedx * (st["pend"] + 0.5 * plan), 0.5 * T)
-            s1 = jnp.where(trapped, I(tab.soft_all, tmid), I(tab.soft, tmid))
-            m1 = -jnp.expm1(-plan * s1)
-            u = jnp.minimum(expo(ks[4]) * m1, emsc.U_MAX)
-            dn = jnp.where(out1[:, None], d1, _rotate_u(d1, u, 2 * jnp.pi * jax.random.uniform(ks[5], (n,), dt)))
-            leg2 = plan - leg1
-            g2 = hface(p1, dn, leg2) if boundary is None else material_face(p1, dn, leg2, live & ~out1 & ~vi)
-            out2 = ~out1 & (leg2 >= g2)
-            step = jnp.where(out1, g1, jnp.where(out2, leg1 + g2, plan))
-            xn, dn = _helix(p1, dn, pm, q, B, jnp.where(out1, 0.0, jnp.where(out2, g2, leg2)))
-            left = out1 | out2
-            other = jnp.minimum(jnp.minimum(free, rem), free_a)
-            sub = (free_h < jnp.minimum(jnp.minimum(free, limit), free_a)) | (mcap < jnp.minimum(other, free_h))
-            apply = left | ~sub
-        elif msc:
-            tau = jax.random.uniform(ks[3], (n,), dt)
-            leg1 = tau * plan
-            q1 = jnp.where(vi, vst["z"], leg1)
-            g1 = to_face(x[:, 2], d[:, 2]) if boundary is None else material_face(x, d, q1, live)
-            out1 = leg1 >= g1
-            p1 = x + jnp.where(out1, g1, leg1)[:, None] * d
-            tmid = jnp.maximum(T - dedx * (st["pend"] + 0.5 * plan), 0.5 * T)
-            s1 = jnp.where(trapped, I(tab.soft_all, tmid), I(tab.soft, tmid))
-            m1 = -jnp.expm1(-plan * s1)
-            u = jnp.minimum(expo(ks[4]) * m1, emsc.U_MAX)
-            dn = jnp.where(out1[:, None], d, _rotate_u(d, u, 2 * jnp.pi * jax.random.uniform(ks[5], (n,), dt)))
-            leg2 = plan - leg1
-            g2 = to_face(p1[:, 2], dn[:, 2]) if boundary is None else material_face(p1, dn, leg2, live & ~out1 & ~vi)
-            out2 = ~out1 & (leg2 >= g2)
-            step = jnp.where(out1, g1, jnp.where(out2, leg1 + g2, plan))
-            xn = p1 + jnp.where(out1, 0.0, jnp.where(out2, g2, leg2))[:, None] * dn
-            left = out1 | out2
-            other = jnp.minimum(jnp.minimum(free, rem), free_a)
-            sub = (free_h < jnp.minimum(jnp.minimum(free, limit), free_a)) | (mcap < jnp.minimum(other, free_h))
-            apply = left | ~sub
+        if msc:
+            # GS lanes: the geometric distance along the pre-step direction (msc: SampleMSC's zpath; trapped:
+            # ComputeGeomPathLength; single scattering: the step), the angle and displacement in the direction's frame
+            gsl = live & ~vi
+            ms = gsl & (gst.mode == EG.MODE_MSC)
+            tr = gsl & (gst.mode == EG.MODE_TRAPPED)
+            s1h = gsl & gst.single
+            res = GJ.sample_msc(ks[4], tab, I, T, plan, rT, ms, ms | tr)
+            zz = jnp.where(ms, res.zpath, jnp.where(tr, GJ.geom_length(tab, I, T, plan, rT, gst.lam1), plan))
+            us = GJ.sample_single(ks[5], tab, I, T, s1h)
+            ez = jnp.zeros_like(d).at[:, 2].set(1.0)
+            ndir = jnp.where(s1h[:, None], _rotate_u(ez, us, 2 * jnp.pi * jax.random.uniform(ks[16], (n,), dt)),
+                             res.direction)
+            q1 = jnp.where(vi, vst["z"], zz)                    # both models: the whole geometric step
+            if boundary is not None:
+                g1 = material_face(x, d, q1, live)
+            elif field:
+                g1 = hface(x, d, q1)
+            else:
+                g1 = to_face(x[:, 2], d[:, 2])
+            out1 = g1 <= q1
+            geo = jnp.where(out1, g1, q1)
+            if field:
+                pv, dpost = _helix(x, d, pm, q, B, geo)
+            else:
+                pv, dpost = x + geo[:, None] * d, d
+            if safety is None:
+                psafe = jnp.clip(jnp.minimum(pv[:, 2], L - pv[:, 2]), 0.0, None)
+            else:
+                psafe = jnp.maximum(safety(pv), 0.0)
+            psafe = jnp.where(out1, 0.0, psafe)
+            xn = pv + VJ.cap_displacement(GJ.to_frame(dpost, res.displacement), psafe)
+            dn = jnp.where(out1[:, None], dpost, GJ.to_frame(dpost, ndir))
+            step = jnp.where(out1, jnp.where(zz > 0, plan * geo / jnp.where(zz > 0, zz, 1.0), geo), plan)
+            left = out1
+            apply = jnp.ones(n, bool)
         elif field:
             g = hface(x, d, plan) if boundary is None else material_face(x, d, plan, live)
             left = g <= plan
@@ -397,25 +394,12 @@ def _slab_body(key, tab, mc, I, n, dt, L, tcut, kcut, dsmax, positron, msc, anni
             # WentzelVI step (pre-step T > MSC_ENERGY_LIMIT): geometric length to the face, true length, scattering
             # and displacement at the step end in the frame of the post-step direction
             onv = live & vi
-            gv = g1                                             # the first leg's query, proposed vst["z"] for these
-            outv = gv <= vst["z"]
-            geo = jnp.where(outv, gv, vst["z"])
             vst = VJ.true_length(tab, vst, geo, phys, tcut, positron)
-            if field:
-                pv, dpost = _helix(x, d, pm, q, B, geo)
-            else:
-                pv, dpost = x + geo[:, None] * d, d
             dv, disp = VJ.sample_scattering(ks[20], tab, vst, dpost, tcut, positron, onv)
-            if safety is None:
-                psafe = jnp.clip(jnp.minimum(pv[:, 2], L - pv[:, 2]), 0.0, None)
-            else:
-                psafe = jnp.maximum(safety(pv), 0.0)
-            xv = pv + VJ.cap_displacement(disp, jnp.where(outv, 0.0, psafe))
+            xv = pv + VJ.cap_displacement(disp, psafe)
             xn = jnp.where(vi[:, None], xv, xn)
             dn = jnp.where(vi[:, None], dv, dn)
             step = jnp.where(vi, vst["t"], step)
-            left = jnp.where(vi, outv, left)
-            apply = apply | vi
         step = jnp.where(live, step, 0.0)
         xn = jnp.where(live[:, None], xn, x)
         dn = jnp.where(live[:, None], dn, d)
@@ -484,17 +468,6 @@ def _slab_body(key, tab, mc, I, n, dt, L, tcut, kcut, dsmax, positron, msc, anni
         if msc:
             hh = act & (free_h < jnp.minimum(jnp.minimum(limit, free), free_a))
             Th = jnp.where(hh, Tn, 1.0)
-            # GS: u from the screened Rutherford density above uc, accepted with the Mott rejection function
-            ucl = I(tab.uc, Th)
-            sA = 2.0 * jnp.exp(I(tab.lna, Th))
-            w1, w2 = 1 / (ucl + sA), 1 / (emsc.U_MAX + sA)
-            uh = jnp.clip(1 / (w1 - jax.random.uniform(ks[17], (n,), dt) * (w1 - w2)) - sA, ucl, emsc.U_MAX)
-            gi, gw = EJ.gs_node(Th)
-            gj = jnp.minimum(gi + 1, emsc.GS_NUM_EKIN - 1)
-            rj = EJ.rejection_rows(tab.gs_rej[gi], tab.gs_rej[gj], tab.gs_spl[gi], tab.gs_spl[gj], gw, uh)
-            acc = hh & ~vi & (jax.random.uniform(ks[18], (n,), dt) <= rj)
-            dh = _rotate_u(dn, uh, 2 * jnp.pi * jax.random.uniform(ks[19], (n,), dt))
-            dn = jnp.where(acc[:, None], dh, dn)
             # WentzelVI regime: single Coulomb scattering above theta_max (thinned to the post-step rate)
             kp = VJ.kin(tab, Th, tcut, positron)
             keep = hh & vi & (Th >= emsc.MSC_ENERGY_LIMIT)      # G4VEmProcess: model active at the post-step energy
