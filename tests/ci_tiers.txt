@@ -73,9 +73,9 @@ floor tests/test_eloss_jax_float32.py::test_sampled_loss_float32_agrees_with_flo
 floor tests/test_eloss_length.py::test_device_electron_length_loss_follows_numpy[float64]
 floor tests/test_eloss_length.py::test_sample_loss_rounds_paired_with_sample_loss[float64]
 floor tests/test_eslab.py::test_start_depth_default_is_identical_and_inside_start_exits_either_face
-floor tests/test_eslab_boundary_jax.py::test_exit_suppresses_endpoint_interactions[annih-2-True]
+floor tests/test_eslab_boundary_jax.py::test_exit_suppresses_endpoint_interactions[annih-oblique-True]
 floor tests/test_eslab_boundary_jax.py::test_null_hooks_and_far_boundary_preserve_exact_state_and_records[float32-True-True]
-floor tests/test_eslab_boundary_jax.py::test_state_only_finite_hooks_match_recorded_msc_exit[2-True-True]
+floor tests/test_eslab_boundary_jax.py::test_state_only_finite_hooks_match_recorded_msc_exit[oblique-True-True]
 floor tests/test_eslab_jax.py::test_boundary_starts_exit_outward_and_transport_inward[True-chunk1-float64]
 floor tests/test_eslab_jax.py::test_electron_options_are_inert_for_muons
 floor tests/test_eslab_jax.py::test_energy_balance_faces_and_dtype[True-True]
