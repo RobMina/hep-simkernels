@@ -6,8 +6,9 @@ float32. Public inputs only: iron plates in a uniform or two-region field, a muo
 11.3.2 through the small app `fieldslab.cc` (the hep-simlib recorder has no field option). The reference
 configuration of this validation: `QGSP_BERT` (EM option 0) at its default production cuts, with multiple-scattering
 lateral displacement for muons and hadrons switched on (`G4EmParameters::SetMuHadLateralDisplacement(true)`, as a
-production consumer of the kernel runs Geant4; amendment 1); every secondary is killed at birth, so the primary's loss
-is unchanged and delta rays are not followed (as `validation/g4musec`).
+production consumer of the kernel runs Geant4; amendment 1) and a 1 mm step limit in the iron plates (`max_step_mm`,
+amendment 4); every secondary is killed at birth, so the primary's loss is unchanged and delta rays are not followed
+(as `validation/g4musec`).
 
 Geometry (`campaign.json`, `campaign.py`): z the beam axis, y the field, x the bend plane; an air box of +-5 m
 transversely from z = -2 mm to the back face. Fields are `field.UniformRegions`: "uniform", 1 T along y everywhere;
@@ -65,6 +66,15 @@ at its own momentum, in place of Highland on the cumulative x/X0 (`msc_width="ly
 `"highland"` gives the previous model). The reference, its captures, tests, thresholds and the pass rule are
 unchanged; so is the list of expected failures.
 
+Amendment 4 (2026-12-18, recorded in `criteria.json` before the captures it affects; the amendment-3 analysis was
+not run): Geant4's own result depends on its step length in iron. With a 1 mm step limit and fresh seeds, against the
+default-stepping captures: the bend behind 40 mm of iron at 0.5 GeV/c +2.5 % (1M muons, 9 sigma) and its exit-angle
+width +2.4 %; in the stack at 2 GeV/c the stop z -5.0 mm (-0.17 %), its width +1.5 % and the last-plane angle widths
++1.4 % and +2.2 % (100k muons). The reference is re-captured with the 1 mm limit (`campaign.json` `max_step_mm` 1.0,
+seed base 7500000). Convergence, checked first: 0.5 mm against 1 mm moves the slab bend by -0.19 % (0.7 sigma), the
+stack stop z by -0.4 mm (0.7 sigma) and the widths by 0.7 % or less. Kernels, tests, thresholds, the pass rule and
+the expected failures are unchanged.
+
 Expected failures (stated 2026-12-17, after the analysis stage was submitted and before its records were combined;
 the model decision was taken on 2026-12-16): the exit x and y and the last-plane x and y of the kernel arms. Geant4's
 WentzelVI takes about one multiple-scattering step through a slab, and its exit spread, with lateral displacement
@@ -83,7 +93,7 @@ python validation/g4fieldslab/analyze.py --combine WORK/out/*.json --output-dir 
 
 ## Result
 
-Amendment 3: pending (the analysis re-run).
+Amendment 4 (1 mm reference, Lynch-Dahl kernels): pending.
 
 ### Amendment 2 (superseded kernel; failed)
 

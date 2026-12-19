@@ -52,6 +52,9 @@ def read_half(run: Path, case: dict, half: str) -> dict:
     disp = {bool(m["config"].get("muhad_lateral_displacement", False)) for m in meta}
     if len(disp) != 1:
         raise ValueError(f"{case['case']} {half}: shards with and without muon lateral displacement")
+    mstep = {float(m["config"].get("max_step_mm", 0.0)) for m in meta}
+    if len(mstep) != 1:
+        raise ValueError(f"{case['case']} {half}: shards with different step limits in iron")
     et = r[:, 1].astype(int)
     keep = et != 4                                    # the sample rule: decays in flight out
     r, et = r[keep], et[keep]
@@ -63,17 +66,23 @@ def read_half(run: Path, case: dict, half: str) -> dict:
            "last_thx": np.arctan2(lm[:, 0], lm[:, 2]), "last_thy": np.arctan2(lm[:, 1], lm[:, 2]),
            "cpu_s": sum(m["cpu_s"] for m in meta), "events": sum(m["config"]["events"] for m in meta),
            "materials": meta[0]["materials"], "geant4": meta[0]["geant4"],
-           "energy_cuts_MeV": meta[0].get("energy_cuts_MeV", {}), "muhad_lateral_displacement": disp.pop()}
+           "energy_cuts_MeV": meta[0].get("energy_cuts_MeV", {}), "muhad_lateral_displacement": disp.pop(),
+           "max_step_mm": mstep.pop()}
     return out
 
 
 def check_reference(camp: dict, ref: dict, case: dict) -> None:
-    """The Geant4 shards are the declared reference: lateral displacement as campaign.json says, and the kernels'
-    delta cuts (campaign.json kernel_delta_cut_MeV) equal to the shards' e- production thresholds."""
+    """The Geant4 shards are the declared reference: lateral displacement and the step limit in iron as campaign.json
+    says, and the kernels' delta cuts (campaign.json kernel_delta_cut_MeV) equal to the shards' e- production
+    thresholds."""
     want = bool(camp.get("muhad_lateral_displacement", False))
     if ref["muhad_lateral_displacement"] != want:
         raise SystemExit(f"{case['case']}: Geant4 shards have muhad lateral displacement "
                          f"{ref['muhad_lateral_displacement']}, campaign.json declares {want}")
+    step = float(camp.get("max_step_mm", 0.0))
+    if ref["max_step_mm"] != step:
+        raise SystemExit(f"{case['case']}: Geant4 shards have a {ref['max_step_mm']} mm step limit in iron, "
+                         f"campaign.json declares {step}")
     for m, cut in camp.get("kernel_delta_cut_MeV", {}).items():
         g4 = ref["energy_cuts_MeV"].get(m, {}).get("e-")
         if g4 is not None and abs(g4 - cut) > 1e-9 * cut:
