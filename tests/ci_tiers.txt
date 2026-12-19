@@ -132,13 +132,14 @@ floor tests/test_variance_reduction_jax.py::test_split_samples_match_the_referen
 # class II tables and samplers (their fixture builds the NumPy class II tables of three materials, about 3 minutes cold
 # on the slowest runners), the box-parameter checks, and the files of the combination search, cosmic muons, decays,
 # masked lanes, EM shower, toroidal field, kernel gradients, helix helpers, box lattice, mucorr consumers and Urban
-# fluctuations. Tests whose behaviour depends most on the JAX version (the compilation cache, the Pallas pulse kernel)
-# stay in both jobs.
+# fluctuations; and the NumPy GS step checks (test_emsc_gs; their device twins stay in both jobs). Tests whose
+# behaviour depends most on the JAX version (the compilation cache, the Pallas pulse kernel) stay in both jobs.
 current tests/test_combos.py::*
 current tests/test_cosmicmu.py::*
 current tests/test_csg_box_params.py::*
 current tests/test_decays_jax.py::*
 current tests/test_device_masked.py::*
+current tests/test_emsc_gs.py::*
 current tests/test_emsc_jax.py::test_samplers_match_the_reference
 current tests/test_emsc_jax.py::test_tables_match_the_reference
 current tests/test_emshower_jax.py::*
