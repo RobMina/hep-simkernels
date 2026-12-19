@@ -1,6 +1,8 @@
 """Unit tests: per-track slab thickness in eslab.electron_slab (a scalar gives the same draws as before), the convex
 piece world of estep (locate, exit, next piece), stepped transport through one slab-shaped piece against one
-electron_slab crossing of that slab, energy closure, and the track polylines across an air gap."""
+electron_slab crossing of that slab, energy closure, the track polylines across an air gap, the slab of a step on
+the piece's own faces (a track born inside a plate: one crossing from its depth, draw for draw) and eslab's path
+budget."""
 import sys
 from pathlib import Path
 
@@ -224,3 +226,58 @@ def test_track_dying_in_air_at_the_box_face_stops_inside_the_box(monkeypatch, po
     pairs = np.bincount(r.annihilation.track, minlength=n) // 2
     assert (pairs == int(positron)).all()
     np.testing.assert_allclose(r.air, T0, rtol=0, atol=1e-12)
+
+
+@pytest.mark.parametrize("positron", [False, True])
+def test_track_born_inside_a_plate_is_one_slab_crossing_on_its_faces(positron):
+    """e+- of 10 MeV born at mid-depth of a wide 19.05 mm Al plate at 80 degrees to its normal: the step is one
+    electron_slab crossing between the plate's own faces from that depth, draw for draw (a slab built along the
+    direction, with its far face perpendicular to it and faces inside the plate, kept more of these tracks in the
+    plate: ~7 % more of 30 MeV e+ at 80 degrees)."""
+    D, n, T0 = 19.05, 200, 10.0
+    world = estep.PieceWorld([_box("G4_Al", (-1e4, -1e4, 0.0), (1e4, 1e4, D))])
+    th = np.radians(80)
+    x = np.tile([0.0, 0.0, D / 2], (n, 1))
+    u = np.tile([np.sin(th), 0.0, np.cos(th)], (n, 1))
+    u /= np.linalg.norm(u, axis=1, keepdims=True)                   # as transport does
+    r = estep.transport(np.random.default_rng(21), world, {"G4_Al": M.ALUMINIUM}, x, u, T0, TCUT, KCUT,
+                        lo=(-2e4, -2e4, -1.0), hi=(2e4, 2e4, D + 1.0), air=None, positron=positron)
+    nrm = np.tile([0.0, 0.0, 1.0], (n, 1))
+    e1, e2 = estep._frame(nrm)
+    d0 = np.stack([(u * e1).sum(1), (u * e2).sum(1), u[:, 2]], axis=1)
+    ref = eslab.electron_slab(np.random.default_rng(21), M.ALUMINIUM, np.full(n, T0), d0, D, TCUT, KCUT,
+                              positron=positron, msc=True, z0=D / 2, max_path=1e4)
+    np.testing.assert_array_equal(r.escaped, ~ref.stopped)
+    np.testing.assert_array_equal(r.T, ref.T)
+    np.testing.assert_allclose(r.edep[0], ref.continuous, rtol=0, atol=1e-12)
+    out = r.escaped & (r.position[:, 2] > D / 2)
+    np.testing.assert_array_equal(out, ~ref.stopped & ~ref.reflected)
+    assert 0.05 < r.escaped.mean() < 0.95 and r.stopped.any()
+
+
+def test_slab_frame_is_the_face_pair_ahead_and_the_side_safety():
+    w = estep.PieceWorld([_box("G4_Al", (-10, -2, 0), (10, 2, 5))])
+    x = np.array([[0.0, 0.0, 1.0], [9.0, 0.0, 4.0], [0.0, 1.5, 2.5]])
+    u = np.array([[0.0, 0.6, 0.8], [0.6, 0.0, -0.8], [0.0, 1.0, 0.0]])
+    f = w.slab_frame(x, u, np.zeros(3, int), 0.5)
+    np.testing.assert_allclose(f.n, [[0, 1, 0], [1, 0, 0], [0, 1, 0]], atol=1e-15)   # first face ahead: y+, x+, y+
+    np.testing.assert_allclose(f.thickness, [4.0, 20.0, 4.0])                        # across that face and its opposite
+    np.testing.assert_allclose(f.z0, [2.0, 19.0, 3.5])
+    np.testing.assert_allclose(f.budget, [1.0, 1.0, 2.5])                           # nearest side face (>= 0.5)
+    g = w.slab_frame(x[:1], u[:1], np.zeros(1, int), 3.0)
+    np.testing.assert_allclose(g.budget, [3.0])
+
+
+def test_electron_slab_path_budget_pauses_moving_tracks_and_closes_energy():
+    n = 600
+    d = np.tile([0.0, 0.0, 1.0], (n, 1))
+    r = eslab.electron_slab(np.random.default_rng(5), M.ALUMINIUM, np.full(n, 20.0), d, 50.0, TCUT, KCUT, msc=True,
+                            z0=25.0, max_path=3.0)
+    assert r.paused.mean() > 0.9 and not (r.paused & r.stopped).any()
+    np.testing.assert_allclose(r.path[r.paused], 3.0, atol=1e-6)
+    assert (r.T[r.paused] > 0).all()
+    sec = (np.bincount(r.photons.track, r.photons.energy, minlength=n)
+           + np.bincount(r.deltas.track, r.deltas.energy, minlength=n))
+    np.testing.assert_allclose(r.T + r.continuous + sec, 20.0, rtol=1e-10)
+    assert eslab.electron_slab(np.random.default_rng(5), M.ALUMINIUM, np.full(4, 20.0), d[:4], 5.0, TCUT,
+                               KCUT).paused is None
