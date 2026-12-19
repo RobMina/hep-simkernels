@@ -90,6 +90,15 @@ The last-plane angle widths stay 1.8-3.7 % narrow: the plane is the iron's back 
 the kernel's direction there before the crossing arc's scattering (a diagnostic that includes it gives +0.4 to
 +1.9 %). The reference, tests, observables, thresholds, the pass rule and the expected failures are unchanged.
 
+Amendment 6 (2026-12-19, recorded in `criteria.json` before the amendment-5 analysis was run): Geant4 ends every step
+on a volume boundary; the kernels now end every field arc on the first material boundary along its chord
+(`transport.BOUNDARY_ARCS`), and `kernel_last_plane` reads a crossing arc that ends on the plane (within 0.1 mm) after
+its scattering kick: the next arc's start tangent, its start moved along it to the plane, or the end state of the
+track's last arc. The reason: with the kick at the end of an arc that straddles the plane, the last-plane angle
+depends on where the arc ends (10 mm arcs read 1.8-3.7 % narrow, 2.5 mm arcs and a read after the kick bracket
+Geant4). The reference, the mixed scheme, tests, the other observables, thresholds, the pass rule and the expected
+failures are unchanged.
+
 Expected failures (stated 2026-12-17, after the analysis stage was submitted and before its records were combined;
 the model decision was taken on 2026-12-16): the exit x and y and the last-plane x and y of the kernel arms. Geant4's
 WentzelVI takes about one multiple-scattering step through a slab, and its exit spread, with lateral displacement
@@ -108,7 +117,7 @@ python validation/g4fieldslab/analyze.py --combine WORK/out/*.json --output-dir 
 
 ## Result
 
-Amendment 5 (mixed scheme kernels, amendment-4 captures): pending.
+Amendments 5 and 6 (mixed scheme, boundary-aligned arcs, amendment-4 captures): pending.
 
 ### Amendment 4 (superseded kernel; failed)
 

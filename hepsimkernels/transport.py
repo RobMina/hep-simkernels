@@ -323,6 +323,32 @@ def wentzel_tail(rng, chin, theta_min, z, ffp2, p, mtarget, theta_max=THETA_TAIL
 
 
 RANGE_STEP = (0.2, 0.1)   # (dRoverRange, finalRange [mm]): arc limit near the end of the range, Geant4's muon default
+BOUNDARY_ARCS = True      # field transport: end each arc on the first material boundary along its chord
+BOUNDARY_EPS = 1e-2       # mm: boundaries closer than this to a chord's ends are not cut at (the helix cut lands
+                          # within microns of the boundary; a sliver below this joins the arc instead of a micro-arc)
+BOUNDARY_ITER = 4         # cut passes per arc (a pass after an exact cut is not needed)
+
+
+def first_boundary(lengths, m1s, m2s, cl, eps=BOUNDARY_EPS):
+    """(b, exact) [N]: the chord distance of the first material boundary in (eps, cl - eps) (eps scalar or [N]), inf
+    where there is none,
+    from a column's moments per material (lengths, m1s, m2s [N, M]: the length, the first and second moments of the
+    path parameter in each material, from the chord start; a contiguous stretch [s0, s1] has m1 / length = (s0 + s1) /
+    2 and m2 / length - (m1 / length)^2 = length^2 / 12). exact is False where a material of the chord is not one
+    contiguous stretch (its moments then place its ends inside its true span: a cut there needs another pass)."""
+    ln, m1, m2 = (np.asarray(v, float) for v in (lengths, m1s, m2s))
+    cl = np.asarray(cl, float)[:, None]
+    eps = np.asarray(eps, float)
+    eps = eps[:, None] if eps.ndim else eps
+    has = ln > 0
+    lns = np.where(has, ln, 1.0)
+    c = m1 / lns
+    st, en = c - ln / 2, c + ln / 2
+    var = m2 / lns - c * c
+    contig = np.abs(var - ln * ln / 12) <= 1e-3 * ln * ln + 1e-12 * (cl * cl + 1)
+    inner = lambda v: has & (v > eps) & (v < cl - eps)       # noqa: E731
+    cand = np.minimum(np.where(inner(st), st, np.inf), np.where(inner(en), en, np.inf))
+    return cand.min(axis=1), (~has | contig).all(axis=1)
 
 
 def range_step_arcs(h):
@@ -871,7 +897,8 @@ def step_transport(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400,
     lynch_dahl_theta0_sq) or "highland" (Highland with the log term on the cumulative x/X0;
     highland_var_increment). In a field every arc is also at most range_step_limit of the residual range
     (RANGE_STEP, Geant4's muon step function), so the state at a material boundary near the end of the range is
-    resolved.
+    resolved, and ends on the first material boundary along its chord (BOUNDARY_ARCS), as Geant4's steps end on
+    volume boundaries.
     corrections (both paths; None = CORRECTIONS, on): the G4MuBetheBlochModel corrections of muIoni (shell, Barkas,
     Bloch, Mott, the Kokoulin radiative correction; mucorr) in every material's dE/dx, delta spectrum, range table and
     the air / ambient loss; in a field with each track's charge (charge-odd Barkas and Mott terms), the range tables
@@ -1082,9 +1109,11 @@ def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, ra
     """step_transport in a magnetic field (NumPy reference of transport_jax.StepTransport(field=...)).
 
     Each iteration moves every live track along one helix arc of path h = min(substep, step, range_step_limit of the
-    shortest CSDA range at the entry |p| over `mats`: short arcs near the end of the range) (ehelix.helix, in the
-    field at the arc's midpoint for a position-dependent field, as ehelix.propagate: exact in a uniform region, second
-    order in the field gradient otherwise; an arc that crosses a region boundary takes its midpoint's field):
+    shortest CSDA range at the entry |p| over `mats`: short arcs near the end of the range), cut to end on the first
+    material boundary along its chord (BOUNDARY_ARCS: first_boundary from the column's moments, the arc shortened in
+    proportion and its column taken again; up to BOUNDARY_ITER passes where a material is not one stretch)
+    (ehelix.helix, in the field at the arc's midpoint for a position-dependent field, as ehelix.propagate: exact in a
+    uniform region, second order in the field gradient otherwise; an arc that crosses a region boundary takes its midpoint's field):
       1. the arc with the entry |p|; an arc that leaves the box is cut where it does (EXIT_BISECTIONS bisections);
       2. the material along the arc's chord (`column`; the chord is shorter than the arc by (k h)^2 / 24, k the
          curvature): straggled loss per material in name order with the range-out rules of the straight transport
@@ -1156,6 +1185,32 @@ def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, ra
         cl = np.linalg.norm(ch, axis=1)
         cd = np.where(cl[:, None] > 0, ch / np.where(cl > 0, cl, 1.0)[:, None], u)
         col = column(x, cd, cl)
+        if BOUNDARY_ARCS and mats:                          # end the arc on the first material boundary
+            todo = np.ones(len(a), bool)
+            for _ in range(BOUNDARY_ITER):
+                names = sorted(col)
+                if not names:
+                    break
+                b, exact = first_boundary(*(np.stack([col[m][j] for m in names], axis=1) for j in range(3)), cl,
+                                          BOUNDARY_EPS + 8 * np.finfo(float).eps * np.abs(x).max(axis=1))
+                cut = np.flatnonzero(todo & np.isfinite(b) & (b < cl))
+                if not len(cut):
+                    break
+                h[cut] *= b[cut] / cl[cut]
+                xe[cut] = ehelix.helix(x[cut], u[cut], pin[cut], qa[cut], B[cut], h[cut])[0]
+                out[cut] = _outside(xe[cut], lo, hi)
+                ch = xe - x
+                cl = np.linalg.norm(ch, axis=1)
+                cd = np.where(cl[:, None] > 0, ch / np.where(cl > 0, cl, 1.0)[:, None], u)
+                sub = column(x[cut], cd[cut], cl[cut])
+                col = {m: tuple(np.array(v, float) for v in col[m]) for m in col}
+                for m in set(col) | set(sub):
+                    if m not in col:
+                        col[m] = tuple(np.zeros(len(a)) for _ in range(3))
+                    for j in range(3):
+                        col[m][j][cut] = sub[m][j] if m in sub else 0.0
+                todo = np.zeros(len(a), bool)
+                todo[cut] = ~exact[cut]
         xs, s1, s2, solid = np.zeros(len(a)), np.zeros(len(a)), np.zeros(len(a)), np.zeros(len(a))
         kz, kc = np.zeros(len(a)), np.zeros(len(a))
         ke = np.zeros((len(a), len(ld_a))) if ld else None

@@ -32,6 +32,7 @@ import campaign as C  # noqa: E402
 NFIELD = 17
 MIN_REF = 400              # = 10 x bins: the least reference entries of a chi2 or a subset fraction
 TOL_FACE = 1e-2            # mm: a kernel track that left within this of the back face left through it
+TOL_PLANE = 0.1            # mm: an arc that ends within this past a plane ends on it (kernel_last_plane, amendment 6)
 
 
 # -- Geant4 -----------------------------------------------------------------------------------------------------------
@@ -230,6 +231,23 @@ def observe(camp, case, zl, fld, seg, pc, stopped, end, dend):
     v = cd[si]
     c, s = np.cos(ang)[:, None], np.sin(ang)[:, None]
     tan = v * c + np.cross(nb, v) * s + nb * np.sum(nb * v, axis=1)[:, None] * (1 - c)
+    # an arc that ends on the plane (boundary-aligned arcs end on every material boundary) is read after its kick:
+    # the next arc's start tangent, its start moved along it to the plane; the track's last arc, its end state
+    on = cross[si] & (zb[si] - zk[si] <= TOL_PLANE) & ~stoparc[si]
+    j = np.flatnonzero(on & nxt[si])
+    if len(j):
+        k = si[j] + 1
+        Bk = ehelix.field_at(fld, x0[k] + cd[k] * (L[k] / 2)[:, None])
+        bk = np.linalg.norm(Bk, axis=1)
+        nk = Bk / np.where(bk > 0, bk, 1.0)[:, None]
+        ak = ehelix.K * q * bk / peff[k] * (L[k] / 2)
+        ck, sk, vk = np.cos(ak)[:, None], np.sin(ak)[:, None], cd[k]
+        tk2 = vk * ck + np.cross(nk, vk) * sk + nk * np.sum(nk * vk, axis=1)[:, None] * (1 - ck)
+        tan[j] = tk2
+        pos[j] = x0[k] + tk2 * ((zk[si[j]] - x0[k, 2]) / np.where(tk2[:, 2] != 0, tk2[:, 2], 1.0))[:, None]
+    e = np.flatnonzero(on & ~nxt[si])
+    if len(e):
+        pos[e], tan[e] = end[tk[e]], dend[tk[e]]
     out["last"][tk] = pos
     out["last_thx"][tk] = np.arctan2(tan[:, 0], tan[:, 2])
     out["last_thy"][tk] = np.arctan2(tan[:, 1], tan[:, 2])

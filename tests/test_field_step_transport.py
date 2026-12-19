@@ -713,6 +713,83 @@ def test_range_step_limit():
     assert np.mean(g[1]) == pytest.approx(np.mean(dist), rel=0.03)
 
 
+def _stretch(*spans):
+    """(length, int s ds, int s^2 ds) of a material over the chord stretches spans [(s0, s1), ...]."""
+    return tuple(sum((b ** k - a ** k) / k for a, b in spans) for k in (1, 2, 3))
+
+
+FIRST_BOUNDARY_ROWS = (    # (chord, materials' stretches, first boundary, exact)
+    (10.0, [[(0, 3)], [(3, 10)]], 3.0, True),
+    (10.0, [[(0, 10)], []], np.inf, True),
+    (10.0, [[(2.5, 4)], []], 2.5, True),                     # a plate inside the chord, void around it
+    (10.0, [[(0, 2), (5, 7)], [(2, 5)]], 1.5, False),        # not one stretch: an early cut, then another pass
+    (10.0, [[(0, 0.004)], [(0.004, 10)]], np.inf, True),     # within BOUNDARY_EPS of the start
+    (10.0, [[(0, 9.996)], [(9.996, 10)]], np.inf, True),     # within BOUNDARY_EPS of the end
+    (400.0, [[(0, 123.25)], [(123.25, 400)]], 123.25, True),
+)
+
+
+def _first_boundary_args(dtype=float):
+    cl = np.array([r[0] for r in FIRST_BOUNDARY_ROWS], dtype)
+    mom = np.array([[_stretch(*m) if m else (0.0, 0.0, 0.0) for m in r[1]] for r in FIRST_BOUNDARY_ROWS], dtype)
+    return mom[..., 0], mom[..., 1], mom[..., 2], cl
+
+
+def test_first_boundary():
+    """The first material boundary along a chord from the column's moments: contiguous stretches exactly, a material
+    in two stretches flagged for another pass, nothing within BOUNDARY_EPS of either end; the device twin agrees in
+    float32 and float64."""
+    b, exact = T.first_boundary(*_first_boundary_args())
+    np.testing.assert_allclose(b, [r[2] for r in FIRST_BOUNDARY_ROWS], rtol=1e-12)
+    assert list(exact) == [r[3] for r in FIRST_BOUNDARY_ROWS]
+    pytest.importorskip("jax")
+    import jax.numpy as jnp
+    from hepsimkernels import transport_jax as TJ
+    for dt, rel in ((np.float32, 1e-5), (np.float64, 1e-12)):
+        if dt is np.float64 and not jnp.zeros(1, dt).dtype == np.float64:
+            continue
+        args = [jnp.asarray(v, dt) for v in _first_boundary_args(dt)]
+        bg, eg = TJ.first_boundary(*args, jnp.full(len(FIRST_BOUNDARY_ROWS), T.BOUNDARY_EPS, dt))
+        np.testing.assert_allclose(np.asarray(bg, float), b, rtol=rel)
+        assert list(np.asarray(eg)) == list(exact)
+
+
+def _straddles(seg, faces, tol):
+    """Arcs whose chord holds a face z strictly inside (by more than tol at both ends)."""
+    z0 = np.asarray(seg[1], float)[:, 2]
+    z1 = z0 + np.asarray(seg[2], float)[:, 2] * np.asarray(seg[3], float)
+    lo, hi = np.minimum(z0, z1), np.maximum(z0, z1)
+    return ((faces[None] > lo[:, None] + tol) & (faces[None] < hi[:, None] - tol)).any(axis=1)
+
+
+def test_field_arcs_end_on_material_boundaries():
+    """BOUNDARY_ARCS: no field arc straddles a material face (NumPy and device), and every face a track crosses ends
+    an arc; without it 10 mm arcs straddle the faces of a 40 / 10 / 25 mm stack."""
+    ps, pieces, z_end = stack(n=3)
+    lo, hi = box(z_end)
+    mats = {FE.name: FE, VT.name: VT}
+    o, d, p = gun(300, 1500.0, cone=0.3)
+    faces = np.unique([z for pc_ in pieces for z in (pc_[2][2], pc_[3][2])])
+    kw = dict(field=[0, 1.0, 0], charge=-1.0)
+    seg = T.step_transport(np.random.default_rng(4), column_of(ps), mats, o, d, p, lo, hi, **kw)[0]
+    assert not _straddles(seg, faces, 0.02).any()
+    z1 = np.asarray(seg[1])[:, 2] + np.asarray(seg[2])[:, 2] * np.asarray(seg[3])
+    on = np.abs(z1[:, None] - faces[None]).min(axis=1) < 0.02
+    assert on.sum() >= 0.9 * 300 * len(faces)
+    old = T.BOUNDARY_ARCS
+    T.BOUNDARY_ARCS = False
+    try:
+        seg_off = T.step_transport(np.random.default_rng(4), column_of(ps), mats, o, d, p, lo, hi, **kw)[0]
+    finally:
+        T.BOUNDARY_ARCS = old
+    assert _straddles(seg_off, faces, 0.02).mean() > 0.2
+    pytest.importorskip("jax")
+    from hepsimkernels import transport_jax as TJ
+    g = TJ.StepTransport(pieces, mats, lo, hi, batch_size=128, field=[0, 1.0, 0]).run(o, d, p, 4, charge=-1.0)
+    assert not _straddles(g[0], faces, 0.02).any()
+    assert len(g[0][0]) == pytest.approx(len(seg[0]), rel=0.05)
+
+
 def test_dedx_corrections_in_the_transport(monkeypatch):
     """The G4MuBetheBlochModel corrections (mucorr) are on by default in step_transport, off by default in the
     slab_loss building block: with the fluctuations replaced by the mean (deterministic), their shift of the slab loss
@@ -864,6 +941,14 @@ assert np.all(np.abs(lg - lnc) < 1e-4 * np.abs(lnc)), lg - lnc
 got = TJ.mixed_core_var(*(f32(a) for a in args))
 for g_, r_ in zip(got, ref):
     assert np.all(np.abs(np.asarray(g_, float) / r_ - 1) < 1e-4), np.asarray(g_, float) / r_ - 1
+from test_field_step_transport import stack, _straddles
+ps, pieces, z_end = stack(n=3)
+lo, hi = box(z_end)
+o, d, p = gun(300, 1500.0, cone=0.3)
+faces = np.unique([z for pc_ in pieces for z in (pc_[2][2], pc_[3][2])])
+g = TJ.StepTransport(pieces, {FE.name: FE, VT.name: VT}, lo, hi, batch_size=128, field=[0, 1.0, 0]).run(
+    o, d, p, 4, charge=-1.0)
+assert not _straddles(g[0], faces, 0.05).any(), _straddles(g[0], faces, 0.05).sum()
 print("ok")
 '''
 

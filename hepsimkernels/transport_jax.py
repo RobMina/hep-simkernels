@@ -169,6 +169,21 @@ def mixed_core_var(chin, chie, lnchia2, ffp2, n_tail=None):
     return 0.5 * (chin * core_n + chie * core_e).sum(axis=1), jnp.sqrt(s[:, 0])
 
 
+def first_boundary(ln, m1, m2, cl, eps):
+    """transport.first_boundary on the device; the contiguity test's rounding floor follows the device float."""
+    has = ln > 0
+    lns = jnp.where(has, ln, 1.)
+    c = m1 / lns
+    st, en = c - ln / 2, c + ln / 2
+    var = m2 / lns - c * c
+    fl = 4 * jnp.finfo(ln.dtype).eps * (cl[:, None] * cl[:, None] + 1) + 1e-12
+    contig = jnp.abs(var - ln * ln / 12) <= 1e-3 * ln * ln + fl
+    e, hi = eps[:, None], cl[:, None] - eps[:, None]
+    cand = jnp.minimum(jnp.where(has & (st > e) & (st < hi), st, jnp.inf),
+                       jnp.where(has & (en > e) & (en < hi), en, jnp.inf))
+    return cand.min(axis=1), (~has | contig).all(axis=1)
+
+
 def range_step_limit(r):
     """transport.range_step_limit on the device (RANGE_STEP read when the program is traced)."""
     if T.RANGE_STEP is None:
@@ -275,9 +290,10 @@ class StepTransport:
     ambient: the material of the path not in the world (default air, None = vacuum). delta_cut, tail, displacement and
     msc_width: as transport.step_transport's (default: transport.DELTA_CUT, the tail and the displacement on, the
     mixed scheme), with the same arc limit near the end of the range (transport.RANGE_STEP). run() then needs the
-    charge of every track. One segment per arc (its chord's direction, its path length); seg_cap defaults from the box
-    diagonal over the substep plus transport.range_step_arcs, capped at max_iter x ceil(step / substep) + 1. The
-    buffers are batch_size x seg_cap per column: a +-5 m box at the 10 mm substep gives ~2300 segments, ~1.4 GB of
+    charge of every track. One segment per arc (its chord's direction, its path length); arcs end on material
+    boundaries (transport.BOUNDARY_ARCS). seg_cap defaults from the box diagonal over the substep plus
+    transport.range_step_arcs and three per piece (the boundary cuts), capped at max_iter x ceil(step / substep) + 1.
+    The buffers are batch_size x seg_cap per column: a +-5 m box at the 10 mm substep gives ~2300 segments, ~1.4 GB of
     float64 buffers at batch_size 8192, so a large box takes a smaller batch_size or an explicit seg_cap.
 
     seg_cap: polyline segments kept per track (each step closes at most one; default from the box diagonal, capped at
@@ -345,8 +361,10 @@ class StepTransport:
                        np.array([wv["ke"][m] for m in self.names]).reshape(len(self.names), ne),
                        wv["z"], wv["lns"], wv["ff"], wv["mass"])
             self.arc_cap = self.max_iter * int(np.ceil(self.step / self.h_sub))
+            # boundary-aligned arcs: a track enters and leaves a convex piece at most once, each a cut (x 1.5 margin)
+            nb = 3 * len(pieces) if T.BOUNDARY_ARCS and navigator is None and pieces is not None else 0
             self.seg_cap = (int(seg_cap) if seg_cap is not None
-                            else min(int(np.ceil(1.5 * diag / self.h_sub)) + 8 + T.range_step_arcs(self.h_sub),
+                            else min(int(np.ceil(1.5 * diag / self.h_sub)) + 8 + T.range_step_arcs(self.h_sub) + nb,
                                      self.arc_cap + 1))
             const = isinstance(field, (np.ndarray, jax.Array, list, tuple))
             if not const and callable(getattr(field, "device", None)):
@@ -562,6 +580,26 @@ class StepTransport:
             cd, cl = unit(EJ.helix(pos, dirn, pin, q, B, h)[0] - pos, dirn)
             L = jnp.where(act, cl, 0.)
             m0, m1, m2 = self._column(world, pos, cd, L)
+            if M and T.BOUNDARY_ARCS:                       # end the arc on the first material boundary
+                beps = T.BOUNDARY_EPS + 8 * jnp.finfo(pos.dtype).eps * jnp.abs(pos).max(axis=1)
+                todo = act
+                for _ in range(2):
+                    b, exact = first_boundary(m0, m1, m2, L, beps)
+                    cut = todo & jnp.isfinite(b) & (b < L)
+
+                    def recut(args, b=b, cut=cut):
+                        h, out, cd, L, m0, m1, m2 = args
+                        hn = jnp.where(cut, h * jnp.where(cut, b, 0.) / jnp.where(L > 0, L, 1.), h)
+                        xe = EJ.helix(pos, dirn, pin, q, B, hn)[0]
+                        cdn, cln = unit(xe - pos, dirn)
+                        Ln = jnp.where(act, cln, 0.)
+                        n0, n1, n2 = self._column(world, pos, cdn, Ln)
+                        c2 = cut[:, None]
+                        return (hn, jnp.where(cut, outside(xe), out), jnp.where(c2, cdn, cd), jnp.where(cut, Ln, L),
+                                jnp.where(c2, n0, m0), jnp.where(c2, n1, m1), jnp.where(c2, n2, m2))
+
+                    h, out, cd, L, m0, m1, m2 = lax.cond(jnp.any(cut), recut, lambda a: a, (h, out, cd, L, m0, m1, m2))
+                    todo = cut & ~exact
             live, stop_at = act, jnp.full_like(p, jnp.inf)
             xs, s1, s2, solid, kz, kc = zero, zero, zero, zero, zero, zero
             for j in range(M):
