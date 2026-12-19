@@ -1,4 +1,5 @@
-"""Finite-material per-leg hooks; synthetic rates isolate transport from fluctuation statistics."""
+"""Finite-material boundary and safety hooks of the lane step; synthetic rates isolate transport from fluctuation
+statistics."""
 import inspect
 from functools import partial
 
@@ -16,17 +17,24 @@ N = 8
 KEY = jax.random.PRNGKey(19)
 
 
-def _tables(n=N, **changes):
+def _tables(n=N, range_per_mev=2.0, sigma1=40.0, **changes):
+    """Synthetic lane tables: range T / dedx (range_per_mev [mm/MeV]), the GS first transport cross section sigma1
+    [mm-1] all soft below u_c = 1e-3. The GS default lambda_0 = 1e12 mm puts every msc step in single-scattering mode
+    with no collision: msc steps are straight, of the length of the other processes."""
     def grid(value):
         return np.broadcast_to(np.asarray(value)[:, None] if np.ndim(value) else value, (n, SJ.NT)).copy()
 
     values = {name: grid(0.0) for name in SJ.Tables._fields}
-    values.update(lnt0=float(SJ._grid()[0][0]), dlnt=float(np.diff(SJ._grid()[0])[0]), ff_tmin=0.0,
-                  dedx=grid(0.5), lam1=grid(1e6), rng=grid(1e6), uc=grid(0.1), soft=grid(0.5),
-                  soft_all=grid(0.9), ue=grid(1.0), hard_cum=np.ones((n, 2, SJ.NT)),
-                  scr=np.full((n, 1, SJ.NT), 0.01), env=np.ones((n, 1, SJ.NT)),
+    nr, ng, nu = SJ.emsc._LNRATE.size, SJ.emsc._TGRID.size, SJ.emsc._LNU.size
+    values.update(lnt0=float(SJ._grid()[0][0]), dlnt=float(np.diff(SJ._grid()[0])[0]),
+                  dedx=grid(0.5), lam1=grid(1e6), rng=np.tile(SJ._grid()[1] * range_per_mev, (n, 1)), lna=grid(np.log(0.005)), gs_rej=np.ones((n, 31, 32)),
+                  gs_spl=np.tile([1.0, 0.0, 0.0, 0.0], (n, 31, 1)),
                   brem_cum=np.ones((n, 1, SJ.NT)), brem_x=np.full((n, SJ.NT, SJ.NX), 0.25),
-                  z=np.full((n, 1), 13.0), ffa=np.zeros((n, 1)), mott=np.zeros((n, 1, 5, 6)))
+                  z=np.full((n, 1), 13.0), ffa=np.zeros((n, 1)), mott=np.zeros((n, 1, 5, 6)),
+                  el_n=np.zeros((n, 1)), el_mass=np.ones((n, 1)), inva23=np.full(n, 0.1), radlen=np.full(n, 89.0),
+                  gs_lnuc=np.full((n, nr, ng), np.log(1e-3)), gs_lsig1=np.full((n, ng), np.log(sigma1)),
+                  gs_soft=np.zeros((n, ng, nu)), gs_lnl0=grid(np.log(1e12)), gs_lsn=grid(0.0), gs_q1=grid(1.0),
+                  gs_g2=grid(1.0), gs_dfac=np.ones(n))
     values.update({name: grid(value) for name, value in changes.items()})
     mc = SJ.eloss_jax.consts(M.BY_NAME["G4_Al"])
     mc = SJ.eloss_jax.MatConsts(*(np.full(n, v) for v in mc))
@@ -34,8 +42,12 @@ def _tables(n=N, **changes):
                          np.full(n, 0.01), np.ones(n))
 
 
-def _state(n=N, leg=2, dtype=np.float64, positron=False):
-    d = np.tile([1.0, 0.0, 0.0] if leg == 1 else [0.0, 0.0, 1.0], (n, 1)).astype(dtype)
+DIRECTIONS = {"x": [1.0, 0.0, 0.0], "oblique": [0.6, 0.0, 0.8], "z": [0.0, 0.0, 1.0]}
+PLAN = max(SJ.eslab.STEP_FRACTION * 100 / 0.5, SJ.eslab.FINAL_RANGE) - 0.3     # the step function's step in _state
+
+
+def _state(n=N, direction="z", dtype=np.float64, positron=False):
+    d = np.tile(DIRECTIONS[direction], (n, 1)).astype(dtype)
     st = SJ.lane_state(np.full(n, 100.0, dtype), d, np.full(n, 10.0, dtype), 20.0, positron=positron)
     st.update(pend=jnp.full(n, 0.3, dtype), path=jnp.full(n, 4.0, dtype))
     return st
@@ -55,19 +67,6 @@ def _expo(key, n=N, dtype=jnp.float64):
 
 def _advance(x, d, p, q, B, s):
     return (x + s[:, None] * d, d) if B is None else SJ.helix(x, d, p, q, B, s)
-
-
-def _legs(st, B, positron=False, plan=None, soft=0.5):
-    n, dt = st["T"].size, st["T"].dtype
-    plan = jnp.ones(n, dt) if plan is None else plan
-    ks = _keys(st)
-    p = jnp.sqrt(st["T"] * (st["T"] + 2 * SJ.ME))
-    q = 1.0 if positron else -1.0
-    s1 = jax.random.uniform(ks[3], (n,), dt) * plan
-    x1, d1 = _advance(st["x"], st["d"], p, q, B, s1)
-    u = jnp.minimum(_expo(ks[4], n, dt) * -jnp.expm1(-plan * soft), SJ.emsc.U_MAX)
-    d2 = SJ._rotate_uz(d1, 1 - u, 2 * jnp.pi * jax.random.uniform(ks[5], (n,), dt))
-    return p, q, s1, x1, d2, plan - s1
 
 
 def _wall_boundary(wall, side, calls=None):
@@ -97,18 +96,17 @@ def _wall_boundary(wall, side, calls=None):
     return boundary
 
 
-def _exit_case(st, B, leg, positron=False, plan=None, calls=None):
-    p, q, s1, x1, d2, s2 = _legs(st, B, positron, plan)
-    if leg == 1:
-        distance = 0.4 * s1
-        xn, dn = _advance(st["x"], st["d"], p, q, B, distance)
-    else:
-        distance = s1 + 0.4 * s2
-        xn, dn = _advance(x1, d2, p, q, B, 0.4 * s2)
+def _exit_case(st, B, positron=False, distance=0.4, calls=None):
+    """A lateral wall crossed at `distance` along the straight (or helical) step."""
+    n = st["T"].size
+    p = jnp.sqrt(st["T"] * (st["T"] + 2 * SJ.ME))
+    q = 1.0 if positron else -1.0
+    distance = jnp.full(n, distance, st["T"].dtype)
+    xn, dn = _advance(st["x"], st["d"], p, q, B, distance)
     wall = xn[:, 0]
     side = jnp.where(wall >= 0, 1.0, -1.0)
     safety = lambda x: jnp.maximum(jnp.minimum(side * (wall - x[:, 0]), jnp.minimum(x[:, 2], 20 - x[:, 2])), 0.0)
-    return _wall_boundary(wall, side, calls), safety, distance, xn, dn, (p, q, s1, x1, d2, s2)
+    return _wall_boundary(wall, side, calls), safety, distance, xn, dn, (p, q)
 
 
 @pytest.fixture
@@ -136,26 +134,21 @@ def _bytes(a, b):
         assert av.tobytes() == bv.tobytes()
 
 
-@pytest.mark.pr_params("1-False-False")
+@pytest.mark.pr_params("x-False-False")
 @pytest.mark.parametrize("field", [False, True])
 @pytest.mark.parametrize("positron", [False, True])
-@pytest.mark.parametrize("leg", [1, 2])
-def test_forced_msc_exit_uses_actual_leg_and_flushes_pending(mean_loss, field, positron, leg):
-    st, B, calls = _state(leg=leg, positron=positron), _field(field), []
-    boundary, safety, distance, xn, dn, legs = _exit_case(st, B, leg, positron, calls=calls)
+@pytest.mark.parametrize("direction", ["x", "oblique"])
+def test_forced_msc_exit_uses_the_whole_step_and_flushes_pending(mean_loss, field, positron, direction):
+    st, B, calls = _state(direction=direction, positron=positron), _field(field), []
+    boundary, safety, distance, xn, dn, (p, q) = _exit_case(st, B, positron, calls=calls)
     result, photons = _step(_tables(), st, B=B, positron=positron, boundary=boundary, safety=safety)
     jax.block_until_ready(result)
-    assert len(calls) == 2
-    p, q, s1, x1, d2, s2 = legs
+    assert len(calls) == 1                      # one query per msc step: its whole geometric length
     np.testing.assert_allclose(calls[0][0], st["x"], atol=1e-13)
     np.testing.assert_allclose(calls[0][1], st["d"], atol=1e-13)
     np.testing.assert_allclose(calls[0][2], p, atol=1e-13)
     assert calls[0][3] == q
-    np.testing.assert_allclose(calls[0][4], s1, atol=1e-13)
-    np.testing.assert_allclose(calls[1][0], xn if leg == 1 else x1, atol=1e-12)
-    np.testing.assert_allclose(calls[1][1], dn if leg == 1 else d2, atol=1e-12)
-    np.testing.assert_allclose(calls[1][2], p, atol=1e-13)
-    np.testing.assert_allclose(calls[1][4], 0.0 if leg == 1 else s2, atol=1e-13)
+    np.testing.assert_allclose(calls[0][4], PLAN, atol=1e-12)
     np.testing.assert_allclose(result["x"], xn, atol=1e-12)
     np.testing.assert_allclose(result["d"], dn, atol=1e-12)
     np.testing.assert_allclose(result["path"] - st["path"], distance, atol=1e-12)
@@ -167,24 +160,30 @@ def test_forced_msc_exit_uses_actual_leg_and_flushes_pending(mean_loss, field, p
     _no_records(photons)
 
 
-@pytest.mark.pr_params("annih-2-True")
+@pytest.mark.pr_params("annih-oblique-True")
 @pytest.mark.parametrize("field", [False, True])
-@pytest.mark.parametrize("leg", [1, 2])
-@pytest.mark.parametrize("interaction", ["brems", "delta", "hard", "annih"])
-def test_exit_suppresses_endpoint_interactions(mean_loss, field, leg, interaction):
-    st, B = _state(leg=leg, positron=True), _field(field)
-    index, name = {"brems": (0, "sig_b"), "delta": (0, "sig_d"),
-                   "hard": (2, "hard"), "annih": (1, "sig_a")}[interaction]
-    lt = _tables(**{name: np.asarray(_expo(_keys(st)[index]))})
-    lt = lt._replace(dsmax=np.full(N, 2.0))
-    boundary, safety, distance, xn, dn, _ = _exit_case(st, B, leg, True)
-    result, photons = _step(lt, st, B=B, positron=True, boundary=boundary, safety=safety)
-    control, cp = _step(lt, st, B=B, positron=True)
-    if interaction == "hard":
-        p, q, _, x1, d2, s2 = _legs(st, B, True)
-        _, no_hard = _advance(x1, d2, p, q, B, s2)
-        assert np.max(np.abs(np.asarray(control["d"] - no_hard))) > 1e-3
+@pytest.mark.parametrize("direction", ["x", "oblique"])
+@pytest.mark.parametrize("interaction", ["brems", "delta", "single", "annih"])
+def test_exit_suppresses_endpoint_interactions(mean_loss, field, direction, interaction):
+    """Each interaction is placed at the end of a step of length 1 (single: a GS single-scattering collision at
+    lambda_0 Exp = 1); the wall at 0.4 ends the step first and nothing happens."""
+    st, B = _state(direction=direction, positron=True), _field(field)
+    ks = _keys(st)
+    if interaction == "single":
+        lt = _tables(gs_lnl0=np.log(1.0 / np.asarray(jax.random.exponential(ks[3], (N,), jnp.float64))))
     else:
+        index, name = {"brems": (0, "sig_b"), "delta": (0, "sig_d"), "annih": (1, "sig_a")}[interaction]
+        lt = _tables(**{name: np.asarray(_expo(ks[index]))})
+    boundary, safety, distance, xn, dn, (p, q) = _exit_case(st, B, True)
+    result, photons = _step(lt, st, B=B, positron=True, boundary=boundary, safety=safety)
+    if interaction == "single":                 # on a boundary: single-scattering mode, the collision at 1 turns d
+        control, cp = _step(lt, st, B=B, positron=True, boundary=lambda x, d, p, q, B, s: jnp.full_like(s, jnp.inf),
+                            safety=lambda x: jnp.zeros(x.shape[0], x.dtype))
+        _, straight = _advance(st["x"], st["d"], p, q, B, jnp.ones(N))
+        np.testing.assert_allclose(control["path"] - st["path"], 1.0, atol=1e-12)
+        assert np.max(np.abs(np.asarray(control["d"] - straight))) > 1e-3
+    else:
+        control, cp = _step(lt, st, B=B, positron=True)
         assert np.asarray(control[{"brems": "nph", "delta": "nde", "annih": "nan"}[interaction]]).all()
     if interaction == "brems":
         assert np.asarray(cp.valid).all()
@@ -199,13 +198,13 @@ def test_exit_suppresses_endpoint_interactions(mean_loss, field, leg, interactio
     _no_records(photons)
 
 
-@pytest.mark.pr_params("2-True")
+@pytest.mark.pr_params("oblique-True")
 @pytest.mark.parametrize("field", [False, True])
-@pytest.mark.parametrize("leg", [1, 2])
-def test_stopping_precedes_boundary_exit(monkeypatch, field, leg):
+@pytest.mark.parametrize("direction", ["x", "oblique"])
+def test_stopping_precedes_boundary_exit(monkeypatch, field, direction):
     monkeypatch.setattr(SJ.eloss_jax, "sample_loss_electron", lambda key, mc, T, *args, **kwargs: T)
-    st, B = _state(leg=leg, positron=True), _field(field)
-    boundary, safety, distance, _, _, _ = _exit_case(st, B, leg, True)
+    st, B = _state(direction=direction, positron=True), _field(field)
+    boundary, safety, distance, _, _, _ = _exit_case(st, B, True)
     result, photons = _step(_tables(), st, B=B, positron=True, boundary=boundary, safety=safety)
     assert np.asarray(result["stopped"]).all()
     assert not np.asarray(result["exited"]).any()
@@ -221,20 +220,41 @@ def test_stopping_precedes_boundary_exit(monkeypatch, field, leg):
 @pytest.mark.pr_params("False")
 @pytest.mark.parametrize("field", [False, True])
 def test_lateral_safety_prevents_planar_range_trapping(mean_loss, field):
-    st, B, calls = _state(leg=1), _field(field), []
-    lt = _tables(rng=0.2)
+    """Range 0.2 mm: with the planar safety (10 mm) the track is trapped and steps by the step function alone; with
+    a lateral wall at 0.1 mm it takes GS msc steps (lambda_0 = 1e-3 mm: t = lambda_1 / 2 < 0.08 range)."""
+    st, B, calls = _state(direction="x"), _field(field), []
+    lt = _tables(range_per_mev=0.002, gs_lnl0=np.log(1e-3))
     boundary = _wall_boundary(jnp.full(N, 0.1), jnp.ones(N), calls)
     safety = lambda x: jnp.maximum(jnp.minimum(0.1 - x[:, 0], jnp.minimum(x[:, 2], 20 - x[:, 2])), 0.0)
     result, _ = _step(lt, st, B=B, boundary=boundary, safety=safety)
     jax.block_until_ready(result)
-    expected = jax.random.uniform(_keys(st)[3], (N,), jnp.float64)
-    np.testing.assert_allclose(calls[0][4], expected, atol=1e-13)
-    planar_calls = []
-    _step(lt, st, B=B, boundary=_wall_boundary(jnp.full(N, 0.1), jnp.ones(N), planar_calls),
-          safety=lambda x: jnp.minimum(x[:, 2], 20 - x[:, 2]))[0]["T"].block_until_ready()
-    rem = max(SJ.eslab.STEP_FRACTION * 100 / 0.5, SJ.eslab.FINAL_RANGE) - 0.3
-    np.testing.assert_allclose(planar_calls[0][4], expected * rem, atol=1e-12)
-    assert np.max(np.abs(calls[0][4] - planar_calls[0][4])) > 1.0
+    A = 0.005
+    lam1 = 1e-3 / (2 * A * ((1 + A) * np.log(1 / A + 1) - 1))
+    np.testing.assert_allclose(result["path"] - st["path"], 0.5 * lam1, rtol=1e-9)
+    assert (calls[0][4] <= 0.5 * lam1 * (1 + 1e-12)).all()
+    assert not np.asarray(result["exited"]).any()
+    planar, _ = _step(lt, st, B=B, boundary=_wall_boundary(jnp.full(N, 0.1), jnp.ones(N)),
+                      safety=lambda x: jnp.minimum(x[:, 2], 20 - x[:, 2]))
+    np.testing.assert_allclose(planar["path"] - st["path"], PLAN, rtol=1e-12)
+
+
+@pytest.mark.pr_params("True")
+@pytest.mark.parametrize("field", [False, True])
+def test_msc_steps_stay_inside_the_lateral_safety(mean_loss, field):
+    """GS msc steps end inside the safety sphere and their displacement is capped by the post-step safety: a track
+    reaches the lateral wall only on a single-scattering step, through the boundary query."""
+    st, B = _state(direction="x"), _field(field)
+    lt = _tables(range_per_mev=10.0, gs_lnl0=np.log(1e-3))
+    wall = 0.05
+    boundary = _wall_boundary(jnp.full(N, wall), jnp.ones(N))
+    safety = lambda x: jnp.maximum(jnp.minimum(wall - x[:, 0], jnp.minimum(x[:, 2], 20 - x[:, 2])), 0.0)
+    step = jax.jit(partial(SJ.lane_step, KEY, lt, jnp.arange(N), B=B, mott=False, boundary=boundary, safety=safety))
+    for _ in range(60):
+        st = step(st)
+        assert (np.asarray(st["x"][:, 0]) <= wall + 1e-12).all()
+    ex = np.asarray(st["exited"])
+    assert ex.any()
+    np.testing.assert_allclose(np.asarray(st["x"][ex, 0]), wall, atol=1e-9)
 
 
 @pytest.mark.pr_params("True-True")
@@ -253,10 +273,8 @@ def test_inactive_rows_receive_zero_proposals_and_remain_inert(mean_loss, field,
     result, photons = _step(_tables(), st, B=B, msc=msc, boundary=boundary,
                             safety=lambda x: jnp.zeros(x.shape[0], x.dtype))
     jax.block_until_ready(result)
-    assert len(calls) == (2 if msc else 1)
+    assert len(calls) == 1
     assert all((s >= 0).all() and (s[:2] == 0).all() for s in calls)
-    if msc:
-        np.testing.assert_array_equal(calls[1], 0.0)
     for name in st:
         if name != "it":
             _bytes(st[name][:2], result[name][:2])
@@ -298,7 +316,7 @@ def test_unscattered_exit_replaces_legacy_faces(mean_loss, monkeypatch, field):
         raise AssertionError("opt-in transport must not call the legacy helical face query")
 
     monkeypatch.setattr(SJ, "_to_plane", forbidden)
-    st, B = _state(leg=1), _field(field)
+    st, B = _state(direction="x"), _field(field)
     p = jnp.sqrt(st["T"] * (st["T"] + 2 * SJ.ME))
     distance = jnp.full(N, 0.25)
     xn, dn = _advance(st["x"], st["d"], p, -1.0, B, distance)
@@ -317,7 +335,7 @@ def test_unscattered_exit_replaces_legacy_faces(mean_loss, monkeypatch, field):
 @pytest.mark.parametrize("field", [False, True])
 @pytest.mark.parametrize("msc", [False, True])
 def test_complete_boundary_still_handles_axial_exit(mean_loss, field, msc):
-    st, B = _state(leg=2), _field(field)
+    st, B = _state(direction="z"), _field(field)
     st["x"] = st["x"].at[:, 2].set(20 - 1e-6)
     boundary = _wall_boundary(jnp.full(N, 1e6), jnp.ones(N))
     result, photons = _step(_tables(), st, B=B, msc=msc, boundary=boundary,
@@ -362,13 +380,13 @@ def _state_close(a, b):
             np.testing.assert_array_equal(av, bv, err_msg=name)
 
 
-@pytest.mark.pr_params("2-True-True")
+@pytest.mark.pr_params("oblique-True-True")
 @pytest.mark.parametrize("field", [False, True])
 @pytest.mark.parametrize("positron", [False, True])
-@pytest.mark.parametrize("leg", [1, 2])
-def test_state_only_finite_hooks_match_recorded_msc_exit(mean_loss, field, positron, leg):
-    st, B, lt = _state(leg=leg, positron=positron), _field(field), _tables()
-    boundary, safety, distance, _, _, _ = _exit_case(st, B, leg, positron)
+@pytest.mark.parametrize("direction", ["x", "oblique"])
+def test_state_only_finite_hooks_match_recorded_msc_exit(mean_loss, field, positron, direction):
+    st, B, lt = _state(direction=direction, positron=positron), _field(field), _tables()
+    boundary, safety, distance, _, _, _ = _exit_case(st, B, positron)
     kw = dict(B=B, positron=positron, boundary=boundary, safety=safety, mott=False)
     plain = jax.jit(partial(SJ.lane_step, KEY, lt, jnp.arange(N), **kw))(st)
     recorded, photons = _step(lt, st, B=B, positron=positron, boundary=boundary, safety=safety)
@@ -387,7 +405,7 @@ def test_state_only_does_not_construct_photon_records(monkeypatch, mean_loss, ho
     st, lt = _state(), _tables(sig_b=3.0)
     kw = {}
     if hooks:
-        boundary, safety, *_ = _exit_case(st, None, 2)
+        boundary, safety, *_ = _exit_case(_state(direction="oblique"), None)
         kw = dict(boundary=boundary, safety=safety)
     monkeypatch.setattr(SJ, "BremsPhotonRecord", forbidden)
     result = jax.jit(partial(SJ.lane_step, KEY, lt, jnp.arange(N), mott=False, **kw))(st)

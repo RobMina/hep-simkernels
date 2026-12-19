@@ -20,6 +20,12 @@ Index : 1     used in the geometry : Yes
 CASE = {"case": "al_1_e-_20", "material": "G4_Al", "thickness_mm": 1.0, "T_MeV": 20.0, "pdg": 11, "seed": 3}
 
 
+def test_positron_cut_from_log_reads_the_material_couple():
+    assert S.positron_cut_from_log(LOG, "G4_Al") == pytest.approx(0.568011)
+    with pytest.raises(ValueError):
+        S.positron_cut_from_log(LOG, "G4_W")
+
+
 def test_cuts_from_log_reads_the_material_couple():
     k, t = S.cuts_from_log(LOG, "G4_Al")
     assert k == pytest.approx(6.88731e-3) and t == pytest.approx(0.59668)

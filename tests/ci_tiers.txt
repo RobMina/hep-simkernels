@@ -4,6 +4,11 @@
 #   nightly  skipped unless --runnightly: runs only in .github/workflows/nightly.yml (every Python, the floor pins).
 #   floor    skipped in the floor-pins pull-request job (--floor-pins) unless --runnightly: it runs per PR in the
 #            current-pins job and nightly with the floor pins.
+#   current  skipped in the current-pins pull-request job (--current-pins) unless --runnightly: it runs per PR in the
+#            floor-pins job and nightly with every pin set (a test may not be both floor and current).
+#   pr       an exception to the nightly entries: a test or parameter they cover that still runs per PR.
+#
+# In a node id, "*" matches any run of characters.
 #
 # Every PR job must finish within 15 minutes with a cold JAX compilation cache; the entries are the longest tests of a
 # cold run. An entry whose test file is collected but that matches no test is an error (a renamed test).
@@ -23,6 +28,7 @@ nightly tests/test_device_kernels.py::test_std_sort_matches_libstdcxx[int32]
 nightly tests/test_ebrem_rel_jax.py::test_jax_dcs_loss_and_xsec_match_numpy[G4_W]
 nightly tests/test_eloss_length.py::test_device_electron_length_loss_follows_numpy[float32]
 nightly tests/test_eloss_length.py::test_sample_loss_rounds_paired_with_sample_loss[float32]
+nightly tests/test_emsc.py::test_mean_cosine_follows_lewis
 nightly tests/test_field_step_transport.py::test_device_field_float32
 nightly tests/test_field_step_transport.py::test_device_field_is_reproducible_and_fails_closed
 nightly tests/test_field_step_transport.py::test_lateral_displacement_switch
@@ -73,32 +79,24 @@ floor tests/test_ebrem_rel_jax.py::test_jax_dcs_loss_and_xsec_match_numpy[G4_POL
 floor tests/test_ebrem_rel_jax.py::test_jax_dcs_loss_and_xsec_match_numpy[G4_lAr]
 floor tests/test_ebrem_rel_jax.py::test_jax_sampler_matches_numpy[PS-20GeV-f32]
 floor tests/test_ebrem_rel_jax.py::test_jax_sampler_matches_numpy[PS-20GeV-f64]
-floor tests/test_eloss_jax.py::test_unrolled_sampler_same_draws
 floor tests/test_eloss_jax_float32.py::test_float32_kernels_hold_no_float64_operation[sample_unrolled-material]
 floor tests/test_eloss_jax_float32.py::test_float32_kernels_hold_no_float64_operation[sample_unrolled-stacked_consts]
 floor tests/test_eloss_jax_float32.py::test_sampled_loss_float32_agrees_with_float64[gas 990eV 1mm 3GeV (Urban)]
 floor tests/test_eloss_length.py::test_device_electron_length_loss_follows_numpy[float64]
 floor tests/test_eloss_length.py::test_sample_loss_rounds_paired_with_sample_loss[float64]
 floor tests/test_eslab.py::test_start_depth_default_is_identical_and_inside_start_exits_either_face
-floor tests/test_eslab_boundary_jax.py::test_exit_suppresses_endpoint_interactions[annih-2-True]
+floor tests/test_eslab_boundary_jax.py::test_exit_suppresses_endpoint_interactions[annih-oblique-True]
 floor tests/test_eslab_boundary_jax.py::test_null_hooks_and_far_boundary_preserve_exact_state_and_records[float32-True-True]
-floor tests/test_eslab_boundary_jax.py::test_state_only_finite_hooks_match_recorded_msc_exit[2-True-True]
+floor tests/test_eslab_boundary_jax.py::test_state_only_finite_hooks_match_recorded_msc_exit[oblique-True-True]
 floor tests/test_eslab_jax.py::test_boundary_starts_exit_outward_and_transport_inward[True-chunk1-float64]
-floor tests/test_eslab_jax.py::test_electron_options_are_inert_for_muons
 floor tests/test_eslab_jax.py::test_energy_balance_faces_and_dtype[True-True]
 floor tests/test_eslab_jax.py::test_lane_step_with_mixed_layer_types_equals_one_slab_call_per_type[False-field2-float64]
-floor tests/test_eslab_photons_jax.py::test_annihilation_is_not_a_brems_record
 floor tests/test_eslab_photons_jax.py::test_brems_records_match_state_only_steps[False-False-True-float32]
 floor tests/test_field_transport_jax.py::test_thin_layer_loss_and_width
-floor tests/test_gammasec_option4.py::test_angles_recoil_and_sharing_follow_the_5d_pdf[1000.0-False-True]
-floor tests/test_gammasec_option4.py::test_angles_recoil_and_sharing_follow_the_5d_pdf[1000.0-True-True]
 floor tests/test_gammasec_option4.py::test_angles_recoil_and_sharing_follow_the_5d_pdf[50.0-False-True]
-floor tests/test_gammasec_option4.py::test_angles_recoil_and_sharing_follow_the_5d_pdf[50.0-True-True]
 floor tests/test_gammasec_option4.py::test_energy_sharing_follows_the_bethe_heitler_dcs[1000.0-13]
-floor tests/test_gammasec_option4.py::test_option4_versus_option0_lepton_angles[1000.0-True]
 floor tests/test_gammasec_option4_jax.py::test_conversion_distribution[0-3.0]
 floor tests/test_gammasec_option4_jax.py::test_photon_direction_is_followed
-floor tests/test_gdml.py::test_torus_tiles_the_arc
 floor tests/test_mucorr.py::test_device_twins_both_dtypes
 floor tests/test_munuclear_jax.py::test_below_threshold_and_switches
 floor tests/test_musecondaries_jax.py::test_one_minus_cos_matches_cos_in_float64
@@ -119,8 +117,6 @@ floor tests/test_slab_jax.py::test_sample_matches_eloss_jax
 floor tests/test_slab_jax.py::test_slab_matches_numpy_in_distribution[mat0-800.0-300.0]
 floor tests/test_slab_jax.py::test_slab_with_radiative_matches_numpy_default[mat0-100000.0-200.0]
 floor tests/test_slab_jax.py::test_slab_xla_matches_reference
-floor tests/test_slabcompare.py::test_loss_pair_same_case_twice
-floor tests/test_slabcompare.py::test_positron_case_and_pdg_check
 floor tests/test_step_transport.py::test_device_ranges_out_at_the_csda_range
 floor tests/test_step_transport.py::test_device_scatters_as_highland
 floor tests/test_step_transport.py::test_device_track_keys_are_checked
@@ -130,3 +126,65 @@ floor tests/test_variance_reduction.py::test_forced_scheme_quick
 floor tests/test_variance_reduction_jax.py::test_reservoir_draws_in_the_material_of_the_chosen_step
 floor tests/test_variance_reduction_jax.py::test_reservoir_flush_emits_every_accumulated_process
 floor tests/test_variance_reduction_jax.py::test_split_samples_match_the_reference_draws[2-50000.0]
+#
+# Cold-cache trim (on processor models without a saved compilation cache the current job ran past 15 minutes: 16 on two
+# models, about 21 estimated on the slowest). Nightly: float32 cases of the box-parameter gradient checks and the mucorr
+# consumer checks (their float64 cases stay per PR); the box-parameter finite-difference gradients at one parameter
+# (argon half-length) per PR and the rest nightly; the GS class II float32 lanes (the float64 tables stay per PR, in the
+# floor job); the held-out Geant4 muon-nuclear summaries in hydrogen, iron and lead per PR (all seven energies, both
+# signs) and the other 34 elements nightly; float32 purity of the eloss kernels per PR for the unrolled sampler, the
+# others nightly; extra energies, elements and dtypes of gamma conversion and ebrem checks whose default cases stay per
+# PR; and the longest single checks of the emsc hard rate, the e+ annihilation record, the GDML torus tiling and two
+# slabcompare tool runs; and two opt-in levers (the unrolled eloss sampler, the electron options of the muon slab
+# kernel). Current (per PR in the floor-pins job only, which runs them already; nightly with every pin set): the GS
+# class II tables and samplers (their fixture builds the NumPy class II tables of three materials, about 3 minutes cold
+# on the slowest runners), the box-parameter checks, and the files of the combination search, cosmic muons, decays,
+# masked lanes, EM shower, toroidal field, kernel gradients, helix helpers, box lattice, mucorr consumers and Urban
+# fluctuations; and the NumPy GS step checks (test_emsc_gs; their device twins stay in both jobs). Tests whose
+# behaviour depends most on the JAX version (the compilation cache, the Pallas pulse kernel) stay in both jobs.
+current tests/test_combos.py::*
+current tests/test_cosmicmu.py::*
+current tests/test_csg_box_params.py::*
+current tests/test_decays_jax.py::*
+current tests/test_device_masked.py::*
+current tests/test_emsc_gs.py::*
+current tests/test_emsc_jax.py::test_samplers_match_the_reference
+current tests/test_emsc_jax.py::test_tables_match_the_reference
+current tests/test_emshower_jax.py::*
+current tests/test_field_toroidal.py::*
+current tests/test_gradients.py::*
+current tests/test_helix_helpers.py::*
+current tests/test_lattice.py::*
+current tests/test_mucorr_consumers.py::*
+current tests/test_ufluct.py::*
+nightly tests/test_csg_box_params.py::*float32]
+nightly tests/test_csg_box_params.py::test_column_gradients_equal_finite_differences
+pr tests/test_csg_box_params.py::test_column_gradients_equal_finite_differences[Argon-half-0-float64]
+nightly tests/test_csg_box_params.py::test_boundary_distance_gradients_equal_finite_differences
+pr tests/test_csg_box_params.py::test_boundary_distance_gradients_equal_finite_differences[Argon-half-0-float64]
+nightly tests/test_csg_box_params.py::test_rotated_gradients_equal_finite_differences[Slab-*]
+nightly tests/test_ebrem_rel_jax.py::test_jax_sampler_matches_numpy[W-10GeV-f32]
+nightly tests/test_ebrem_rel_jax.py::test_jax_sampler_matches_numpy[W-1TeV-f32]
+nightly tests/test_ebrem_rel_jax.py::test_jax_sampler_matches_numpy[lAr-5GeV-f32]
+nightly tests/test_eloss_jax_float32.py::test_float32_kernels_hold_no_float64_operation
+pr tests/test_eloss_jax_float32.py::test_float32_kernels_hold_no_float64_operation[sample_unrolled-*]
+nightly tests/test_eloss_jax.py::test_unrolled_sampler_same_draws
+nightly tests/test_emsc.py::test_hard_rate_at_u_cut_is_sigma1_over_c1
+nightly tests/test_emsc_jax.py::test_float32_lanes
+nightly tests/test_eslab_jax.py::test_electron_options_are_inert_for_muons
+nightly tests/test_eslab_photons_jax.py::test_annihilation_is_not_a_brems_record
+nightly tests/test_gammasec_option4.py::test_angles_recoil_and_sharing_follow_the_5d_pdf[1000.0-False-True]
+nightly tests/test_gammasec_option4.py::test_angles_recoil_and_sharing_follow_the_5d_pdf[1000.0-True-True]
+nightly tests/test_gammasec_option4.py::test_angles_recoil_and_sharing_follow_the_5d_pdf[50.0-True-True]
+nightly tests/test_gammasec_option4.py::test_energy_sharing_follows_the_bethe_heitler_dcs[1000.0-82]
+nightly tests/test_gammasec_option4.py::test_option4_versus_option0_lepton_angles[1000.0-*]
+nightly tests/test_gammasec_option4.py::test_option4_versus_option0_lepton_angles[200.0-*]
+nightly tests/test_gammasec_option4.py::test_option4_versus_option0_lepton_angles[50.0-False]
+nightly tests/test_gdml.py::test_torus_tiles_the_arc
+nightly tests/test_mucorr_consumers.py::*[float32*
+nightly tests/test_munuclear.py::test_heldout_geant4_summaries
+pr tests/test_munuclear.py::test_heldout_geant4_summaries[*-1-*]
+pr tests/test_munuclear.py::test_heldout_geant4_summaries[*-26-*]
+pr tests/test_munuclear.py::test_heldout_geant4_summaries[*-82-*]
+nightly tests/test_slabcompare.py::test_loss_pair_same_case_twice
+nightly tests/test_slabcompare.py::test_positron_case_and_pdg_check
