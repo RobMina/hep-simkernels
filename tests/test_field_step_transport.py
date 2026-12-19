@@ -231,9 +231,12 @@ def test_bending_in_a_thin_plate_follows_the_charge():
     for q, sign in ((-1.0, 1.0), (1.0, -1.0)):
         assert abs(np.mean(th[q]) - sign * expect) < 5 * np.std(th[q]) / np.sqrt(n)
     # without a field (and without the single-scattering tail) the same transport has no mean bending and the
-    # straight transport's scattering width
+    # straight transport's scattering width. The comparison needs a full-width Gaussian scheme: the mixed scheme's
+    # core stops at theta_c by construction (the tail carries the rest), so its core-only width is narrower; the
+    # mixed widths are tested against their own law in test_mixed_scheme_law.
     seg0, _, _, _, _, d0 = T.step_transport(np.random.default_rng(8), column_of(ps), {FE.name: FE}, o, d, p, lo, hi,
-                                            field=[0, 0, 0.0], charge=-1.0, return_end=True, tail=False)
+                                            field=[0, 0, 0.0], charge=-1.0, return_end=True, tail=False,
+                                            msc_width="lynch_dahl")
     s = T.step_transport(np.random.default_rng(8), column_of(ps), {FE.name: FE}, o, d, p, lo, hi, step=100.0,
                          return_end=True)
     assert abs(np.mean(thx(d0))) < 5 * np.std(thx(d0)) / np.sqrt(n)
