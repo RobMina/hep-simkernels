@@ -1,7 +1,8 @@
 """Test hooks: float64 device kernels (the suites check exact device-versus-NumPy parity, which holds in float64 only;
 float32 has its own subprocess tests), no GPU memory preallocation, JAX caches released per module,
 @pytest.mark.nightly / slow / weekly opt-in (--runnightly, --runslow, --runweekly), @pytest.mark.pr_params, the
-pull-request CI tiers of ci_tiers.txt (nightly; floor, skipped under --floor-pins); and the example experiment's
+pull-request CI tiers of ci_tiers.txt (nightly; floor, skipped under --floor-pins; current, skipped under
+--current-pins); and the example experiment's
 materials registered (example_materials)."""
 import gc
 import os
@@ -24,6 +25,9 @@ def pytest_addoption(parser):
                      help="also run @pytest.mark.nightly tests (moved out of pull-request CI for time; nightly.yml)")
     parser.addoption("--floor-pins", action="store_true", default=False,
                      help="floor-pins pull-request job: skip the 'floor' entries of ci_tiers.txt (unless --runnightly)")
+    parser.addoption("--current-pins", action="store_true", default=False,
+                     help="current-pins pull-request job: skip the 'current' entries of ci_tiers.txt "
+                          "(unless --runnightly)")
     parser.addoption("--runslow", action="store_true", default=False,
                      help="also run @pytest.mark.slow statistical validations (large samples, GB-scale memory)")
     parser.addoption("--runweekly", action="store_true", default=False,
@@ -34,6 +38,8 @@ def pytest_configure(config):
     config.addinivalue_line("markers", "nightly: full test too long for pull-request CI; skipped unless --runnightly")
     config.addinivalue_line("markers",
                             "floor_deferred: ci_tiers.txt 'floor' entry; skipped under --floor-pins unless --runnightly")
+    config.addinivalue_line("markers", "current_deferred: ci_tiers.txt 'current' entry; skipped under --current-pins "
+                                       "unless --runnightly")
     config.addinivalue_line("markers", "slow: large-sample statistical validation; skipped unless --runslow")
     config.addinivalue_line("markers", "pr_params(*ids): parameter ids kept per PR; the other ids are slow")
     config.addinivalue_line("markers", "weekly: validation too long for the nightly run; skipped unless --runweekly")
@@ -51,7 +57,7 @@ def _ci_tiers():
             line = line.strip()
             if line and not line.startswith("#"):
                 tier, _, node = line.partition(" ")
-                if tier not in ("nightly", "floor", "pr") or not node.strip():
+                if tier not in ("nightly", "floor", "current", "pr") or not node.strip():
                     raise pytest.UsageError(f"ci_tiers.txt: bad line {line!r}")
                 entries.append((tier, node.strip()))
     return entries
@@ -71,9 +77,10 @@ def _node_matcher(node):
 
 
 def _apply_ci_tiers(items, check):
-    """Mark the items listed in ci_tiers.txt nightly or floor_deferred ('pr' entries are exceptions to the nightly ones);
-    with check, an entry of a collected file must match (off when the command line names single tests, which collects
-    only part of a file)."""
+    """Mark the items listed in ci_tiers.txt nightly, floor_deferred or current_deferred ('pr' entries are exceptions to
+    the nightly ones); with check, an entry of a collected file must match (off when the command line names single
+    tests, which collects only part of a file). An item deferred in both pull-request jobs is an error: it would run
+    in neither."""
     ids = [(_repo_id(item), item) for item in items]
     files = {i.split("::")[0] for i, _ in ids}
     marks, kept = [], set()
@@ -85,10 +92,17 @@ def _apply_ci_tiers(items, check):
         if tier == "pr":
             kept.update(id(item) for item in hits)
         else:
-            marks += [(item, pytest.mark.nightly if tier == "nightly" else pytest.mark.floor_deferred) for item in hits]
+            mark = {"nightly": pytest.mark.nightly, "floor": pytest.mark.floor_deferred,
+                    "current": pytest.mark.current_deferred}[tier]
+            marks += [(item, mark) for item in hits]
+    deferred = {}
     for item, mark in marks:
         if not (mark.name == "nightly" and id(item) in kept):
             item.add_marker(mark)
+            if mark.name != "nightly":
+                deferred.setdefault(id(item), set()).add(mark.name)
+                if len(deferred[id(item)]) == 2:
+                    raise pytest.UsageError(f"ci_tiers.txt: {_repo_id(item)} is both 'floor' and 'current'")
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -107,7 +121,9 @@ def pytest_collection_modifyitems(config, items):
     skip_weekly = pytest.mark.skip(reason="weekly validation: run with --runweekly")
     skip_nightly = pytest.mark.skip(reason="nightly test: run with --runnightly")
     skip_floor = pytest.mark.skip(reason="deferred in the floor-pins PR job: run with --runnightly")
+    skip_current = pytest.mark.skip(reason="deferred in the current-pins PR job: run with --runnightly")
     floor_pins = config.getoption("--floor-pins")
+    current_pins = config.getoption("--current-pins")
     for item in items:
         if "weekly" in item.keywords:
             if not runweekly:
@@ -118,6 +134,8 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(skip_nightly)
         elif "floor_deferred" in item.keywords and floor_pins and not runnightly:
             item.add_marker(skip_floor)
+        elif "current_deferred" in item.keywords and current_pins and not runnightly:
+            item.add_marker(skip_current)
 
 
 @pytest.fixture(autouse=True, scope="module")

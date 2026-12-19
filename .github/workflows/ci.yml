@@ -4,7 +4,8 @@
 # - JAX floor: Python 3.10 with the floor pins (ci/requirements-floor.txt), the versions the DUNE fastsims run.
 # The full matrix (Python 3.10-3.14, the hep-simlib main canary) runs nightly (nightly.yml), with the tests that
 # tests/ci_tiers.txt moves out of pull-request CI for time: its "nightly" entries run only there, its "floor" entries
-# run per PR in the current job and are skipped in the floor job (--floor-pins). The @pytest.mark.slow and weekly
+# run per PR in the current job and are skipped in the floor job (--floor-pins), its "current" entries run per PR in
+# the floor job and are skipped in the current job (--current-pins). The @pytest.mark.slow and weekly
 # tiers stay opt-in (--runslow, --runweekly). pytest runs on the runner's 4 cores with pytest-xdist (--dist worksteal:
 # idle workers take queued tests from busy ones). JAX's persistent compilation cache (shared by the workers) is
 # restored from main's last run of the same job on the same processor model and saved by runs on main: XLA compiles
@@ -41,7 +42,7 @@ jobs:
             python: "3.13"
             pins: ci/requirements.txt
             cache: current
-            args: ""
+            args: --current-pins   # skips the "current" entries of tests/ci_tiers.txt (they run in the floor job)
           # The JAX floor of pyproject.toml (ci/requirements-floor.txt, also used as pip constraints, so pip fails if
           # the two disagree) on the oldest Python. The floor is set by downstream pins (the DUNE fastsims run jax
           # 0.6.2, the last release with Python 3.10 wheels): a failure here is fixed in the code or its tolerances,
