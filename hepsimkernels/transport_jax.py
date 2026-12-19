@@ -148,6 +148,35 @@ def lynch_dahl_theta0_sq(chic2, lsum, f=T.LD_F):
     return jnp.where(chic2 > 0, chic2 / (1 + f * f) * fv, 0.)
 
 
+def wentzel_ln_chia2(z, lns, p, mass=eloss.MMU):
+    """transport.wentzel_ln_chia2 on the device."""
+    p = jnp.maximum(p, 1e-3)
+    ib2 = 1 + mass * mass / (p * p)
+    c = jnp.where(z[None, :] > 1, jnp.minimum(1.13 * z[None, :], 1.13 + 3.76 * (z[None, :] * eloss.ALPHA) ** 2
+                                              * ib2[:, None]), 1.)
+    return lns[None, :] + jnp.log(c) - 2 * jnp.log(p)[:, None]
+
+
+def mixed_core_var(chin, chie, lnchia2, ffp2, n_tail=None):
+    """transport.mixed_core_var on the device."""
+    n_tail = T.MIXED_TAIL_N if n_tail is None else n_tail
+    a = jnp.exp(lnchia2)
+    s = (chin.sum(axis=1) / n_tail)[:, None]
+    x = ffp2 * s / 2
+    core_n = jnp.log1p(s / a) - s / (s + a) + (-jnp.log1p(x) + 1 / (1 + x) - 1)
+    se = T.ME_OVER_MMU ** 2
+    core_e = jnp.log1p(se / a) - se / (se + a)
+    return 0.5 * (chin * core_n + chie * core_e).sum(axis=1), jnp.sqrt(s[:, 0])
+
+
+def range_step_limit(r):
+    """transport.range_step_limit on the device (RANGE_STEP read when the program is traced)."""
+    if T.RANGE_STEP is None:
+        return jnp.full_like(r, jnp.inf)
+    al, f = T.RANGE_STEP
+    return jnp.where(r > f, r * al + f * (1 - al) * (2 - f / jnp.maximum(r, f)), f)
+
+
 def msc_sample(key, var, e1, e2):
     """transport.msc_sample on the device: correlated (angle, displacement) [n, 2] in two transverse planes."""
     kt, ky = jax.random.split(key)
@@ -245,8 +274,9 @@ class StepTransport:
     a callable B(x) on device arrays (compiled in). substep [mm]: the helix arc of each iteration (at most step);
     ambient: the material of the path not in the world (default air, None = vacuum). delta_cut, tail, displacement and
     msc_width: as transport.step_transport's (default: transport.DELTA_CUT, the tail and the displacement on, the
-    Lynch-Dahl width). run() then needs the charge of every track. One segment per arc (its chord's direction, its path
-    length); seg_cap defaults from the box diagonal over the substep, capped at max_iter x ceil(step / substep) + 1. The
+    mixed scheme), with the same arc limit near the end of the range (transport.RANGE_STEP). run() then needs the
+    charge of every track. One segment per arc (its chord's direction, its path length); seg_cap defaults from the box
+    diagonal over the substep plus transport.range_step_arcs, capped at max_iter x ceil(step / substep) + 1. The
     buffers are batch_size x seg_cap per column: a +-5 m box at the 10 mm substep gives ~2300 segments, ~1.4 GB of
     float64 buffers at batch_size 8192, so a large box takes a smaller batch_size or an explicit seg_cap.
 
@@ -309,9 +339,15 @@ class StepTransport:
             self.msc_width = T._msc_width(msc_width)
             _, ldk, lda, ldb = T.lynch_dahl_elements(dict(zip(self.names, self.mats)))
             self.ld = (np.array([ldk[m] for m in self.names]).reshape(len(self.names), len(lda)), lda, ldb)
+            wv = T.wentzel_elements(dict(zip(self.names, self.mats)))
+            ne = len(wv["z"])
+            self.wv = (np.array([wv["kn"][m] for m in self.names]).reshape(len(self.names), ne),
+                       np.array([wv["ke"][m] for m in self.names]).reshape(len(self.names), ne),
+                       wv["z"], wv["lns"], wv["ff"], wv["mass"])
             self.arc_cap = self.max_iter * int(np.ceil(self.step / self.h_sub))
             self.seg_cap = (int(seg_cap) if seg_cap is not None
-                            else min(int(np.ceil(1.5 * diag / self.h_sub)) + 8, self.arc_cap + 1))
+                            else min(int(np.ceil(1.5 * diag / self.h_sub)) + 8 + T.range_step_arcs(self.h_sub),
+                                     self.arc_cap + 1))
             const = isinstance(field, (np.ndarray, jax.Array, list, tuple))
             if not const and callable(getattr(field, "device", None)):
                 field = field.device()                      # NumPy field object -> its device twin
@@ -513,6 +549,11 @@ class StepTransport:
             act = active
             pin = jnp.where(act, pc, 1.)
             h = jnp.where(act, h_sub, 0.)
+            if M:                                           # short arcs near the end of the range (RANGE_STEP)
+                rmin = csda_range(tg[0], rg[0], pin)
+                for j in range(1, M):
+                    rmin = jnp.minimum(rmin, csda_range(tg[j], rg[j], pin))
+                h = jnp.where(act, jnp.minimum(h, range_step_limit(rmin)), 0.)
             B, _ = EJ.evaluate(fld, pos)
             if self.field_varying:
                 B, _ = EJ.evaluate(fld, EJ.helix(pos, dirn, pin, q, B, 0.5 * h)[0])
@@ -577,7 +618,15 @@ class StepTransport:
             xsafe = jnp.where(xs > 0, xs, 1.)
             c1, c2 = s1 / xsafe, s2 / xsafe
             psc = jnp.sqrt(pin * jnp.maximum(pout, 1.))
-            if self.msc_width == "lynch_dahl":
+            if self.msc_width == "mixed":
+                wkn, wke, wz, wlns, wff, wmass = (jnp.asarray(v, dtype=pc.dtype) for v in self.wv)
+                pb2 = ((psc * psc / jnp.sqrt(psc * psc + eloss.MMU ** 2)) ** 2)[:, None]
+                chin = jnp.where(sc[:, None], (m0 @ wkn) / pb2, 0.)
+                ffp2 = wff[None, :] * (psc * psc)[:, None]
+                var, thc = mixed_core_var(chin, jnp.where(sc[:, None], (m0 @ wke) / pb2, 0.),
+                                          wentzel_ln_chia2(wz, wlns, psc), ffp2)
+                var = jnp.where(sc, var, 0.)
+            elif self.msc_width == "lynch_dahl":
                 ldk, lda, ldb = (jnp.asarray(v, dtype=pc.dtype) for v in self.ld)
                 dc, dl = lynch_dahl_cumulants(m0 @ ldk, lda, ldb, psc)
                 var = jnp.where(sc, jnp.maximum(lynch_dahl_theta0_sq(lcum + dc, lsum + dl)
@@ -590,7 +639,12 @@ class StepTransport:
             dth, dy = msc_sample(jax.random.fold_in(k, MSC_FOLD), var, e1, e1 * e1 + jnp.maximum(c2 - c1 * c1, 0.))
             xcum = jnp.where(sc, xcum + xs, xcum)
             vcum = jnp.where(sc, vcum + var, vcum)
-            if self.tail:
+            if self.tail and self.msc_width == "mixed":
+                tt = MJ.wentzel_tail(jax.random.split(jax.random.fold_in(k, TAIL_FOLD), n), chin, thc, wz, ffp2, psc,
+                                     wmass)
+                dth = dth + tt
+                dy = dy + tt * e1[:, None]
+            elif self.tail:
                 pb2 = (psc * psc / jnp.sqrt(psc * psc + eloss.MMU ** 2)) ** 2
                 chi = jnp.where(sc, kz / pb2, 0.)
                 ccum = ccum + chi

@@ -24,8 +24,8 @@ The kernels (`analyze.py`) run the same box as z layers (`ZLayers`: a step_trans
 navigator) with the registered `G4_Fe`, `G4_PLASTIC_SC_VINYLTOLUENE` and `G4_AIR`, step 500 mm, helix substeps of
 10 mm, the delta cut at Geant4's e- production thresholds (0.955 MeV in iron, 0.282 MeV in vinyltoluene) and the
 single-scattering tail on, and the G4MuBetheBlochModel dE/dx corrections (`mucorr`: shell, Barkas, Bloch, Mott,
-Kokoulin) with each case's charge (amendment 2; the transport's default), and the Lynch-Dahl scattering width
-(amendment 3; the transport's default). Arms: Geant4 half B against half A (the null: it measures the tests' own false-failure rate); NumPy float64
+Kokoulin) with each case's charge (amendment 2; the transport's default), the mixed scattering scheme under Geant4's
+WentzelVI single-scattering law and the arc limit near the end of the range (amendment 5; the transport's defaults). Arms: Geant4 half B against half A (the null: it measures the tests' own false-failure rate); NumPy float64
 on 100k muons per case; the device kernel in float64 and in float32 on 200k (CPU JAX).
 
 Observables: the fractions stopped, leaving through the back, leaving through the front or a side, and the fraction
@@ -75,6 +75,21 @@ seed base 7500000). Convergence, checked first: 0.5 mm against 1 mm moves the sl
 stack stop z by -0.4 mm (0.7 sigma) and the widths by 0.7 % or less. Kernels, tests, thresholds, the pass rule and
 the expected failures are unchanged.
 
+Amendment 5 (2026-12-19, recorded in `criteria.json` before the analysis re-run it affects; the amendment-4 captures
+are reused): after the amendment-4 analysis failed (result below; that verdict stands), the kernels scatter each arc
+in the mixed scheme of Geant4's muon physics (WentzelVI with single Coulomb scattering): a Gaussian core of the
+collisions below an angle theta_c and the single scatters above it, both under the single-scattering law of Geant4's
+`G4WentzelOKandVIxSection` (Thomas-Fermi screening, the exponential nuclear form factor, the spin, Mott and recoil
+weight), with no state carried along the track (`msc_width="mixed"`, the default). Every arc is also at most Geant4's
+muon step function of the residual range (dRoverRange 0.2, finalRange 0.1 mm; `transport.RANGE_STEP`). The reason, in
+diagnostics on the amendment-4 captures (not records): the cumulative Lynch-Dahl core already holds part of the
+single-scattering tail the kernel then adds, Geant4's screening angle in iron is 1.51 times Moliere's, and Geant4's
+form factor cuts the tail less. With the mixed scheme the slab exit-angle and exit-position widths come within 0.6 %
+of Geant4, the stack's stop-depth, layer and last-plane position widths within 1.3 % and the stop-z mean within 2 mm.
+The last-plane angle widths stay 1.8-3.7 % narrow: the plane is the iron's back face, and the declared observable reads
+the kernel's direction there before the crossing arc's scattering (a diagnostic that includes it gives +0.4 to
++1.9 %). The reference, tests, observables, thresholds, the pass rule and the expected failures are unchanged.
+
 Expected failures (stated 2026-12-17, after the analysis stage was submitted and before its records were combined;
 the model decision was taken on 2026-12-16): the exit x and y and the last-plane x and y of the kernel arms. Geant4's
 WentzelVI takes about one multiple-scattering step through a slab, and its exit spread, with lateral displacement
@@ -93,9 +108,13 @@ python validation/g4fieldslab/analyze.py --combine WORK/out/*.json --output-dir 
 
 ## Result
 
+Amendment 5 (mixed scheme kernels, amendment-4 captures): pending.
+
+### Amendment 4 (superseded kernel; failed)
+
 Amendment 4 analysis, full Geant4 campaign at the 1 mm step limit (2 x 100k per case, 12 cases), kernels with the
 Lynch-Dahl width, the delta cut, the single-scattering tail, the lateral displacement and the dE/dx corrections
-(`record_float64.json`, `record_float32.json`, summary statistics). **The kernel arms fail**, including tests beyond the
+(`record_amend4_float64.json`, `record_amend4_float32.json`, summary statistics). **The kernel arms fail**, including tests beyond the
 declared expected failures:
 
 | Arm | Tests | Failing (Bonferroni p < 1e-3) | Bonferroni min p | Verdict |

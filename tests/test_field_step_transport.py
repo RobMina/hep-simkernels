@@ -385,19 +385,18 @@ def _tail_counts(th, theta0, k=5.0):
 
 
 def test_single_scattering_tail():
-    """3 GeV/c through 40 mm iron, no field: the tail adds the single scatters beyond the Gaussian core (counts
-    beyond 5 theta0 against the screened-Rutherford estimate with the form factor, convolved with the core) and leaves
-    the core width; the
-    device draws the same tail."""
+    """3 GeV/c through 40 mm iron, no field, msc_width "lynch_dahl": the tail adds the single scatters beyond the
+    Gaussian core (counts beyond 5 theta0 against the screened-Rutherford estimate with the form factor, convolved with
+    the core) and leaves the core width; the device draws the same tail."""
     ps = W.PieceSet([zbox(FE, 0.0, 40.0)])
     lo, hi = box(40.0)
     n, P = 20000, 3000.0
     o, d, p = gun(n, P)
-    th0 = T.lynch_dahl_theta0(FE, 40.0, P - 25.0)[0]             # the field transport's default width
+    th0 = T.lynch_dahl_theta0(FE, 40.0, P - 25.0)[0]
     out = {}
     for tail in (False, True):
         r = T.step_transport(np.random.default_rng(5), column_of(ps), {FE.name: FE}, o, d, p, lo, hi,
-                             field=[0, 0, 0.0], charge=-1.0, return_end=True, tail=tail)
+                             field=[0, 0, 0.0], charge=-1.0, return_end=True, tail=tail, msc_width="lynch_dahl")
         out[tail] = thx(r[5])
     q = lambda v: np.subtract(*np.quantile(v, [0.8413, 0.1587])) / 2           # core width (68 % half range)
     assert q(out[True]) == pytest.approx(q(out[False]), rel=0.05)
@@ -422,16 +421,16 @@ def test_single_scattering_tail():
     pytest.importorskip("jax")
     from hepsimkernels import transport_jax as TJ
     g = TJ.StepTransport([zbox(FE, 0.0, 40.0)], {FE.name: FE}, lo, hi, batch_size=2048, seg_cap=16,
-                         field=[0, 0, 0.0]).run(o, d, p, 3, charge=-1.0, return_end=True)
+                         field=[0, 0, 0.0], msc_width="lynch_dahl").run(o, d, p, 3, charge=-1.0, return_end=True)
     cg = _tail_counts(thx(g[5]), th0)
     assert abs(cg - c1) < 5 * np.sqrt(cg + c1 + 1), (cg, c1)
     assert q(thx(g[5])) == pytest.approx(q(out[True]), rel=0.05)
 
 
 def test_lateral_displacement_switch():
-    """One 41 mm arc through 40 mm iron, no field: with the displacement (default) the exit spread is the PDG slab
-    value theta0 L / sqrt(3); displacement=False leaves the track where the helix ends (x = 0) with the same angle;
-    the device follows."""
+    """One 41 mm arc through 40 mm iron, no field, msc_width "lynch_dahl": with the displacement (default) the exit
+    spread is the PDG slab value theta0 L / sqrt(3); displacement=False leaves the track where the helix ends (x = 0)
+    with the same angle; the device follows."""
     ps = W.PieceSet([zbox(FE, 0.0, 40.0)])
     lo, hi = box(40.0)
     n, P = 4000, 3000.0
@@ -441,14 +440,15 @@ def test_lateral_displacement_switch():
     for disp in (None, False):
         r[disp] = T.step_transport(np.random.default_rng(7), column_of(ps), {FE.name: FE}, o, d, p, lo, hi,
                                    field=[0, 0, 0.0], charge=-1.0, substep=50.0, return_end=True, tail=False,
-                                   displacement=disp)
+                                   displacement=disp, msc_width="lynch_dahl")
     assert np.std(r[None][4][:, 0]) == pytest.approx(th0 * 40.0 / np.sqrt(3), rel=0.06)
     assert np.max(np.abs(r[False][4][:, :2])) < 1e-6     # the exit-face snap moves along the new direction
     np.testing.assert_allclose(r[False][5], r[None][5], rtol=0, atol=1e-12)
     pytest.importorskip("jax")
     from hepsimkernels import transport_jax as TJ
     g = TJ.StepTransport([zbox(FE, 0.0, 40.0)], {FE.name: FE}, lo, hi, batch_size=1024, seg_cap=8,
-                         field=[0, 0, 0.0], substep=50.0, tail=False, displacement=False).run(
+                         field=[0, 0, 0.0], substep=50.0, tail=False, displacement=False,
+                         msc_width="lynch_dahl").run(
         o, d, p, 3, charge=-1.0, return_end=True)
     assert np.max(np.abs(g[4][:, :2])) < 1e-6
     assert np.std(thx(g[5])) == pytest.approx(np.std(thx(r[False][5])), rel=0.06)
@@ -507,23 +507,36 @@ def test_lynch_dahl_width():
     np.testing.assert_allclose(np.asarray(TJ.lynch_dahl_theta0_sq(dc, dl)), T.lynch_dahl_theta0_sq(dc, dl), rtol=1e-12)
 
 
+def _mixed_core_expect(mat, length, p, n_arcs):
+    """Plane width of the mixed scheme's Gaussian cores over n_arcs equal arcs at fixed p (no tail)."""
+    wv = T.wentzel_elements([mat])
+    pb2 = (p * p / np.sqrt(p * p + eloss.MMU ** 2)) ** 2
+    pp = np.array([p])
+    var, _ = T.mixed_core_var(wv["kn"][mat.name][None, :] * length / n_arcs / pb2,
+                              wv["ke"][mat.name][None, :] * length / n_arcs / pb2,
+                              T.wentzel_ln_chia2(wv["z"], wv["lns"], pp), wv["ff"][None, :] * p * p)
+    return float(np.sqrt(n_arcs * var[0]))
+
+
 def test_msc_width_option():
-    """msc_width: "lynch_dahl" (default) and "highland" give their own core width through 40 mm iron at 3 GeV/c
-    (NumPy and device); the option applies only with a field."""
+    """msc_width: "mixed" (default), "lynch_dahl" and "highland" give their own core width (tail off) through 40 mm
+    iron at 3 GeV/c (NumPy and device); the option applies only with a field."""
     ps = W.PieceSet([zbox(FE, 0.0, 40.0)])
     lo, hi = box(40.0)
     n, P = 20000, 3000.0
     o, d, p = gun(n, P)
-    expect = {"lynch_dahl": T.lynch_dahl_theta0(FE, 40.0, P - 25.0)[0],
+    expect = {"mixed": _mixed_core_expect(FE, 40.0, P - 25.0, 4),
+              "lynch_dahl": T.lynch_dahl_theta0(FE, 40.0, P - 25.0)[0],
               "highland": eloss.highland_theta0(np.array([P - 25.0]), 40.0 / eloss.radiation_length_mm(FE))[0]}
-    assert expect["lynch_dahl"] / expect["highland"] - 1 > 0.015      # the two differ by more than the test's noise
+    for u, v in (("lynch_dahl", "highland"), ("lynch_dahl", "mixed")):
+        assert abs(expect[u] / expect[v] - 1) > 0.015       # the widths differ by more than the test's noise
     got = {}
-    for w in (None, "lynch_dahl", "highland"):
+    for w in (None, "mixed", "lynch_dahl", "highland"):
         r = T.step_transport(np.random.default_rng(9), column_of(ps), {FE.name: FE}, o, d, p, lo, hi,
                              field=[0, 0, 0.0], charge=-1.0, return_end=True, tail=False, msc_width=w)
         got[w] = thx(r[5])
-    np.testing.assert_array_equal(got[None], got["lynch_dahl"])
-    for w in ("lynch_dahl", "highland"):
+    np.testing.assert_array_equal(got[None], got["mixed"])
+    for w in ("mixed", "lynch_dahl", "highland"):
         assert np.std(got[w]) == pytest.approx(expect[w], rel=0.02), (w, np.std(got[w]), expect[w])
     with pytest.raises(ValueError):
         T.step_transport(np.random.default_rng(9), column_of(ps), {FE.name: FE}, o, d, p, lo, hi, msc_width="highland")
@@ -532,12 +545,169 @@ def test_msc_width_option():
                          charge=-1.0, msc_width="moliere")
     pytest.importorskip("jax")
     from hepsimkernels import transport_jax as TJ
-    for w in ("lynch_dahl", "highland"):
+    for w in ("mixed", "lynch_dahl", "highland"):
         g = TJ.StepTransport([zbox(FE, 0.0, 40.0)], {FE.name: FE}, lo, hi, batch_size=4096, seg_cap=16,
                              field=[0, 0, 0.0], tail=False, msc_width=w).run(o, d, p, 4, charge=-1.0, return_end=True)
         assert np.std(thx(g[5])) == pytest.approx(expect[w], rel=0.02), (w, np.std(thx(g[5])), expect[w])
     with pytest.raises(ValueError):
         TJ.StepTransport([zbox(FE, 0.0, 40.0)], {FE.name: FE}, lo, hi, msc_width="highland")
+
+
+def _wvi_law(z, a_mol, p, x):
+    """Geant4 11.3 G4WentzelOKandVIxSection for a muon on element (Z, A), written out independently of transport.py:
+    screening chi_a^2 = 2 screenZ and formfactA at momentum p, and the single-scattering weight at 1 - cos = x."""
+    alpha = 1 / 137.035999
+    e2 = p * p + eloss.MMU ** 2
+    ib2 = e2 / (p * p)
+    a0 = eloss.ME / 0.88534
+    if z == 1:
+        chia2 = alpha ** 2 * a0 ** 2 / p ** 2
+    else:
+        chia2 = (alpha ** 2 * a0 ** 2 * (1 + np.exp(-z * z * 0.001)) * z ** (2 / 3)
+                 * min(1.13 * z, 1.13 + 3.76 * z * z * ib2 * alpha ** 2) / p ** 2)
+    ff = 6.937e-6 * a_mol ** 0.54 * p * p
+    fb = 0.5 / ib2
+    w = np.minimum((1 - x * fb + 0.5 * np.pi * alpha * z * np.sqrt(x * fb) * (2 - x)) / (1 + ff * x) ** 2
+                   / (1 + x * p / (a_mol * 931.49410242)), 1.0)
+    return chia2, ff, w
+
+
+def test_mixed_scheme_law():
+    """The mixed scheme's pieces against the Geant4 law written out: the screening angle; the core variance (the
+    screened Rutherford law with the form factor integrated numerically below theta_c, the electrons below m_e/m_mu);
+    the weight; the tail's mean count above an angle against the integral of 2 chi_c^2 / theta^3 x weight over a
+    two-element material (element choice); and the device twins."""
+    wv = T.wentzel_elements([FE, VT])
+    sym_a = {26: 55.845, 6: 12.0107, 1: 1.00794}
+    for p in (60.0, 300.0, 3000.0):
+        pp = np.array([p])
+        lnc = T.wentzel_ln_chia2(wv["z"], wv["lns"], pp)[0]
+        for j, z in enumerate(wv["z"]):
+            chia2, ff, _ = _wvi_law(int(z), sym_a[int(z)], p, 0.0)
+            assert np.exp(lnc[j]) == pytest.approx(chia2, rel=1e-6), (z, p)
+            assert wv["ff"][j] * p * p == pytest.approx(ff, rel=1e-6)
+        pb2 = (p * p / np.sqrt(p * p + eloss.MMU ** 2)) ** 2
+        for length, n_tail in ((10.0, 1.0), (2.0, 3.0)):
+            chin = wv["kn"][FE.name] * length / pb2
+            chie = wv["ke"][FE.name] * length / pb2
+            var, thc = T.mixed_core_var(chin[None, :], chie[None, :], lnc[None, :], (wv["ff"] * p * p)[None, :],
+                                        n_tail=n_tail)
+            j = int(np.flatnonzero(wv["z"] == 26)[0])
+            chia2, ff, _ = _wvi_law(26, 55.845, p, 0.0)
+            s = chin[j] / n_tail
+            assert thc[0] == pytest.approx(np.sqrt(s), rel=1e-12)
+            lx = np.linspace(np.log(chia2 * 1e-9), np.log(s), 40001)
+            x = np.exp(lx)
+            integ = np.trapezoid if hasattr(np, "trapezoid") else np.trapz
+            core_n = integ(x * x / (x + chia2) ** 2 * (1 + ff * x / 2) ** -2, lx)
+            le = np.linspace(np.log(chia2 * 1e-9), np.log(T.ME_OVER_MMU ** 2), 40001)
+            xe = np.exp(le)
+            core_e = integ(xe * xe / (xe + chia2) ** 2, le)
+            assert var[0] == pytest.approx(0.5 * (chin[j] * core_n + chie[j] * core_e), rel=1e-4), (p, length)
+    x = np.geomspace(1e-8, 1.9, 50)
+    for z, amol in ((26, 55.845), (1, 1.00794)):
+        j = int(np.flatnonzero(wv["z"] == z)[0])
+        for p in (60.0, 3000.0):
+            np.testing.assert_allclose(T.wentzel_weight(x, float(z), wv["ff"][j] * p * p, p, wv["mass"][j]),
+                                       _wvi_law(z, amol, p, x)[2], rtol=1e-12)
+    # tail: mean count above theta_min per lane on vinyltoluene (C and H) at 150 MeV/c
+    p = 150.0
+    pb2 = (p * p / np.sqrt(p * p + eloss.MMU ** 2)) ** 2
+    chin = wv["kn"][VT.name] * 30.0 / pb2
+    n = 200000
+    thmin = 0.05
+    integ = np.trapezoid if hasattr(np, "trapezoid") else np.trapz
+    th = np.geomspace(thmin, T.THETA_TAIL_MAX, 20001)
+    expect = 0.0
+    for j, z in enumerate(wv["z"]):
+        if chin[j] > 0:
+            expect += chin[j] * integ(2 / th ** 3 * _wvi_law(int(z), sym_a[int(z)], p, 1 - np.cos(th))[2], th)
+    ffp2 = np.broadcast_to(wv["ff"] * p * p, (n, len(wv["z"])))
+    tt = T.wentzel_tail(np.random.default_rng(3), np.broadcast_to(chin, (n, len(chin))), np.full(n, thmin), wv["z"],
+                        ffp2, np.full(n, p), wv["mass"])
+    kept = np.count_nonzero(np.hypot(tt[:, 0], tt[:, 1]) > 0)
+    assert expect * n < 0.1 * n                              # mostly zero or one scatter per lane: kept lanes ~ count
+    assert abs(kept - n * (1 - np.exp(-expect))) < 5 * np.sqrt(n * expect), (kept, n * (1 - np.exp(-expect)))
+    pytest.importorskip("jax")
+    import jax
+    from hepsimkernels import msc_jax as MJ, transport_jax as TJ
+    pp = np.array([60.0, 300.0, 3000.0])
+    lnc = T.wentzel_ln_chia2(wv["z"], wv["lns"], pp)
+    np.testing.assert_allclose(np.asarray(TJ.wentzel_ln_chia2(wv["z"], wv["lns"], pp)), lnc, rtol=1e-12)
+    pb2 = ((pp * pp / np.sqrt(pp * pp + eloss.MMU ** 2)) ** 2)[:, None]
+    args = (np.outer([10.0, 3.0, 40.0], wv["kn"][FE.name]) / pb2, np.outer([10.0, 3.0, 40.0], wv["ke"][FE.name]) / pb2,
+            lnc, wv["ff"][None, :] * (pp * pp)[:, None])
+    for a, b in zip(TJ.mixed_core_var(*args), T.mixed_core_var(*args)):
+        np.testing.assert_allclose(np.asarray(a), b, rtol=1e-12)
+    keys = jax.random.split(jax.random.PRNGKey(4), n)
+    gt = np.asarray(MJ.wentzel_tail(keys, np.broadcast_to(chin, (n, len(chin))), np.full(n, thmin), wv["z"], ffp2,
+                                    np.full(n, p), wv["mass"]))
+    kg = np.count_nonzero(np.hypot(gt[:, 0], gt[:, 1]) > 0)
+    assert abs(kg - kept) < 5 * np.sqrt(kg + kept + 1), (kg, kept)
+
+
+def test_mixed_scheme_is_independent_of_the_split():
+    """3 GeV/c and 400 MeV/c through 40 mm iron, no field, mixed scheme with the tail: arcs of 10 mm and 2.5 mm and
+    MIXED_TAIL_N 1 and 4 give the same angle distribution (68 % and 95 % half ranges); the device matches."""
+    ps = W.PieceSet([zbox(FE, 0.0, 40.0)])
+    lo, hi = box(40.0)
+    n = 40000
+    q = lambda v, c: np.subtract(*np.quantile(v, [0.5 + c / 2, 0.5 - c / 2])) / 2
+    for P in (3000.0, 400.0):
+        o, d, p = gun(n, P)
+        runs = {}
+        for name, sub, nt in (("10", 10.0, 1.0), ("2.5", 2.5, 1.0), ("nt4", 10.0, 4.0)):
+            old = T.MIXED_TAIL_N
+            T.MIXED_TAIL_N = nt
+            try:
+                r = T.step_transport(np.random.default_rng(21), column_of(ps), {FE.name: FE}, o, d, p, lo, hi,
+                                     field=[0, 0, 0.0], charge=-1.0, substep=sub, return_end=True)
+            finally:
+                T.MIXED_TAIL_N = old
+            runs[name] = np.r_[thx(r[5]), np.arctan2(r[5][:, 1], r[5][:, 2])]
+        for name in ("2.5", "nt4"):
+            assert q(runs[name], 0.68) == pytest.approx(q(runs["10"], 0.68), rel=0.025), (P, name)
+            assert q(runs[name], 0.95) == pytest.approx(q(runs["10"], 0.95), rel=0.035), (P, name)
+    pytest.importorskip("jax")
+    from hepsimkernels import transport_jax as TJ
+    g = TJ.StepTransport([zbox(FE, 0.0, 40.0)], {FE.name: FE}, lo, hi, batch_size=8192, seg_cap=16,
+                         field=[0, 0, 0.0]).run(o, d, p, 4, charge=-1.0, return_end=True)
+    gv = np.r_[thx(g[5]), np.arctan2(g[5][:, 1], g[5][:, 2])]
+    assert q(gv, 0.68) == pytest.approx(q(runs["10"], 0.68), rel=0.025)
+    assert q(gv, 0.95) == pytest.approx(q(runs["10"], 0.95), rel=0.035)
+
+
+def test_range_step_limit():
+    """Geant4's step function near the end of the range: values; the arcs of a stopping muon shrink towards the
+    final range and the device's default segment buffer holds them."""
+    np.testing.assert_allclose(T.range_step_limit(np.array([100.0, 1.0, 0.1, 0.05])),
+                               [20.0 + 0.1 * 0.8 * (2 - 0.001), 0.2 + 0.1 * 0.8 * 1.9, 0.1, 0.1], rtol=1e-12)
+    old = T.RANGE_STEP
+    T.RANGE_STEP = None
+    try:
+        assert np.isinf(T.range_step_limit(np.array([1.0]))).all() and T.range_step_arcs(10.0) == 0
+    finally:
+        T.RANGE_STEP = old
+    ps = W.PieceSet([zbox(FE, 0.0, 3000.0)])
+    lo, hi = box(3000.0)
+    o, d, p = gun(200, 300.0)
+    seg, dist, pend, stopped = T.step_transport(np.random.default_rng(2), column_of(ps), {FE.name: FE}, o, d, p, lo,
+                                                hi, field=[0, 1.0, 0], charge=-1.0)
+    assert stopped.all()
+    tr, L = np.asarray(seg[0]), np.asarray(seg[3])
+    last = np.r_[tr[1:] != tr[:-1], True]
+    first_arc = np.r_[True, tr[1:] != tr[:-1]]
+    assert np.all(L[~last & ~first_arc] >= 0.1 - 1e-9)
+    tail_len = np.array([L[np.flatnonzero(tr == k)][-6:-1] for k in range(200)])
+    assert np.all(tail_len < 10.0) and np.all(np.diff(tail_len, axis=1) <= 1e-9)     # shrinking near the stop
+    counts = np.bincount(tr)
+    assert counts.max() <= np.ceil(T.csda_range(FE, np.array([300.0]), True)[0] * 1.2 / 10.0) + T.range_step_arcs(10.0)
+    pytest.importorskip("jax")
+    from hepsimkernels import transport_jax as TJ
+    g = TJ.StepTransport([zbox(FE, 0.0, 3000.0)], {FE.name: FE}, lo, hi, batch_size=256,
+                         field=[0, 1.0, 0]).run(o, d, p, 2, charge=-1.0)
+    assert g[3].all()
+    assert np.mean(g[1]) == pytest.approx(np.mean(dist), rel=0.03)
 
 
 def test_dedx_corrections_in_the_transport(monkeypatch):
@@ -680,6 +850,17 @@ ref = T.lynch_dahl_theta0_sq(*T.lynch_dahl_cumulants(ke, a, b, pl))
 f32 = lambda v: np.asarray(v, np.float32)
 got = np.asarray(TJ.lynch_dahl_theta0_sq(*TJ.lynch_dahl_cumulants(f32(ke), f32(a), f32(b), f32(pl))), float)
 assert np.all(np.abs(got / ref - 1) < 1e-4), got / ref - 1
+wv = T.wentzel_elements({FE.name: FE, VT.name: VT})
+lnc = T.wentzel_ln_chia2(wv["z"], wv["lns"], pl)
+pb2 = ((pl * pl / np.sqrt(pl * pl + T.eloss.MMU ** 2)) ** 2)[:, None]
+L = np.array([0.5, 4.0, 10.0, 10.0, 40.0])[:, None]
+args = (L * wv["kn"][FE.name] / pb2, L * wv["ke"][FE.name] / pb2, lnc, wv["ff"][None, :] * (pl * pl)[:, None])
+ref = T.mixed_core_var(*args)
+lg = np.asarray(TJ.wentzel_ln_chia2(f32(wv["z"]), f32(wv["lns"]), f32(pl)), float)
+assert np.all(np.abs(lg - lnc) < 1e-4 * np.abs(lnc)), lg - lnc
+got = TJ.mixed_core_var(*(f32(a) for a in args))
+for g_, r_ in zip(got, ref):
+    assert np.all(np.abs(np.asarray(g_, float) / r_ - 1) < 1e-4), np.asarray(g_, float) / r_ - 1
 print("ok")
 '''
 

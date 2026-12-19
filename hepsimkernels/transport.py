@@ -219,11 +219,139 @@ def lynch_dahl_theta0(mat, length_mm, p, mass=eloss.MMU):
     return np.sqrt(lynch_dahl_theta0_sq(*lynch_dahl_cumulants(ke, a, b, p, mass)))
 
 
-MSC_WIDTHS = ("lynch_dahl", "highland")
+MIXED_TAIL_N = 1.0   # mixed scheme: mean nuclear single scatters per arc above the cut angle (chi_n / theta_c^2)
+WVI_A0 = eloss.ME / 0.88534          # MeV: Thomas-Fermi screening scale of G4WentzelOKandVIxSection (m_e / 0.88534)
+WVI_FORMFACTOR = 6.937e-6            # MeV^-2: exponential nuclear form factor, formfactA = 6.937e-6 A^0.54 p^2
+WVI_FACTB1 = 0.5 * np.pi * eloss.ALPHA
+AMU_MEV = 931.49410242
+
+
+def wentzel_elements(mats):
+    """Per-element constants of the single-scattering law of Geant4's G4WentzelOKandVIxSection (the muon msc and
+    Coulomb scattering of QGSP_BERT) for the materials `mats` ({name: Material}, or a list).
+
+    Returns a dict over the elements of all the materials: z [E]; kn, ke {name: [E]} the per-mm nuclear and electron
+    chi_c^2 scales (0.157 w Z^2 / A rho and 0.157 w Z / A rho; chi_c^2 = k length / (p beta)^2, as chi_c2); lns [E]
+    = ln(alpha^2 a0^2 S_Z) with S_Z = (1 + exp(-0.001 Z^2)) Z^(2/3) (Thomas-Fermi radii; 1 for hydrogen), so the
+    screening angle is chi_a^2 = 2 screenZ = exp(lns) c_Z / p^2 with c_Z = min(1.13 Z, 1.13 + 3.76 (Z alpha / beta)^2)
+    (1 for hydrogen); ff [E] = 6.937e-6 A^0.54 (formfactA / p^2); mass [E] the nucleus mass [MeV]."""
+    from .materials import ELEMENTS
+    items = list(mats.items()) if isinstance(mats, dict) else [(m.name, m) for m in mats]
+    syms = sorted({e for _, m in items for e in m.fractions}, key=lambda e: (ELEMENTS[e][0], e))
+    z = np.array([float(ELEMENTS[e][0]) for e in syms])
+    a = np.array([float(ELEMENTS[e][1]) for e in syms])
+    kn, ke = {}, {}
+    for name, m in items:
+        w = np.array([m.fractions.get(e, 0.0) for e in syms])
+        kn[name] = 0.157 * w * z * z / a * m.rho * 0.1
+        ke[name] = 0.157 * w * z / a * m.rho * 0.1
+    sz = np.where(z > 1, (1 + np.exp(-0.001 * z * z)) * z ** (2 / 3), 1.0)
+    return dict(z=z, kn=kn, ke=ke, lns=np.log(eloss.ALPHA ** 2 * WVI_A0 ** 2 * sz), ff=WVI_FORMFACTOR * a ** 0.54,
+                mass=a * AMU_MEV)
+
+
+def wentzel_ln_chia2(z, lns, p, mass=eloss.MMU):
+    """ln chi_a^2 [N, E] of the elements at momentum p [N] (wentzel_elements)."""
+    p = np.maximum(np.asarray(p, float), 1e-3)
+    ib2 = 1 + mass * mass / (p * p)
+    c = np.where(z[None, :] > 1, np.minimum(1.13 * z[None, :], 1.13 + 3.76 * (z[None, :] * eloss.ALPHA) ** 2
+                                            * ib2[:, None]), 1.0)
+    return lns[None, :] + np.log(c) - 2 * np.log(p)[:, None]
+
+
+def _ff2_log(x):
+    """int_0^x [(1 + u)^-2 - 1] / u du: the change of the screened-Rutherford log by the exponential form factor."""
+    x = np.asarray(x, float)
+    return -np.log1p(x) + 1 / (1 + x) - 1
+
+
+def mixed_core_var(chin, chie, lnchia2, ffp2, n_tail=None):
+    """(plane variance [rad^2] of the Gaussian core, cut angle theta_c [rad]) of an arc in the mixed scheme.
+
+    chin, chie [N, E]: the arc's nuclear and electron chi_c^2 per element; lnchia2 [N, E] (wentzel_ln_chia2); ffp2
+    [N, E] formfactA = ff p^2. The collisions below theta_c (sum chin / theta_c^2 = n_tail, MIXED_TAIL_N) make the core,
+    those above it the single scatters (wentzel_tail from theta_c). Core variance of the screened Rutherford law dN /
+    dtheta^2 = chi_c^2 / (theta^2 + chi_a^2)^2 with the form factor (1 + formfactA theta^2 / 2)^-2: per element chin
+    [ln(1 + s / chi_a^2) - s / (s + chi_a^2) + _ff2_log(formfactA s / 2)], s = theta_c^2, plus chie [same, s =
+    ME_OVER_MMU^2, no form factor] (every electron scatter is in the core), halved for one plane. The law's spin and
+    Mott terms are ~1 below theta_c (Geant4 clips the weight at 1). The core and the tail add over arcs, so the sum
+    over any division of a path is the same law (no state carried along the track)."""
+    n_tail = MIXED_TAIL_N if n_tail is None else n_tail
+    chin, chie = np.asarray(chin, float), np.asarray(chie, float)
+    a = np.exp(np.asarray(lnchia2, float))
+    s = (chin.sum(axis=1) / n_tail)[:, None]
+    core_n = np.log1p(s / a) - s / (s + a) + _ff2_log(np.asarray(ffp2, float) * s / 2)
+    se = ME_OVER_MMU ** 2
+    core_e = np.log1p(se / a) - se / (se + a)
+    return 0.5 * (chin * core_n + chie * core_e).sum(axis=1), np.sqrt(s[:, 0])
+
+
+def wentzel_weight(z1, z, ffp2, p, mtarget, mass=eloss.MMU):
+    """Acceptance of a single scatter of 1 - cos theta = z1 on a nucleus Z relative to the screened Rutherford law,
+    as G4WentzelOKandVIxSection::SampleSingleScattering for a muon: min(1, (1 - z1 fB + pi alpha / 2 Z sqrt(z1 fB)
+    (2 - z1)) (1 + formfactA z1)^-2 / (1 + z1 p / M)), fB = beta^2 / 2 (spin 1/2)."""
+    fb = 0.5 * p * p / (p * p + mass * mass)
+    g = (1 - z1 * fb + WVI_FACTB1 * z * np.sqrt(z1 * fb) * (2 - z1)) / (1 + ffp2 * z1) ** 2 / (1 + z1 * p / mtarget)
+    return np.minimum(g, 1.0)
+
+
+def wentzel_tail(rng, chin, theta_min, z, ffp2, p, mtarget, theta_max=THETA_TAIL_MAX):
+    """Projected angles [N, 2] of the nuclear single scatters above space angle theta_min [N]: Poisson(sum_e chin
+    (1/theta_min^2 - 1/theta_max^2)) proposals from 2 chi_c^2 / theta^3, each on element e with probability chin_e /
+    sum chin and kept with wentzel_weight (exact thinning of a Poisson process); uniform azimuth; the kept scatters add.
+    chin, ffp2 [N, E]; z, mtarget [E]; p [N]."""
+    chin = np.asarray(chin, float)
+    n = len(chin)
+    out = np.zeros((n, 2))
+    tot = chin.sum(axis=1)
+    a = 1.0 / np.maximum(theta_min, 1e-12) ** 2
+    b = 1.0 / theta_max ** 2
+    lam = np.clip(tot * (a - b), 0, None)
+    k = rng.poisson(lam)
+    if not k.any():
+        return out
+    idx = np.repeat(np.arange(n), k)
+    th = 1.0 / np.sqrt(a[idx] - rng.random(len(idx)) * (a[idx] - b))
+    cw = np.cumsum(chin[idx], axis=1)
+    e = np.minimum((rng.random(len(idx))[:, None] * cw[:, -1:] > cw).sum(axis=1), chin.shape[1] - 1)
+    z1 = 1 - np.cos(th)
+    keep = rng.random(len(idx)) < wentzel_weight(z1, z[e], ffp2[idx, e], p[idx], mtarget[e])
+    idx, th = idx[keep], th[keep]
+    ph = rng.random(len(idx)) * 2 * np.pi
+    np.add.at(out, idx, np.c_[th * np.cos(ph), th * np.sin(ph)])
+    return out
+
+
+RANGE_STEP = (0.2, 0.1)   # (dRoverRange, finalRange [mm]): arc limit near the end of the range, Geant4's muon default
+
+
+def range_step_arcs(h):
+    """Upper bound on the extra arcs a track takes under RANGE_STEP below arcs of length h [mm] (each limited arc
+    takes at least the fraction dRoverRange a of the residual range, from range h / a down to the final range f, plus
+    4 for the straggled loss): for segment buffers."""
+    if RANGE_STEP is None or h <= RANGE_STEP[1]:
+        return 0
+    al, f = RANGE_STEP
+    return int(np.ceil(np.log(h / (al * f)) / -np.log1p(-al))) + 4
+
+
+def range_step_limit(r, frac_final=None):
+    """Arc-length limit [mm] for a residual range r [mm]: Geant4's step function r a + f (1 - a) (2 - f / r) above the
+    final range f (G4VEnergyLossProcess, dRoverRange a), f below it (Geant4 takes r there and ranges out; f keeps
+    the arc from shrinking to nothing, and a track within f ranges out in it); inf when RANGE_STEP is None."""
+    af = RANGE_STEP if frac_final is None else frac_final
+    r = np.asarray(r, float)
+    if af is None:
+        return np.full(r.shape, np.inf)
+    al, f = af
+    return np.where(r > f, r * al + f * (1 - al) * (2 - f / np.maximum(r, 1e-300)), f)
+
+
+MSC_WIDTHS = ("lynch_dahl", "highland", "mixed")
 
 
 def _msc_width(msc_width):
-    w = "lynch_dahl" if msc_width is None else msc_width
+    w = "mixed" if msc_width is None else msc_width
     if w not in MSC_WIDTHS:
         raise ValueError(f"msc_width must be one of {MSC_WIDTHS}")
     return w
@@ -736,10 +864,14 @@ def step_transport(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400,
     True): the lateral displacement of each arc's scattering (msc_sample's dy and the tail's lever), as Geant4 with
     G4EmParameters::SetMuHadLateralDisplacement(true) (as Mu2e Offline's Mu2eG4 prolog.fcl sets it); False keeps the
     end point on the helix and applies the angle only, as Geant4's default muon EM physics (QGSP_BERT, FTFP_BERT:
-    displacement off). msc_width (field only; None = "lynch_dahl"): the Gaussian width of each arc's scattering,
-    "lynch_dahl" (Lynch-Dahl on the chi_c^2 and screening angle summed along the track, each arc at its own
-    momentum: lynch_dahl_theta0_sq) or "highland" (Highland with the log term on the cumulative x/X0, the model
-    before; highland_var_increment).
+    displacement off). msc_width (field only; None = "mixed"): the scattering of each arc, "mixed" (a Gaussian core
+    and single scatters split per arc, under the screened Rutherford law with the screening, exponential nuclear form
+    factor, spin, Mott and recoil terms of Geant4's G4WentzelOKandVIxSection: mixed_core_var, wentzel_tail; tail=False
+    keeps only the core), "lynch_dahl" (Lynch-Dahl on the chi_c^2 and screening angle summed along the track:
+    lynch_dahl_theta0_sq) or "highland" (Highland with the log term on the cumulative x/X0;
+    highland_var_increment). In a field every arc is also at most range_step_limit of the residual range
+    (RANGE_STEP, Geant4's muon step function), so the state at a material boundary near the end of the range is
+    resolved.
     corrections (both paths; None = CORRECTIONS, on): the G4MuBetheBlochModel corrections of muIoni (shell, Barkas,
     Bloch, Mott, the Kokoulin radiative correction; mucorr) in every material's dE/dx, delta spectrum, range table and
     the air / ambient loss; in a field with each track's charge (charge-odd Barkas and Mott terms), the range tables
@@ -949,7 +1081,8 @@ def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, ra
                           msc_width="lynch_dahl"):
     """step_transport in a magnetic field (NumPy reference of transport_jax.StepTransport(field=...)).
 
-    Each iteration moves every live track along one helix arc of path h = min(substep, step) (ehelix.helix, in the
+    Each iteration moves every live track along one helix arc of path h = min(substep, step, range_step_limit of the
+    shortest CSDA range at the entry |p| over `mats`: short arcs near the end of the range) (ehelix.helix, in the
     field at the arc's midpoint for a position-dependent field, as ehelix.propagate: exact in a uniform region, second
     order in the field gradient otherwise; an arc that crosses a region boundary takes its midpoint's field):
       1. the arc with the entry |p|; an arc that leaves the box is cut where it does (EXIT_BISECTIONS bisections);
@@ -961,15 +1094,17 @@ def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, ra
       3. the arc again with the log mean of the entry and exit |p| (_log_mean: the bending of a linear fall of |p|
          along the arc), cut at the stop point for a range-out (bending with the log mean of p_in and
          STOP_P_FRACTION p_in) or at the box exit;
-      4. multiple scattering of the arc's material, the Gaussian width the increase of the track's cumulative width over
-         the arc (msc_width "lynch_dahl": lynch_dahl_theta0_sq of the chi_c^2 and chi_c^2 ln chi_a^2 summed along the
-         track, the arc's at sqrt(p_in p_out); "highland": Highland on the cumulative x/X0, at sqrt(p_in p_out)),
-         applied at the arc's end as an angle and the displacement of a scatter at the material's x/X0 centroid (its
-         lever to the end and the spread about it, msc_sample); with tail, the nuclear single scatters of the arc's
-         material (single_scatter_tail: chi_c^2 of the arc at sqrt(p_in p_out), form-factor angle the chi_c^2-weighted
-         theta_nuclear of its materials) above the angle where the tail of the cumulative chi_c^2 crosses the cumulative
-         Gaussian core (tail_threshold on the summed chi_c^2 and Gaussian variance), added to the angle with the same
-         lever as the core; a track that left the box is slid back onto the face it crossed.
+      4. multiple scattering of the arc's material at sqrt(p_in p_out), applied at the arc's end as an angle and the
+         displacement of a scatter at the material's x/X0 centroid (its lever to the end and the spread about it,
+         msc_sample). msc_width "mixed": the mixed scheme of Geant4's WentzelVI and Coulomb scattering on the arc
+         alone, a Gaussian core of the collisions below theta_c (mixed_core_var, MIXED_TAIL_N single scatters
+         expected above theta_c per arc) and, with tail, the single scatters above it (wentzel_tail); "lynch_dahl":
+         the increase of the track's cumulative Lynch-Dahl width over the arc (lynch_dahl_theta0_sq of the chi_c^2
+         and chi_c^2 ln chi_a^2 summed along the track); "highland": Highland on the cumulative x/X0. For the two
+         cumulative widths, with tail, the nuclear single scatters of the arc's material (single_scatter_tail,
+         form-factor angle the chi_c^2-weighted theta_nuclear) above the angle where the tail of the cumulative
+         chi_c^2 crosses the cumulative Gaussian core (tail_threshold). The single scatters add to the angle with the
+         same lever as the core; a track that left the box is slid back onto the face it crossed.
     A track whose |p| falls to 1 MeV/c without a range-out (ambient loss) stops where it is. The transport stops
     with RuntimeError after max_iter x ceil(step / h) arcs.
 
@@ -987,9 +1122,12 @@ def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, ra
     pc = np.array(p, float)
     dist, xcum, vcum, ccum = np.zeros(n), np.zeros(n), np.zeros(n), np.zeros(n)
     ld = msc_width == "lynch_dahl"
+    mixed = msc_width == "mixed"
     if ld:
         _, ld_k, ld_a, ld_b = lynch_dahl_elements(mats)
         lcum, lsum = np.zeros(n), np.zeros(n)
+    if mixed:
+        wv = wentzel_elements(mats)
     stopped = np.zeros(n, bool)
     x0 = {m: eloss.radiation_length_mm(v) for m, v in mats.items()}
     tk_c = {m: tail_constants(v) for m, v in mats.items()}
@@ -1003,6 +1141,9 @@ def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, ra
         a = active
         x, u, pin, qa = pos[a], dirn[a], pc[a].copy(), q[a]
         h = np.full(len(a), h_sub)
+        if mats:                                            # short arcs near the end of the range (RANGE_STEP)
+            rmin = np.min([csda_range(v, pin, corrections) for v in mats.values()], axis=0)
+            h = np.minimum(h, range_step_limit(rmin))
         B = ehelix.field_at(field, x)
         if varying:
             B = ehelix.field_at(field, ehelix.helix(x, u, pin, qa, B, 0.5 * h)[0])
@@ -1018,6 +1159,8 @@ def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, ra
         xs, s1, s2, solid = np.zeros(len(a)), np.zeros(len(a)), np.zeros(len(a)), np.zeros(len(a))
         kz, kc = np.zeros(len(a)), np.zeros(len(a))
         ke = np.zeros((len(a), len(ld_a))) if ld else None
+        if mixed:
+            wn, we = np.zeros((len(a), len(wv["z"]))), np.zeros((len(a), len(wv["z"])))
         live = np.ones(len(a), bool)
         stop_at = np.full(len(a), np.inf)
         for m in sorted(col):
@@ -1054,6 +1197,9 @@ def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, ra
             kc += tk_c[m][0] * ln * tk_c[m][1]
             if ld:
                 ke += ln[:, None] * ld_k[m][None, :]
+            if mixed:
+                wn += ln[:, None] * wv["kn"][m][None, :]
+                we += ln[:, None] * wv["ke"][m][None, :]
         if ambient is not None:
             lv = np.flatnonzero(live)
             rest = np.clip(cl[lv] - solid[lv], 0.0, None)
@@ -1077,7 +1223,11 @@ def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, ra
             c1, c2 = s1[sc] / xs[sc], s2[sc] / xs[sc]
             t = a[sc]
             psc = np.sqrt(pin[sc] * np.maximum(pout[sc], 1.0))
-            if ld:
+            if mixed:
+                pb2 = ((psc * psc / np.sqrt(psc * psc + eloss.MMU ** 2)) ** 2)[:, None]
+                chin, ffp2 = wn[sc] / pb2, wv["ff"][None, :] * (psc * psc)[:, None]
+                var, thc = mixed_core_var(chin, we[sc] / pb2, wentzel_ln_chia2(wv["z"], wv["lns"], psc), ffp2)
+            elif ld:
                 dc, dl = lynch_dahl_cumulants(ke[sc], ld_a, ld_b, psc)
                 var = np.maximum(lynch_dahl_theta0_sq(lcum[t] + dc, lsum[t] + dl)
                                  - lynch_dahl_theta0_sq(lcum[t], lsum[t]), 0.0)
@@ -1089,7 +1239,11 @@ def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, ra
             dth, dy = msc_sample(rng, var, e1, e1 ** 2 + np.maximum(c2 - c1 ** 2, 0.0))
             xcum[t] += xs[sc]
             vcum[t] += var
-            if tail:
+            if tail and mixed:
+                tt = wentzel_tail(rng, chin, thc, wv["z"], ffp2, psc, wv["mass"])
+                dth = dth + tt
+                dy = dy + tt * e1[:, None]
+            elif tail:
                 pb2 = (psc * psc / np.sqrt(psc * psc + eloss.MMU ** 2)) ** 2
                 chi = kz[sc] / pb2
                 ccum[t] += chi
