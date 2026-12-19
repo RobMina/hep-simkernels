@@ -5,6 +5,7 @@ pull-request CI tiers of ci_tiers.txt (nightly; floor, skipped under --floor-pin
 materials registered (example_materials)."""
 import gc
 import os
+import re
 import sys
 
 import pytest
@@ -50,7 +51,7 @@ def _ci_tiers():
             line = line.strip()
             if line and not line.startswith("#"):
                 tier, _, node = line.partition(" ")
-                if tier not in ("nightly", "floor") or not node.strip():
+                if tier not in ("nightly", "floor", "pr") or not node.strip():
                     raise pytest.UsageError(f"ci_tiers.txt: bad line {line!r}")
                 entries.append((tier, node.strip()))
     return entries
@@ -62,17 +63,32 @@ def _repo_id(item):
     return rel + "::" + item.nodeid.split("::", 1)[1] if "::" in item.nodeid else rel
 
 
+def _node_matcher(node):
+    """Matcher of a ci_tiers.txt node id: "*" matches any run of characters, everything else is literal; an id without
+    a [parameter id] also matches every parameter of the test."""
+    rx = re.compile(re.escape(node).replace(r"\*", ".*") + (r"(\[.*)?" if not node.endswith("]") else ""))
+    return lambda i: rx.fullmatch(i) is not None
+
+
 def _apply_ci_tiers(items, check):
-    """Mark the items listed in ci_tiers.txt nightly or floor_deferred; with check, an entry of a collected file must
-    match (off when the command line names single tests, which collects only part of a file)."""
+    """Mark the items listed in ci_tiers.txt nightly or floor_deferred ('pr' entries are exceptions to the nightly ones);
+    with check, an entry of a collected file must match (off when the command line names single tests, which collects
+    only part of a file)."""
     ids = [(_repo_id(item), item) for item in items]
     files = {i.split("::")[0] for i, _ in ids}
+    marks, kept = [], set()
     for tier, node in _ci_tiers():
-        hits = [item for i, item in ids if i == node or i.startswith(node + "[")]
+        match = _node_matcher(node)
+        hits = [item for i, item in ids if match(i)]
         if check and not hits and node.split("::")[0] in files:
             raise pytest.UsageError(f"ci_tiers.txt: {node} matches no test (renamed?)")
-        for item in hits:
-            item.add_marker(pytest.mark.nightly if tier == "nightly" else pytest.mark.floor_deferred)
+        if tier == "pr":
+            kept.update(id(item) for item in hits)
+        else:
+            marks += [(item, pytest.mark.nightly if tier == "nightly" else pytest.mark.floor_deferred) for item in hits]
+    for item, mark in marks:
+        if not (mark.name == "nightly" and id(item) in kept):
+            item.add_marker(mark)
 
 
 @pytest.hookimpl(tryfirst=True)

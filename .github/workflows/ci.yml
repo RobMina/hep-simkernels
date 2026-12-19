@@ -11,6 +11,7 @@
 # CPU programs for the host processor, so the key holds the runner's /proc/cpuinfo model name (8 hex digits of its
 # hash; the hosted pool has several models) and an entry saved on another model is never read. JAX keys each entry by
 # program, compile options and jax/jaxlib version, so an older cache only supplies the programs that are still valid.
+# A run by hand with jax_cache=false skips the restore: the cold case each job must fit in 15 minutes, on any model.
 name: ci
 on:
   push:
@@ -31,7 +32,7 @@ jobs:
   pytest:
     name: pytest (${{ matrix.name }})
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 45 || 15 }}   # PROBE
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -83,7 +84,7 @@ jobs:
           restore-keys: |
             jax-${{ matrix.cache }}-${{ steps.cpu.outputs.id }}-${{ hashFiles(matrix.pins) }}-
       - name: Test
-        run: python -m pytest -q -p no:cacheprovider -n 4 --dist worksteal --durations=0 --durations-min=0.5 ${{ matrix.args }}   # PROBE
+        run: python -m pytest -q -p no:cacheprovider -n 4 --dist worksteal --durations=25 ${{ matrix.args }}
       - name: Save the JAX compilation cache (main only)
         if: always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/cache/save@v4
