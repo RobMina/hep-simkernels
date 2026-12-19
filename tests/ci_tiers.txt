@@ -127,12 +127,26 @@ floor tests/test_variance_reduction_jax.py::test_split_samples_match_the_referen
 # other 34 elements nightly; float32 purity of the eloss kernels per PR for the unrolled sampler, the others nightly;
 # extra energies, elements and dtypes of gamma conversion and ebrem checks whose default cases stay per PR; and the
 # longest single checks of the emsc hard rate, the e+ annihilation record, the GDML torus tiling and two slabcompare
-# tool runs; and two opt-in levers (the unrolled eloss sampler, the electron options of the muon slab kernel). Current:
-# the GS class II tables and samplers (their fixture builds the NumPy class II tables of three materials, about 3
-# minutes cold on the slowest runners) and the box-parameter checks run per PR in the floor-pins job only.
+# tool runs; and two opt-in levers (the unrolled eloss sampler, the electron options of the muon slab kernel). Current
+# (per PR in the floor-pins job only, which runs them already; nightly with every pin set): the GS class II tables and
+# samplers (their fixture builds the NumPy class II tables of three materials, about 3 minutes cold on the slowest
+# runners), the box-parameter checks, and the files of the combination search, cosmic muons, decays, masked lanes, EM
+# shower, toroidal field, kernel gradients, helix helpers, box lattice, mucorr consumers and Urban fluctuations. Tests
+# whose behaviour depends most on the JAX version (the compilation cache, the Pallas pulse kernel) stay in both jobs.
+current tests/test_combos.py::*
+current tests/test_cosmicmu.py::*
 current tests/test_csg_box_params.py::*
+current tests/test_decays_jax.py::*
+current tests/test_device_masked.py::*
 current tests/test_emsc_jax.py::test_samplers_match_the_reference
 current tests/test_emsc_jax.py::test_tables_match_the_reference
+current tests/test_emshower_jax.py::*
+current tests/test_field_toroidal.py::*
+current tests/test_gradients.py::*
+current tests/test_helix_helpers.py::*
+current tests/test_lattice.py::*
+current tests/test_mucorr_consumers.py::*
+current tests/test_ufluct.py::*
 nightly tests/test_csg_box_params.py::*float32]
 nightly tests/test_csg_box_params.py::test_column_gradients_equal_finite_differences
 pr tests/test_csg_box_params.py::test_column_gradients_equal_finite_differences[Argon-half-0-float64]
