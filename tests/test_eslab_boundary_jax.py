@@ -257,6 +257,34 @@ def test_msc_steps_stay_inside_the_lateral_safety(mean_loss, field):
     np.testing.assert_allclose(np.asarray(st["x"][ex, 0]), wall, atol=1e-9)
 
 
+def test_interaction_lengths_left_carry_over_steps(mean_loss):
+    """The numbers of interaction lengths left are kept in the state: used up at sigma * step, -1 (a new draw) after
+    the interaction point, and the next step's free path is the rest of the old one; a state without them draws
+    every step."""
+    sig = 0.02
+    st = _state(direction="x")
+    lt = _tables(sig_b=sig)
+    nb = np.asarray(_expo(_keys(st)[0]))                 # lane_state asks for a new draw (-1): the step's own key
+    one, _ = _step(lt, st)
+    s1 = np.asarray(one["path"] - st["path"])
+    hit = nb / sig <= PLAN
+    np.testing.assert_allclose(s1, np.where(hit, nb / sig, PLAN), rtol=1e-12)
+    np.testing.assert_allclose(np.asarray(one["nlb"]), np.where(hit, -1.0, nb - sig * PLAN), rtol=1e-12, atol=1e-15)
+    two, _ = _step(lt, one)
+    s2 = np.asarray(two["path"] - one["path"])
+    kept = np.asarray(one["nlb"]) >= 0
+    assert kept.any()
+    nl1, nl2 = np.asarray(one["nlb"])[kept], np.asarray(two["nlb"])[kept]
+    at = nl2 < 0
+    np.testing.assert_allclose(s2[kept][at], nl1[at] / sig, rtol=1e-12)
+    np.testing.assert_allclose(nl2[~at], nl1[~at] - sig * s2[kept][~at], rtol=1e-12, atol=1e-15)
+    assert (s2[kept][~at] < nl1[~at] / sig).all()
+    old = {k: v for k, v in st.items() if k not in ("nlb", "nla", "nlh")}
+    res, _ = _step(lt, old)
+    assert "nlb" not in res
+    np.testing.assert_allclose(np.asarray(res["path"]), np.asarray(one["path"]), rtol=1e-12)
+
+
 @pytest.mark.pr_params("False-float32")
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("field", [False, True])

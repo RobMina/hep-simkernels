@@ -296,17 +296,27 @@ def _slab_body(key, tab, mc, I, n, dt, L, tcut, kcut, dsmax, positron, msc, anni
         return -jnp.log(jax.random.uniform(k, (n,), dt, minval=dprec.tiny_of(dt)))
 
     def body(st):
+        # numbers of interaction lengths left (nlb photon + delta, nla annihilation, nlh hard Coulomb majorants), kept
+        # from step to step as Geant4 does; -1 asks for a new draw. A state without them draws every step.
+        keep_nl = "nlb" in st
+
+        def left_or_draw(name, k):
+            e = expo(k)
+            return jnp.where(st[name] >= 0, st[name], e) if keep_nl else e
+
         live = ~st["stopped"] & ~st["exited"]
         ks = jax.random.split(jax.random.fold_in(key, st["it"]), 24)
         T = jnp.where(live, st["T"], 1.0)
         sb, sd = I(tab.sig_b, T), I(tab.sig_d, T)
         sig = sb + sd
-        free = jnp.where(sig > 0, expo(ks[0]) / jnp.where(sig > 0, sig, 1.0), jnp.inf)
+        nb = left_or_draw("nlb", ks[0])
+        free = jnp.where(sig > 0, nb / jnp.where(sig > 0, sig, 1.0), jnp.inf)
         dedx = I(tab.dedx, T)
         rem = jnp.maximum(eslab.STEP_FRACTION * T / jnp.where(dedx > 0, dedx, jnp.inf), eslab.FINAL_RANGE) - st["pend"]
         if anni:
             sa_max = I(tab.sig_a, eslab.SIGMA_MAX_FRACTION * T)
-            free_a = jnp.where(sa_max > 0, expo(ks[1]) / jnp.where(sa_max > 0, sa_max, 1.0), jnp.inf)
+            na = left_or_draw("nla", ks[1])
+            free_a = jnp.where(sa_max > 0, na / jnp.where(sa_max > 0, sa_max, 1.0), jnp.inf)
         else:
             free_a = jnp.full(n, jnp.inf, dt)
         x, d = st["x"], st["d"]
@@ -317,7 +327,8 @@ def _slab_body(key, tab, mc, I, n, dt, L, tcut, kcut, dsmax, positron, msc, anni
             rT = I(tab.rng, T)
             kv = VJ.kin(tab, T, tcut, positron)
             sh = jnp.where(vi, VJ.coulomb_xsec(kv)[0][-1], 0.0)
-            free_h = jnp.where(sh > 0, expo(ks[2]) / jnp.where(sh > 0, sh, 1.0), jnp.inf)
+            nh = left_or_draw("nlh", ks[2])
+            free_h = jnp.where(sh > 0, nh / jnp.where(sh > 0, sh, 1.0), jnp.inf)
             phys = jnp.minimum(jnp.minimum(free, rem), jnp.minimum(free_a, free_h))
             vst = VJ.step_limit(tab, T, tcut, positron, phys, rT, safe)
             # GS (pre-step T <= MSC_ENERGY_LIMIT): Geant4's fUseSafetyPlus step (emsc_gs)
@@ -493,6 +504,13 @@ def _slab_body(key, tab, mc, I, n, dt, L, tcut, kcut, dsmax, positron, msc, anni
         stopped = stopped | low
         next_state = dict(T=Tn, d=dn, x=xn, path=path, pend=pend, cont=cont, stopped=stopped, exited=exited, annih=annih,
                           nph=nph, eph=eph, nde=nde, ede=ede, nan=nan, ean=ean, it=st["it"] + 1)
+        if keep_nl:
+            # used up at the pre-step cross sections; drawn again (-1) after the process's point, accepted or thinned
+            next_state["nlb"] = jnp.where(live, jnp.where(hit, -1.0, jnp.maximum(nb - step * sig, 0.0)), st["nlb"])
+            next_state["nla"] = (jnp.where(live, jnp.where(ah, -1.0, jnp.maximum(na - step * sa_max, 0.0)), st["nla"])
+                                 if anni else st["nla"])
+            next_state["nlh"] = (jnp.where(live & vi, jnp.where(hh, -1.0, jnp.maximum(nh - step * sh, 0.0)), st["nlh"])
+                                 if msc else st["nlh"])
         if return_photons:
             zero = jnp.zeros((n,), dt)
             zero3 = jnp.zeros((n, 3), dt)
@@ -522,7 +540,7 @@ def _run(key, tab, mc, T0, d0, L, tcut, kcut, dsmax, positron, msc, annihilation
         st0 = dict(T=jnp.asarray(T0, dt), d=jnp.asarray(d0, dt), x=jnp.zeros((n, 3), dt), path=f32z, pend=f32z,
                    cont=f32z, stopped=T0 <= eslab.T_STOP, exited=jnp.zeros(n, bool), annih=jnp.zeros(n, bool),
                    nph=jnp.zeros(n, jnp.int32), eph=f32z, nde=jnp.zeros(n, jnp.int32), ede=f32z,
-                   nan=jnp.zeros(n, jnp.int32), ean=f32z, it=jnp.int32(0))
+                   nan=jnp.zeros(n, jnp.int32), ean=f32z, it=jnp.int32(0), nlb=f32z - 1, nla=f32z - 1, nlh=f32z - 1)
         if x0 is not None:
             st0["x"] = jnp.asarray(x0, dt)
         z, dz = st0["x"][:, 2], st0["d"][:, 2]
@@ -698,7 +716,9 @@ def _interp_lanes(tab, lnt0, dlnt, T):
 
 def lane_state(T, d, z0, length, positron=False, annihilation=True):
     """Slab loop state for lanes starting at depth z0 in direction d (local frame) with kinetic energy T, as
-    electron_slab starts them (below T_STOP: stopped; on a face pointing outward: exited). Device arrays."""
+    electron_slab starts them (below T_STOP: stopped; on a face pointing outward: exited). Device arrays. nlb, nla
+    and nlh are the numbers of interaction lengths left of the photon + delta, annihilation and hard Coulomb
+    processes (-1: draw at the next step); a state without them draws every step."""
     dt = dprec.float_of(T)
     T = jnp.asarray(T, dt)
     n = T.shape[0]
@@ -712,7 +732,8 @@ def lane_state(T, d, z0, length, positron=False, annihilation=True):
                 stopped=stopped, exited=~stopped & (((z == 0) & (dz < 0)) | ((z == length) & (dz > 0))),
                 annih=jnp.zeros(n, bool), nph=jnp.zeros(n, jnp.int32), eph=zero, nde=jnp.zeros(n, jnp.int32), ede=zero,
                 nan=jnp.where(stopped, 2, 0).astype(jnp.int32) if anni else jnp.zeros(n, jnp.int32),
-                ean=jnp.where(stopped, 2 * ME, 0.0).astype(dt) if anni else zero, it=jnp.int32(0))
+                ean=jnp.where(stopped, 2 * ME, 0.0).astype(dt) if anni else zero, it=jnp.int32(0),
+                nlb=zero - 1, nla=zero - 1, nlh=zero - 1)
 
 
 def lane_step(key, lt, mi, st, B=None, positron=False, msc=True, annihilation=True, mott=None, unroll=False,

@@ -96,6 +96,18 @@ def test_msc_scatters_and_lengthens_path():
     assert np.median(np.hypot(r.position[tr, 0], r.position[tr, 1])) > 0.1
 
 
+def test_msc_does_not_change_the_photon_and_delta_yields():
+    """The free path to the next photon or delta is kept from step to step (interaction lengths left), so the many
+    short msc and single-scattering steps near the faces of a thin slab do not lose interactions: msc on and off give
+    the same yield (redrawing it every step lost a third of them in 10 um of Al)."""
+    n, k = 50_000, []
+    for msc in (True, False):
+        r = _run("G4_Al", 95.0, 0.01, n, 3, msc=msc)
+        k.append(r.photons.energy.size + r.deltas.energy.size)
+    assert k[1] > 300
+    assert abs(k[0] / k[1] - 1) < 0.2          # 3 sigma of the ratio
+
+
 def test_positron_annihilation_in_flight_rate():
     n, L = 50_000, 1.0   # the tolerance 5/sqrt(lam n) scales with n
     mat = M.BY_NAME["G4_Al"]

@@ -3,7 +3,8 @@
 The slab is 0 <= z <= length, unbounded in x and y; tracks start at the origin with directions d (d_z > 0), or at a
 depth z0 inside the slab in any direction. Each step is the shortest of the free path to the next discrete interaction
 (Seltzer-Berger photon above kcut or Moller / Bhabha delta above tcut, from the cross sections at the pre-step energy;
-for e+ also annihilation in flight; above 100 MeV with msc also a single Coulomb scattering), the step limit of
+for e+ also annihilation in flight; above 100 MeV with msc also a single Coulomb scattering; each process keeps its
+number of interaction lengths left from step to step, as Geant4 does), the step limit of
 option 4's e+- step function (mean continuous loss at most STEP_FRACTION of the kinetic energy, not below
 FINAL_RANGE), with msc the msc model's own limit, and the distance to the slab face. The fluctuated continuous loss
 (eioni.continuous_loss) is taken over every step. At a brem/delta point the interaction happens with probability
@@ -13,8 +14,8 @@ changes by their recoil. With msc=True the step follows Geant4's msc model of th
 emsc.MSC_ENERGY_LIMIT the Goudsmit-Saunderson step of option 4 (emsc_gs: single scattering near a face, msc steps
 inside the safety with the angle and lateral displacement sampled at the step limit; a track whose range cannot reach
 a face gets no msc step limit and no displacement, only the angle after the step; on a face the true length follows
-ComputeTrueStepLength and there is no scattering, nor on the last step), above it WentzelVI (emsc_vi). A positron that annihilates in flight or stops gives two photons
-(eannihil). Energies in MeV, lengths in mm.
+ComputeTrueStepLength and there is no scattering, nor on the last step), above it WentzelVI (emsc_vi). A positron
+that annihilates in flight or stops gives two photons (eannihil). Energies in MeV, lengths in mm.
 """
 from typing import NamedTuple
 
@@ -71,10 +72,9 @@ def _sigmas(mat, T, tcut, kcut, positron):
     return sb, sd
 
 
-def _free(rng, sig):
-    """Exponential free paths for macroscopic cross sections sig (infinite where sig = 0)."""
-    free = rng.exponential(1.0, sig.size) / np.where(sig > 0, sig, 1.0)
-    return np.where(sig > 0, free, np.inf)
+def _free_left(nl, sig):
+    """Free paths of nl interaction lengths left at macroscopic cross sections sig (infinite where sig = 0)."""
+    return np.where(sig > 0, nl / np.where(sig > 0, sig, 1.0), np.inf)
 
 
 def _to_face(z, dz, length):
@@ -169,13 +169,17 @@ def electron_slab(rng, mat, T, d, length, tcut, kcut, positron=False, msc=False,
     T[low0] = 0.0
     stopped[low0] = True
     stop_at_rest(low0)
+    # numbers of interaction lengths left (G4VProcess theNumberOfInteractionLengthLeft) of the photon + delta process,
+    # the annihilation and the hard Coulomb majorants: kept from step to step, used up at the pre-step cross section,
+    # drawn again after the process's point (accepted or thinned)
+    nlb, nla, nlh = (rng.exponential(1.0, n) for _ in range(3))
     for _ in range(MAX_STEPS):
         if live.size == 0:
             break
         Tl = T[live]
         sb, sd = _sigmas(mat, Tl, tcut, kcut, positron)
         sig = sb + sd
-        free = _free(rng, sig)
+        free = _free_left(nlb[live], sig)
         dedx = eioni.dedx_restricted(mat, Tl, tcut, positron) + ebrem.dedx_restricted(mat, Tl, kcut, positron)
         pl = pend[live]
         rem = np.maximum(STEP_FRACTION * Tl / np.where(dedx > 0, dedx, np.inf), FINAL_RANGE) - pl
@@ -183,7 +187,7 @@ def electron_slab(rng, mat, T, d, length, tcut, kcut, positron=False, msc=False,
         free_a = free_h = mcap
         if anni:
             sa_max = eannihil.xsec_per_mm(mat, SIGMA_MAX_FRACTION * Tl)
-            free_a = _free(rng, sa_max)
+            free_a = _free_left(nla[live], sa_max)
         if msc:
             nl = live.size
             zl = pos[live, 2]
@@ -202,7 +206,7 @@ def electron_slab(rng, mat, T, d, length, tcut, kcut, positron=False, msc=False,
             if iv.size:
                 kv = emsc_vi.Kin(mat, Tl[iv], tcut, positron)
                 sh_max[iv] = emsc_vi.coulomb_xsec(kv)[0][-1]
-                free_h[iv] = _free(rng, sh_max[iv])
+                free_h[iv] = _free_left(nlh[live[iv]], sh_max[iv])
                 phys = np.minimum(np.minimum(free[iv], rem[iv]), np.minimum(free_a[iv], free_h[iv]))
                 rv = csda_range(mat, Tl[iv], tcut, kcut, positron)
                 vst = emsc_vi.step_limit(kv, phys, rv, np.minimum(zl[iv], L - zl[iv]), eloss.radiation_length_mm(mat),
@@ -294,6 +298,11 @@ def electron_slab(rng, mat, T, d, length, tcut, kcut, positron=False, msc=False,
             apply = np.ones(live.size, bool)
         pend[live] += step
         path[live] += step
+        nlb[live] = np.maximum(nlb[live] - step * sig, 0.0)
+        if anni:
+            nla[live] = np.maximum(nla[live] - step * sa_max, 0.0)
+        if msc and iv.size:
+            nlh[live[iv]] = np.maximum(nlh[live[iv]] - step[iv] * sh_max[iv], 0.0)
         out = np.zeros(live.size, bool)
         ia = np.flatnonzero(apply)
         ja = live[ia]
@@ -309,6 +318,7 @@ def electron_slab(rng, mat, T, d, length, tcut, kcut, positron=False, msc=False,
         exited[live[ex]] = True
         act = ~left & ~out
         hit = act & (free <= np.minimum(np.minimum(limit, free_a), free_h))
+        nlb[live[hit]] = rng.exponential(1.0, int(hit.sum()))
         if hit.any():
             idx, Tp = live[hit], T[live[hit]]
             sbp, sdp = _sigmas(mat, Tp, tcut, kcut, positron)
@@ -328,6 +338,7 @@ def electron_slab(rng, mat, T, d, length, tcut, kcut, positron=False, msc=False,
                 deltas.append((j, path[j].copy(), w, dd, pos[j].copy()))
                 T[j] -= w
         ah = act & (free_a < np.minimum(np.minimum(limit, free), free_h))
+        nla[live[ah]] = rng.exponential(1.0, int(ah.sum()))
         if ah.any():
             m = np.flatnonzero(ah)
             idx = live[m]
@@ -343,6 +354,7 @@ def electron_slab(rng, mat, T, d, length, tcut, kcut, positron=False, msc=False,
         if msc:
             hh = act & (free_h < np.minimum(np.minimum(limit, free), free_a))
             m = np.flatnonzero(hh & vi)
+            nlh[live[m]] = rng.exponential(1.0, m.size)
             if m.size:
                 idx = live[m]
                 kp = emsc_vi.Kin(mat, T[idx], tcut, positron)
