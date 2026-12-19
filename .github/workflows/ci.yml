@@ -59,7 +59,7 @@ jobs:
       - name: Install (the pins, then hep-simlib at the pin, then the package; pip check)
         run: |
           python -m pip install -r ${{ matrix.pins }} pytest-xdist==3.9.0
-          python -m pip install -c ${{ matrix.pins }} 'hep-simlib @ git+https://github.com/RobMina/hep-simlib.git@b5868350f789f49dfc174110e72d55a40758de67'
+          python -m pip install -c ${{ matrix.pins }} 'hep-simlib @ git+https://github.com/RobMina/hep-simlib.git@f6336ca7517cac6431373055fe3433d0506d1113'
           python -m pip install -c ${{ matrix.pins }} -e '.[jax,test]'
           python -m pip check
           python -c "import jax, numpy, scipy; print('jax', jax.__version__, 'numpy', numpy.__version__, 'scipy', scipy.__version__)"
