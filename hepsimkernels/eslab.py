@@ -3,33 +3,30 @@
 The slab is 0 <= z <= length, unbounded in x and y; tracks start at the origin with directions d (d_z > 0), or at a
 depth z0 inside the slab in any direction. Each step is the shortest of the free path to the next discrete interaction
 (Seltzer-Berger photon above kcut or Moller / Bhabha delta above tcut, from the cross sections at the pre-step energy;
-for e+ also annihilation in flight; with msc also a hard elastic collision), the step limit of option 4's e+- step
-function (mean continuous loss at most STEP_FRACTION of the kinetic energy, not below FINAL_RANGE), with msc a
-fraction of the transport mean free path and of the slab thickness, and the distance to the slab face. The fluctuated
-continuous loss (eioni.continuous_loss) is taken over the path since the last loss point: at every step without msc;
-with msc not at the msc sub-steps and hard collisions, whose many short segments would narrow the Urban straggling. At
-a brem/delta point the interaction happens with probability sigma(post) / sigma(pre) (G4VEnergyLossProcess integral
-approach); annihilation and hard elastic collisions, whose cross sections grow as the energy falls, are sampled
-against their value at half the pre-step energy and thinned. Photons and deltas are returned, not transported; the
-parent's direction changes by their recoil. With msc=True (emsc) the soft deflection of a step is applied at a
-uniformly random point along it (random hinge), hard collisions at the step end; a track whose restricted CSDA range
-is shorter than its distance to both faces cannot leave, so it steps by energy loss only and scatters with the soft
-part alone (u_c = 2), its secondaries still made. A positron that annihilates in flight or stops gives two photons
+for e+ also annihilation in flight; above 100 MeV with msc also a single Coulomb scattering), the step limit of
+option 4's e+- step function (mean continuous loss at most STEP_FRACTION of the kinetic energy, not below
+FINAL_RANGE), with msc the msc model's own limit, and the distance to the slab face. The fluctuated continuous loss
+(eioni.continuous_loss) is taken over every step. At a brem/delta point the interaction happens with probability
+sigma(post) / sigma(pre) (G4VEnergyLossProcess integral approach); annihilation and single Coulomb scattering are
+sampled against a majorant and thinned. Photons and deltas are returned, not transported; the parent's direction
+changes by their recoil. With msc=True the step follows Geant4's msc model of the pre-step energy: up to
+emsc.MSC_ENERGY_LIMIT the Goudsmit-Saunderson step of option 4 (emsc_gs: single scattering near a face, msc steps
+inside the safety with the angle and lateral displacement sampled at the step limit, no msc for a track whose range
+cannot reach a face), above it WentzelVI (emsc_vi). A positron that annihilates in flight or stops gives two photons
 (eannihil). Energies in MeV, lengths in mm.
 """
 from typing import NamedTuple
 
 import numpy as np
 
-from . import eannihil, ebrem, ehelix, eioni, eloss, emsc, emsc_vi
+from . import eannihil, ebrem, ehelix, eioni, eloss, emsc, emsc_gs, emsc_vi
 from .eloss import ME as _ME
 
 STEP_FRACTION = 0.2      # G4EmStandardPhysics_option4 SetStepFunction(0.2, 10 um) for e+-
 FINAL_RANGE = 0.01       # mm
 T_STOP = 1e-3            # MeV: below this the electron deposits what it has left
-MSC_MIN_STEP = 1e-5      # mm: floor of the msc step limit
-MSC_SLAB_STEPS = 10      # with msc, steps at most length / MSC_SLAB_STEPS (PENELOPE's DSMAX)
-HARD_PER_STEP = 2        # with msc, at least this many hard collisions per max_step (soft part stays Gaussian)
+MSC_SLAB_STEPS = 10      # default max_step = length / MSC_SLAB_STEPS (accepted for callers; the GS step has no cap)
+HARD_PER_STEP = 2        # default hard_per_step (accepted for callers; not used by the GS step)
 MAX_STEPS = 100_000
 SIGMA_MAX_FRACTION = 0.5  # annihilation and hard elastic: majorant cross section at this fraction of the energy
 
@@ -121,25 +118,25 @@ def csda_energy(mat, R, tcut, kcut, positron=False):
 def electron_slab(rng, mat, T, d, length, tcut, kcut, positron=False, msc=False, annihilation=True, max_step=None,
                   hard_per_step=HARD_PER_STEP, field=None, z0=None, pcut=None, max_path=None):
     """Cross a slab of thickness `length` [mm] of `mat` from z = 0 along directions d (n, 3) from kinetic energies
-    T [MeV]; msc=True adds multiple scattering (emsc), annihilation=False switches off e+ annihilation, max_step [mm]
-    caps the msc step (default length / MSC_SLAB_STEPS: a hinge beyond the face would leave the track unscattered) and
-    hard_per_step sets the least number of hard elastic collisions per max_step; field (a 3-vector [T], an (n, 3)
+    T [MeV]; msc=True adds multiple scattering, annihilation=False switches off e+ annihilation; max_step and
+    hard_per_step are accepted for callers and not used (option 4's msc models set their own steps); field (a
+    3-vector [T], an (n, 3)
     array of per-track constant fields, or a callable B(x)) bends every step on the helix of the field at its start
     (ehelix), the faces found along the helix; z0 [mm] (scalar or per track, 0 <= z0 <= length) starts the tracks
     inside the slab at that depth, in any direction (e.g. an electron born in a foil), default the entry face.
     A track starting on a face and pointing out of the slab exits without transport. `length` may be per track
     (array [n], e.g. one step of a stepper through a world, estep): every use of the thickness is then per track
-    (faces, msc step cap, the trapped test, the WentzelVI safety); a scalar gives the same numbers and draws as before.
+    (faces, the GS and WentzelVI safety); a scalar gives the same numbers and draws as before.
     pcut [MeV]: the e+ production threshold, which sets the GS scattering-power correction of positrons (default
-    tcut). max_step may be per track [n]. max_path [mm] (scalar or per track): a path budget; a track that has gone
+    tcut). max_path [mm] (scalar or per track): a path budget; a track that has gone
     that far without leaving or stopping ends its transport there, still moving (`paused` in the result, its pending
     continuous loss applied), so a caller can restart it from that point (estep: the side faces of a piece).
 
-    msc follows option 4's two models: up to emsc.MSC_ENERGY_LIMIT (pre-step energy) the class-II scheme on the GS
-    cross section (emsc); above it Geant4's WentzelVI step (emsc_vi): the step is the shortest of the discrete
-    free paths (now with single Coulomb scattering above theta_max), the step function, the msc limit and the face, with
-    no max_step cap and no random hinge; the angle and the lateral displacement come at the step end, the displacement
-    capped at 0.99 of the safety there (none on a face)."""
+    msc follows option 4's two models of the pre-step energy, each step the shortest of the discrete free paths, the
+    step function, the msc limit and the face: up to emsc.MSC_ENERGY_LIMIT Geant4's GS step (emsc_gs: fUseSafetyPlus
+    with skin 3 and range factor 0.08, the accurate SampleMSC), above it Geant4's WentzelVI step (emsc_vi, with single
+    Coulomb scattering above theta_max). The angle and the lateral displacement come at the step end in the frame of
+    the post-step direction, the displacement capped at 0.99 of the safety there (none on a face)."""
     T = np.array(np.atleast_1d(T), float)
     n = T.size
     d = np.array(d, float).reshape(n, 3)
@@ -161,10 +158,12 @@ def electron_slab(rng, mat, T, d, length, tcut, kcut, positron=False, msc=False,
     per_track = field is not None and not callable(field) and np.ndim(field) == 2
     if per_track:
         field = np.asarray(field, float).reshape(n, 3)
-    dsmax = L / MSC_SLAB_STEPS if max_step is None else np.array(np.broadcast_to(np.asarray(max_step, float), (n,)))
     budget = None if max_path is None else np.array(np.broadcast_to(np.asarray(max_path, float), (n,)))
     paused = np.zeros(n, bool)
     charge = 1.0 if positron else -1.0
+
+    def energy_of(r):
+        return csda_energy(mat, r, tcut, kcut, positron)
     photons, deltas, gammas = [], [], []
 
     def stop_at_rest(idx):
@@ -197,22 +196,21 @@ def electron_slab(rng, mat, T, d, length, tcut, kcut, positron=False, msc=False,
         if msc:
             nl = live.size
             zl = pos[live, 2]
-            Ll, dsl = L[live], dsmax[live]
+            Ll = L[live]
             vi = Tl > emsc.MSC_ENERGY_LIMIT
             ig, iv = np.flatnonzero(~vi), np.flatnonzero(vi)
-            uc = np.full(nl, emsc.U_MAX)
             mcap = np.full(nl, np.inf)
             sh_max = np.zeros(nl)
             free_h = np.full(nl, np.inf)
             if ig.size:
-                Tg, zg = Tl[ig], zl[ig]
-                trapped = csda_range(mat, Tg, tcut, kcut, positron) < np.minimum(zg, Ll[ig] - zg)
-                cap = np.where(trapped, np.inf, dsl[ig])
-                uc[ig] = np.where(trapped, emsc.U_MAX, emsc.u_cut(mat, Tg, tcut, positron, cap / hard_per_step, pcut))
-                mcap[ig] = np.where(trapped, np.inf, np.minimum(
-                    np.maximum(emsc.STEP_LAMBDA1 * emsc.lambda1(mat, Tg, tcut, positron, pcut), MSC_MIN_STEP), dsl[ig]))
-                sh_max[ig] = emsc.hard_xsec(mat, SIGMA_MAX_FRACTION * Tg, uc[ig], tcut, positron, pcut)
-                free_h[ig] = _free(rng, sh_max[ig])
+                Tg = Tl[ig]
+                saf = np.clip(np.minimum(zl[ig], Ll[ig] - zl[ig]), 0.0, None)
+                rg = csda_range(mat, Tg, tcut, kcut, positron)
+                physg = np.minimum(np.minimum(free[ig], rem[ig]), free_a[ig])
+                if budget is not None:
+                    physg = np.minimum(physg, np.maximum(budget[live[ig]] - path[live[ig]], 0.0))
+                gst = emsc_gs.step_limit(rng, mat, Tg, physg, rg, saf, tcut, positron, pcut)
+                mcap[ig] = np.where(gst.t < physg, gst.t, np.inf)
             if iv.size:
                 kv = emsc_vi.Kin(mat, Tl[iv], tcut, positron)
                 sh_max[iv] = emsc_vi.coulomb_xsec(kv)[0][-1]
@@ -222,8 +220,7 @@ def electron_slab(rng, mat, T, d, length, tcut, kcut, positron=False, msc=False,
                     phys = np.minimum(phys, np.maximum(budget[live[iv]] - path[live[iv]], 0.0))
                 rv = csda_range(mat, Tl[iv], tcut, kcut, positron)
                 vst = emsc_vi.step_limit(kv, phys, rv, np.minimum(zl[iv], Ll[iv] - zl[iv]),
-                                         eloss.radiation_length_mm(mat),
-                                         lambda r: csda_energy(mat, r, tcut, kcut, positron))
+                                         eloss.radiation_length_mm(mat), energy_of)
                 mcap[iv] = np.where(vst.t < phys, vst.t, np.inf)
         limit = np.minimum(rem, mcap)
         if budget is not None:
@@ -258,30 +255,41 @@ def electron_slab(rng, mat, T, d, length, tcut, kcut, positron=False, msc=False,
             npos, nd = xl.copy(), dl.copy()
             if ig.size:
                 pg, xg, dg = plan[ig], xl[ig], dl[ig]
-                tau = rng.random(ig.size)
-                leg1 = tau * pg
-                g1 = face(xg, dg, leg1, ig)
-                out1 = leg1 >= g1
-                p1, d1 = move(xg, dg, np.where(out1, g1, leg1), ig)
-                tmid = np.maximum(Tl[ig] - dedx[ig] * (pl[ig] + 0.5 * pg), 0.5 * Tl[ig])
-                u = emsc.sample_soft(rng, mat, tmid, pg, uc[ig], tcut, positron, pcut)
-                dn = np.where(out1[:, None], d1, emsc.deflect(rng, d1, u))
-                leg2 = pg - leg1
-                g2 = face(p1, dn, leg2, ig)
-                out2 = (~out1) & (leg2 >= g2)
-                step[ig] = np.where(out1, g1, np.where(out2, leg1 + g2, pg))
-                npos[ig], nd[ig] = move(p1, dn, np.where(out1, 0.0, np.where(out2, g2, leg2)), ig)
-                left[ig] = out1 | out2
-                fg, lg, fa, fh, mc = free[ig], limit[ig], free_a[ig], free_h[ig], mcap[ig]
-                other = np.minimum(np.minimum(fg, rem[ig]), fa)
-                sub = (fh < np.minimum(np.minimum(fg, lg), fa)) | (mc < np.minimum(other, fh))
-                apply[ig] = left[ig] | ~sub
+                mode = gst.mode
+                sm = mode == emsc_gs.MODE_SINGLE
+                mt = np.flatnonzero(~sm)
+                zz = pg.copy()
+                ndir = np.tile([0.0, 0.0, 1.0], (ig.size, 1))
+                ldisp = np.zeros((ig.size, 3))
+                if mt.size:
+                    ms = mode[mt] == emsc_gs.MODE_MSC
+                    res = emsc_gs.sample_msc(rng, mat, Tg[mt], pg[mt], rg[mt], energy_of, tcut, positron, pcut,
+                                             displace=ms)
+                    zgeo = emsc_gs.geom_length(mat, Tg[mt], pg[mt], rg[mt], gst.lam1[mt], energy_of, tcut,
+                                               positron, pcut)
+                    zz[mt] = np.where(ms, res.zpath, zgeo)
+                    ndir[mt], ldisp[mt] = res.direction, res.displacement
+                hit1 = np.flatnonzero(sm & gst.single)
+                if hit1.size:
+                    us = emsc_gs.sample_single(rng, mat, Tg[hit1], tcut, positron, pcut)
+                    ndir[hit1] = emsc.deflect(rng, ndir[hit1], us)
+                gg = face(xg, dg, zz, ig)
+                outg = gg <= zz
+                geo = np.where(outg, gg, zz)
+                pgv, dpost = move(xg, dg, geo, ig)
+                sg = np.clip(np.minimum(pgv[:, 2], Lf[ig] - pgv[:, 2]), 0.0, None)
+                dsp = emsc_vi.cap_displacement(emsc_gs.to_frame(dpost, ldisp), np.where(outg, 0.0, sg))
+                npos[ig] = pgv + dsp
+                nd[ig] = np.where(outg[:, None], dpost, emsc_gs.to_frame(dpost, ndir))
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    step[ig] = np.where(outg, np.where(zz > 0, pg * geo / zz, geo), pg)
+                left[ig] = outg
             if iv.size:
                 xv, dv = xl[iv], dl[iv]
                 gv = face(xv, dv, vst.z, iv)
                 outv = gv <= vst.z
                 geo = np.where(outv, gv, vst.z)
-                emsc_vi.true_length(vst, geo, phys, lambda r: csda_energy(mat, r, tcut, kcut, positron))
+                emsc_vi.true_length(vst, geo, phys, energy_of)
                 pv, dpost = move(xv, dv, geo, iv)
                 dnew, disp = emsc_vi.sample_scattering(rng, vst, dpost)
                 safety = np.where(outv, 0.0, np.clip(np.minimum(pv[:, 2], Lf[iv] - pv[:, 2]), 0.0, None))
@@ -346,15 +354,6 @@ def electron_slab(rng, mat, T, d, length, tcut, kcut, positron=False, msc=False,
                 stopped[j] = True
         if msc:
             hh = act & (free_h < np.minimum(np.minimum(limit, free), free_a))
-            m = np.flatnonzero(hh & ~vi)
-            if m.size:
-                idx = live[m]
-                ucm = uc[m]
-                keep = rng.random(idx.size) * sh_max[m] <= emsc.hard_xsec(mat, T[idx], ucm, tcut, positron, pcut)
-                uh, acc = emsc.sample_hard(rng, mat, T[idx], ucm, tcut, positron, pcut)
-                j = idx[keep & acc]
-                if j.size:
-                    d[j] = emsc.deflect(rng, d[j], uh[keep & acc])
             m = np.flatnonzero(hh & vi)
             if m.size:
                 idx = live[m]
