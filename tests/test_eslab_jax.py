@@ -20,6 +20,7 @@ from hepsimkernels import ebrem as B                                       # noq
 from hepsimkernels import eioni as I                                       # noqa: E402
 from hepsimkernels import eloss_jax as EJ                                  # noqa: E402
 from hepsimkernels import emsc as E                                        # noqa: E402
+from hepsimkernels import emsc_gs as EG                                    # noqa: E402
 from hepsimkernels import eslab as S                                       # noqa: E402
 from hepsimkernels import eslab_jax as SJ                                  # noqa: E402
 from hepsimkernels import materials as M                                   # noqa: E402
@@ -103,7 +104,8 @@ def test_tables_equal_the_numpy_models_at_the_nodes(positron):
     sb, sd = S._sigmas(W, T, tc, kc, positron)
     assert tab.sig_b == pytest.approx(sb) and tab.sig_d == pytest.approx(sd)
     assert tab.lam1 == pytest.approx(E.lambda1(W, T, tc, positron))
-    assert tab.uc == pytest.approx(E.u_cut(W, T, tc, positron, 0.05))
+    assert np.exp(tab.gs_lnl0) == pytest.approx(EG.params(W, T, tc, positron).lam0)
+    assert tab.gs_q1 == pytest.approx(EG.params(W, T, tc, positron).q1)
     assert tab.rng == pytest.approx(S.csda_range(W, T, tc, kc, positron))
     assert np.all(np.diff(tab.brem_x, axis=1) >= 0) and tab.brem_x.min() >= 0 and tab.brem_x.max() <= 1
 

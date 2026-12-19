@@ -21,14 +21,12 @@ GS cross section, with option 4's Mott correction (G4EmParameters::UseMottCorrec
   weights): the accepted densities differ only by the ratio of the two nodes' N, and above 50 MeV (beta^2 > 0.9999)
   both use the last node.
 
-Option 4 runs GS with error-free stepping (MscStepLimitType fUseSafetyPlus, skin 3, range factor 0.08): single
-scattering within three elastic mean free paths of a boundary and msc steps never longer than the safety, angles from
-exact GS distributions. That is near-exact transport of the cross section above, so it is sampled directly here with a
-mixed (class II) scheme, as PENELOPE: collisions with u > u_c are hard and sampled one by one; u_c is chosen so that the
-hard mean free path is C1 times the first transport mean free path lambda_1 (or shorter, max_hard_path). The soft
-collisions of a step of length L add up to one deflection with <u> = 1 - exp(-L Sigma_1,soft), u drawn from an
-exponential (a two-dimensional Gaussian in the small-angle limit); the slab stepper applies it at a uniformly random
-point of the step (random hinge). The integrals of p R are closed forms per bin of R.
+Option 4 runs GS with error-free stepping (MscStepLimitType fUseSafetyPlus, skin 3, range factor 0.08); emsc_gs
+follows that step. Its half-step angles are sampled here with a mixed (class II) scheme on the cross section above, as
+PENELOPE: collisions with u > u_c are hard and sampled one by one; u_c is chosen so that the hard mean free path is
+C1 times the first transport mean free path lambda_1 (or shorter, max_hard_path). The soft collisions of a path of
+length L add up to one deflection with <u> = 1 - exp(-L Sigma_1,soft), u drawn from an exponential (a
+two-dimensional Gaussian in the small-angle limit). The integrals of p R are closed forms per bin of R.
 
 Wentzel pieces (G4WentzelOKandVIxSection, light-particle branch): the per-element screening s of SetupTarget (in u),
 the largest angle of scattering on atomic electrons (ComputeMaxElectronScattering), the electron Mott/Rutherford fit
@@ -57,7 +55,6 @@ FORM_FACTOR = 6.937e-6                           # MeV-2, times A^0.54 (G4Wentze
 FORM_FACTOR_H = 3.097e-6                         # MeV-2, hydrogen (FormFactor[1])
 MSC_ENERGY_LIMIT = 100.0   # MeV: GS below, WentzelVI + single Coulomb scattering above (G4EmParameters::MscEnergyLimit)
 C1 = 0.05                                        # hard mean free path / lambda_1
-STEP_LAMBDA1 = 0.1                               # step limit in units of lambda_1
 U_MAX = 2.0
 MOTT_DATA = Path(__file__).resolve().parent / "data" / "mott_G4MottData_11.3.2.npz"
 MOTT_BETA_SHIFT = 0.7181228                       # G4ScreeningMottCrossSection::RatioMottRutherfordCosT
@@ -340,6 +337,49 @@ def _gs_material(mat, positron):
     s = (w[:, None, None] * spl[p, iz]).sum(axis=0)
     mx = r.max(axis=1, keepdims=True)
     return kappa, r / mx, s / mx
+
+
+def gs_node_energies():
+    """Kinetic energies [MeV] of G4GSMottCorrection's 31 nodes (InitMCDataMaterial): ln-spaced from 1 keV to 100
+    keV, then beta^2-spaced to 0.9999."""
+    iek = np.arange(GS_NUM_EKIN)
+    ek = np.exp(_GS_LOG_MIN + iek / _GS_INV_LOG_DEL)
+    b2 = _GS_MIN_BETA2 + (iek - (GS_NUM_EKIN - GS_NUM_BETA2)) / _GS_INV_DEL_BETA2
+    hi = ek > GS_MID_EKIN
+    return np.where(hi, ME * (1.0 / np.sqrt(1.0 - np.where(hi, b2, 0.0)) - 1.0), ek)
+
+
+def gs_mott_factors(mat, positron=False):
+    """The material's three Mott-correction factors of G4GSMottCorrection::InitMCDataMaterial on its 31 energies,
+    (31,) each: the screening factor (gs_material's kappa), the first-moment factor mcToQ1 and the second-moment
+    factor mcToG2PerG1 (elements weighted by n Z(Z+1), each divided by its screened-Rutherford value at the
+    corrected screening)."""
+    return _cached(("gsfac", mat.name, bool(positron)), lambda: _gs_mott_factors(mat, bool(positron)))
+
+
+def _gs_mott_factors(mat, positron):
+    fac, _, _ = gs_mott_data()
+    p = int(positron)
+    z, n, _ = elements(mat)
+    zc = np.minimum(z, GS_MAX_Z)
+    iz = np.rint(zc).astype(int)
+    w = (n / n.sum() * zc * (zc + 1.0))[:, None]
+    zs = w.sum()
+    const = (ME * ALPHA / 0.88534) ** 2
+    ek = gs_node_energies()
+    pt2 = ek * (ek + 2 * ME)
+    z23 = (zc ** (2.0 / 3.0))[:, None]
+    f = fac[p, iz]                                            # (nel, 31, 3)
+    scr_i = const * z23 * f[:, :, 0] / (4.0 * pt2)
+    q1 = (w * (np.log1p(1.0 / scr_i) - 1.0 / (1.0 + scr_i)) * f[:, :, 1]).sum(axis=0)
+    g2 = (w * f[:, :, 2]).sum(axis=0)
+    dum = np.exp((w * np.log(z23 * f[:, :, 0])).sum(axis=0) / zs)
+    bc, xc2, _ = moliere(mat)
+    s = const * dum / (4.0 * pt2)
+    d0 = np.log1p(1.0 / s)
+    q1 = q1 / (zs * (d0 - 1.0 / (1.0 + s)))
+    g2 = g2 / (zs * 3.0 * (1.0 + s) * ((1.0 + 2.0 * s) * d0 - 2.0) / ((1.0 + s) * d0 - 1.0))
+    return const * dum * bc / xc2, q1, g2
 
 
 def gs_node(T):
