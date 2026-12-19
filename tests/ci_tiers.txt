@@ -119,20 +119,21 @@ floor tests/test_variance_reduction_jax.py::test_reservoir_draws_in_the_material
 floor tests/test_variance_reduction_jax.py::test_reservoir_flush_emits_every_accumulated_process
 floor tests/test_variance_reduction_jax.py::test_split_samples_match_the_reference_draws[2-50000.0]
 #
-# Cold-cache trim (on processor models without a saved compilation cache the current job ran past 15 minutes, up to
-# about 25 on the slowest model). Nightly: float32 cases of the box-parameter gradient checks and the mucorr consumer
-# checks (their float64 cases stay per PR); the box-parameter finite-difference gradients at one parameter (argon half-
-# length) per PR and the rest nightly; the GS class II float32 lanes (the float64 tables stay per PR, in the floor job);
-# the held-out Geant4 muon-nuclear summaries in hydrogen, iron and lead per PR (all seven energies, both signs) and the
-# other 34 elements nightly; float32 purity of the eloss kernels per PR for the unrolled sampler, the others nightly;
-# extra energies, elements and dtypes of gamma conversion and ebrem checks whose default cases stay per PR; and the
-# longest single checks of the emsc hard rate, the e+ annihilation record, the GDML torus tiling and two slabcompare
-# tool runs; and two opt-in levers (the unrolled eloss sampler, the electron options of the muon slab kernel). Current
-# (per PR in the floor-pins job only, which runs them already; nightly with every pin set): the GS class II tables and
-# samplers (their fixture builds the NumPy class II tables of three materials, about 3 minutes cold on the slowest
-# runners), the box-parameter checks, and the files of the combination search, cosmic muons, decays, masked lanes, EM
-# shower, toroidal field, kernel gradients, helix helpers, box lattice, mucorr consumers and Urban fluctuations. Tests
-# whose behaviour depends most on the JAX version (the compilation cache, the Pallas pulse kernel) stay in both jobs.
+# Cold-cache trim (on processor models without a saved compilation cache the current job ran past 15 minutes: 16 on two
+# models, about 21 estimated on the slowest). Nightly: float32 cases of the box-parameter gradient checks and the mucorr
+# consumer checks (their float64 cases stay per PR); the box-parameter finite-difference gradients at one parameter
+# (argon half- length) per PR and the rest nightly; the GS class II float32 lanes (the float64 tables stay per PR, in
+# the floor job); the held-out Geant4 muon-nuclear summaries in hydrogen, iron and lead per PR (all seven energies, both
+# signs) and the other 34 elements nightly; float32 purity of the eloss kernels per PR for the unrolled sampler, the
+# others nightly; extra energies, elements and dtypes of gamma conversion and ebrem checks whose default cases stay per
+# PR; and the longest single checks of the emsc hard rate, the e+ annihilation record, the GDML torus tiling and two
+# slabcompare tool runs; and two opt-in levers (the unrolled eloss sampler, the electron options of the muon slab
+# kernel). Current (per PR in the floor-pins job only, which runs them already; nightly with every pin set): the GS
+# class II tables and samplers (their fixture builds the NumPy class II tables of three materials, about 3 minutes cold
+# on the slowest runners), the box-parameter checks, and the files of the combination search, cosmic muons, decays,
+# masked lanes, EM shower, toroidal field, kernel gradients, helix helpers, box lattice, mucorr consumers and Urban
+# fluctuations. Tests whose behaviour depends most on the JAX version (the compilation cache, the Pallas pulse kernel)
+# stay in both jobs.
 current tests/test_combos.py::*
 current tests/test_cosmicmu.py::*
 current tests/test_csg_box_params.py::*
