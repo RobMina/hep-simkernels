@@ -58,8 +58,8 @@ def xsec_per_mm(mat, T, tcut, positron=False):
     tmax = max_secondary(T, positron)
     ok = tcut < tmax
     Ts = np.where(ok, T, 1.0)
-    xmin = tcut / Ts
-    xmax = np.where(ok, tmax, 2 * tcut) / Ts
+    xmin = np.where(ok, tcut / Ts, 0.25)              # placeholders keep the masked lanes finite (no NaN warning)
+    xmax = np.where(ok, tmax / Ts, 0.5)
     tau, gam, bg2, beta2 = _kin(Ts)
     if positron:
         y = 1.0 / (1.0 + gam)
