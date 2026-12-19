@@ -76,7 +76,7 @@ cryostat):
 hep-simlib is not on PyPI, so install it first, at the commit the table below gives, then this package:
 
 ```bash
-pip install 'hep-simlib @ git+https://github.com/RobMina/hep-simlib.git@b5868350f789f49dfc174110e72d55a40758de67'
+pip install 'hep-simlib @ git+https://github.com/RobMina/hep-simlib.git@f6336ca7517cac6431373055fe3433d0506d1113'
 pip install 'hep-simkernels[jax] @ git+https://github.com/RobMina/hep-simkernels.git@<commit>'
 ```
 
@@ -97,7 +97,8 @@ before a project moves its pins.
 
 | hep-simkernels `main` | needs hep-simlib | CI tests with | hep-simlib API used |
 |---|---|---|---|
-| `0f5cbf5` (0.1.0) to now | hep-simlib 0.1.0 (`b586835`) | `b586835` (required jobs); hep-simlib `main` in `simlib-main` (not required) | `library.store` (checked load and save, sidecar manifests), `library.axes.Axis`, `library.registry` (`Registry`, `default_cache`, `release_tag`); `capture.tables` in `validation/g4slab` only |
+| `0f5cbf5` (0.1.0) to `573b2ce` | hep-simlib 0.1.0 (`b586835`) | `b586835` (required jobs); hep-simlib `main` in `simlib-main` (not required) | `library.store` (checked load and save, sidecar manifests), `library.axes.Axis`, `library.registry` (`Registry`, `default_cache`, `release_tag`); `capture.tables` in `validation/g4slab` only |
+| after `573b2ce` to now | hep-simlib 0.1.0 (`b586835`); `f6336ca` or later for concurrent library fetches (pytest-xdist workers or jobs sharing one cache: hep-simlib#25) | `f6336ca` (required jobs, the commit mu2e-fastsim pins); hep-simlib `main` in `simlib-main` (not required) | `library.store` (checked load and save, sidecar manifests), `library.axes.Axis`, `library.registry` (`Registry`, `default_cache`, `release_tag`); `capture.tables` in `validation/g4slab` only |
 
 ## Settings
 
