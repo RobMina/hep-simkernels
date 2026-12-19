@@ -10,8 +10,10 @@
 #
 # nightly: float32 subprocess checks (the float64 device checks of the same module stay per PR); extra energies,
 # materials or dtypes of a check whose default case stays per PR; the longest checks of optional levers (grid versus
-# dense steps, interpreted kernels, batch independence, reproducibility); the slabcompare tool runs; and the
-# variance-reduction photonuclear switch and family weights.
+# dense steps, interpreted kernels, batch independence, reproducibility); the slabcompare tool runs; the
+# variance-reduction photonuclear switch and family weights; and the field transport's checks of its non-default
+# scattering schemes (Lynch-Dahl tail and displacement switch, the msc_width options) and of the mixed scheme's
+# independence of the arc split (its law and the default transport stay per PR).
 nightly tests/test_cosmicmu.py::test_float32_device
 nightly tests/test_csg.py::test_device_float32
 nightly tests/test_csg_nested.py::test_device_float32
@@ -21,6 +23,12 @@ nightly tests/test_device_kernels.py::test_std_sort_matches_libstdcxx[int32]
 nightly tests/test_ebrem_rel_jax.py::test_jax_dcs_loss_and_xsec_match_numpy[G4_W]
 nightly tests/test_eloss_length.py::test_device_electron_length_loss_follows_numpy[float32]
 nightly tests/test_eloss_length.py::test_sample_loss_rounds_paired_with_sample_loss[float32]
+nightly tests/test_field_step_transport.py::test_device_field_float32
+nightly tests/test_field_step_transport.py::test_device_field_is_reproducible_and_fails_closed
+nightly tests/test_field_step_transport.py::test_lateral_displacement_switch
+nightly tests/test_field_step_transport.py::test_mixed_scheme_is_independent_of_the_split
+nightly tests/test_field_step_transport.py::test_msc_width_option
+nightly tests/test_field_step_transport.py::test_single_scattering_tail
 nightly tests/test_field_transport_jax.py::test_device_float32
 nightly tests/test_gammasec_option4.py::test_angles_recoil_and_sharing_follow_the_5d_pdf[1000.0-False-False]
 nightly tests/test_gammasec_option4.py::test_angles_recoil_and_sharing_follow_the_5d_pdf[200.0-False-True]
