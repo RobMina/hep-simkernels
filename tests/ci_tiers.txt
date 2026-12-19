@@ -122,8 +122,8 @@ floor tests/test_variance_reduction_jax.py::test_split_samples_match_the_referen
 # Cold-cache trim (on processor models without a saved compilation cache the current job ran past 15 minutes: 16 on two
 # models, about 21 estimated on the slowest). Nightly: float32 cases of the box-parameter gradient checks and the mucorr
 # consumer checks (their float64 cases stay per PR); the box-parameter finite-difference gradients at one parameter
-# (argon half- length) per PR and the rest nightly; the GS class II float32 lanes (the float64 tables stay per PR, in
-# the floor job); the held-out Geant4 muon-nuclear summaries in hydrogen, iron and lead per PR (all seven energies, both
+# (argon half-length) per PR and the rest nightly; the GS class II float32 lanes (the float64 tables stay per PR, in the
+# floor job); the held-out Geant4 muon-nuclear summaries in hydrogen, iron and lead per PR (all seven energies, both
 # signs) and the other 34 elements nightly; float32 purity of the eloss kernels per PR for the unrolled sampler, the
 # others nightly; extra energies, elements and dtypes of gamma conversion and ebrem checks whose default cases stay per
 # PR; and the longest single checks of the emsc hard rate, the e+ annihilation record, the GDML torus tiling and two
