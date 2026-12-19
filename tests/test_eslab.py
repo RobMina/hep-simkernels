@@ -81,9 +81,16 @@ def test_tracks_below_both_cuts_range_out():
 
 
 def test_msc_off_moves_only_by_recoil():
-    r = _run("G4_Al", 105.0, 1.0, 2000, 11)
+    # About 45% of the tracks make no photon or delta and stay on the axis, so the median of the displacement sits
+    # where its distribution rises steeply (the 45% and 55% quantiles are 1e-7 and 3e-4 mm): n = 2000 made it swing
+    # between 2e-5 and 1.1e-4 with the seed. n = 20000 holds it near its 7e-5 value.
+    n = 20_000
+    r = _run("G4_Al", 105.0, 1.0, n, 11)
     assert np.median(r.path) == pytest.approx(1.0, rel=1e-5) and (r.path >= 1.0 - 1e-12).all() and not r.reflected.any()
-    assert np.median(np.hypot(r.position[:, 0], r.position[:, 1])) < 1e-4
+    rr = np.hypot(r.position[:, 0], r.position[:, 1])
+    assert np.median(rr) < 1e-4
+    quiet = (np.bincount(r.photons.track, minlength=n) + np.bincount(r.deltas.track, minlength=n)) == 0
+    assert quiet.sum() > n // 3 and (rr[quiet] == 0).all()
 
 
 @pytest.mark.slow
