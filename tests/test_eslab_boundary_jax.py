@@ -257,6 +257,21 @@ def test_msc_steps_stay_inside_the_lateral_safety(mean_loss, field):
     np.testing.assert_allclose(np.asarray(st["x"][ex, 0]), wall, atol=1e-9)
 
 
+@pytest.mark.pr_params("False-float32")
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("field", [False, True])
+def test_msc_step_to_the_safety_does_not_exit(mean_loss, field, dtype):
+    """An msc step planned to the safety at normal incidence (t = 10 mm from mid-slab, lambda_0 = 1 mm, screening
+    1e-14: angles of about 1e-7) ends at the face at most and does not exit, also when its sampled path rounds to t
+    in float32; an exit would drop the step's angle."""
+    st, B = _state(direction="z", dtype=dtype), _field(field, dtype=dtype)
+    lt = _tables(sigma1=1e-14, lna=np.log(1e-14), gs_lnl0=0.0)
+    result, _ = _step(lt, st, B=B)
+    assert not np.asarray(result["exited"]).any()
+    np.testing.assert_allclose(np.asarray(result["path"] - st["path"], float), 10.0, rtol=1e-6)
+    np.testing.assert_allclose(np.asarray(result["x"][:, 2], float), 20.0, rtol=1e-6)
+
+
 @pytest.mark.pr_params("True-True")
 @pytest.mark.parametrize("field", [False, True])
 @pytest.mark.parametrize("msc", [False, True])

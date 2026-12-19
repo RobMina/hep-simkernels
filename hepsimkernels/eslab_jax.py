@@ -364,7 +364,9 @@ def _slab_body(key, tab, mc, I, n, dt, L, tcut, kcut, dsmax, positron, msc, anni
                 g1 = hface(x, d, q1)
             else:
                 g1 = to_face(x[:, 2], d[:, 2])
-            out1 = g1 <= q1
+            # an msc step ends inside the safety sphere (t <= safety) and never at a face; in float32 the sampled
+            # path can round to t = safety at normal incidence, which the face query would read as an exit
+            out1 = (g1 <= q1) & ~ms
             geo = jnp.where(out1, g1, q1)
             if field:
                 pv, dpost = _helix(x, d, pm, q, B, geo)

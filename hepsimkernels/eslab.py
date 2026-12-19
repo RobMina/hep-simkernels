@@ -258,7 +258,7 @@ def electron_slab(rng, mat, T, d, length, tcut, kcut, positron=False, msc=False,
                     us = emsc_gs.sample_single(rng, mat, Tg[hit1], tcut, positron, pcut)
                     ndir[hit1] = emsc.deflect(rng, ndir[hit1], us)
                 gg = face(xg, dg, zz, ig)
-                outg = gg <= zz
+                outg = (gg <= zz) & (mode != emsc_gs.MODE_MSC)     # an msc step ends inside the safety sphere
                 geo = np.where(outg, gg, zz)
                 pgv, dpost = move(xg, dg, geo, ig)
                 # true length: the planned step, or on a face ComputeTrueStepLength (single scattering: the distance)
