@@ -93,7 +93,38 @@ python validation/g4fieldslab/analyze.py --combine WORK/out/*.json --output-dir 
 
 ## Result
 
-Amendment 4 (1 mm reference, Lynch-Dahl kernels): pending.
+Amendment 4 analysis, full Geant4 campaign at the 1 mm step limit (2 x 100k per case, 12 cases), kernels with the
+Lynch-Dahl width, the delta cut, the single-scattering tail, the lateral displacement and the dE/dx corrections
+(`record_float64.json`, `record_float32.json`, summary statistics). **The kernel arms fail**, including tests beyond the
+declared expected failures:
+
+| Arm | Tests | Failing (Bonferroni p < 1e-3) | Bonferroni min p | Verdict |
+|---|---|---|---|---|
+| null (Geant4 B vs A) | 114 | 0 | 1 | pass |
+| NumPy float64 | 114 | 61 | 7e-107 | fail |
+| device float64 | 114 | 63 | 1e-143 | fail |
+| device float32 | 114 | 65 | 2e-146 | fail |
+| parity (`field=None`, `corrections=False` vs main), NumPy and device, both floats | 16 sets each | bit-identical | | pass |
+| vacuum vs `ehelix.propagate` (uniform, tms3) | q99 8e-12 mm (NumPy), 1.5e-11 mm (device float64), 0.072 mm (device float32) | | | pass |
+| device vs NumPy, every case | stopped fraction, mean stop depth, mean deflection | | | pass |
+
+Kernel against Geant4 (ranges over the cases and the three kernel arms; widths are standard deviations):
+
+| Test | Cases failing | Kernel vs Geant4 | Declared expected? |
+|---|---|---|---|
+| exit x, y | A1-A4, B5 | width -2.6 to -1.4 % (A), +3 to +7 % (B5) | yes |
+| last-plane x, y | B1-B6, C1, C2 | width +1 to +7 % | yes |
+| exit angle x, y | A1-A4, B5 | width -1.6 to -0.3 % (A), +0.9 to +1.3 % (B5); bend mean -1.0 to +1.4 % (A), -2.1 to -1.6 % (B5) | **no: failure** |
+| last-plane angle x, y | B1-B6, C1, C2 | width -5.8 to +2.6 % (B), -2.4 to -0.2 % (C); bend mean within 0.5 % (B), +28 to +30 % of a small mean (C) | **no: failure** |
+| stop z | B1-B6 | mean -0.14 to +0.02 %; width +1.6 to +4.6 % | **no: failure** |
+| layers reached | B1-B6 | width +1.6 to +4.7 % | **no: failure** |
+| correct-sign fraction | A1 (float32), A3, A4 (NumPy) | -1 % | **no: failure** |
+| stopped / back fraction | B5 (float32) | stopped -0.5 % of the muons | **no: failure** |
+| exit p, side fraction | none | | pass |
+
+Against amendment 2 the stop z mean gap closed (-0.2 to -0.4 % then, C1 and C2 now pass) and the stop-depth width
+moved from +4 to +7 % to +1.6 to +4.6 %; the exit-angle width behind the 40 mm slab is still 0.3 to 1.6 % narrow and
+the stop-depth, layer and last-plane widths in the stack are still wide.
 
 ### Amendment 2 (superseded kernel; failed)
 
