@@ -169,6 +169,30 @@ def test_geom_length_limits():
     assert np.all(np.diff(zz) > 0)
 
 
+def test_true_length_inverts_the_mean_geometric_length():
+    """ComputeTrueStepLength on a face: the inverse of ComputeGeomPathLength's z(t) on both of its forms, kept
+    between the distance and the planned step."""
+    T = np.full(6, 5.0)
+    rng_mm = S.csda_range(AL, T, TCUT, TCUT)
+    lam1 = G.params(AL, T, TCUT).lam1
+    t = np.array([0.01, 0.03, 0.2, 0.5, 0.8, 0.99]) * rng_mm
+    z, par1 = G.geom_length(AL, T, t, rng_mm, lam1, _energy_of(AL), TCUT, return_par=True)
+    assert (par1[:1] < 0).all() and (par1[2:] > 0).all()
+    np.testing.assert_allclose(G.true_length(z, t * (1 + 1e-9), lam1, par1, rng_mm), t, rtol=1e-8)
+    # a face at part of the mean distance: a true length between it and the planned step, above it (z concave)
+    tl = G.true_length(0.5 * z, t, lam1, par1, rng_mm)
+    assert (tl > 0.5 * z).all() and (tl < t).all()
+    # exponential form directly, tiny steps and a distance past the mean one
+    assert G.true_length(np.array([0.1]), np.array([1.0]), 1.0, -1.0, 10.0)[0] == pytest.approx(-np.log(0.9))
+    assert G.true_length(np.array([5e-7]), np.array([1.0]), 1.0, -1.0, 10.0)[0] == 5e-7
+    assert G.true_length(np.array([0.9]), np.array([0.5]), 1.0, -1.0, 10.0)[0] == 0.9
+
+
+def test_no_scattering_on_tiny_or_last_steps():
+    np.testing.assert_array_equal(G.scatters(np.array([1e-8, 1e-3, 0.5, 1.0, 2.0]), 1.0),
+                                  [False, True, True, False, False])
+
+
 # --- slab ------------------------------------------------------------------------------------------------------------
 
 def test_slab_lateral_spread_follows_the_msc_depth_relation():

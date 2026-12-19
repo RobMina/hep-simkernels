@@ -269,7 +269,7 @@ def sample_msc(key, tab, I, T, t, rng_mm, displace, on):
     return Msc(jnp.where(scat[:, None], dirn, ez), jnp.where(ok[:, None], dsp, zero3), jnp.where(ok, zp, t))
 
 
-def geom_length(tab, I, T, t, rng_mm, lam1):
+def geom_length(tab, I, T, t, rng_mm, lam1, return_par=False):
     """emsc_gs.geom_length."""
     t = jnp.minimum(t, rng_mm)
     tau = t / lam1
@@ -285,9 +285,34 @@ def geom_length(tab, I, T, t, rng_mm, lam1):
     p1 = jnp.where(good, par1, 1.0)
     par3 = 1.0 + 1.0 / (p1 * lam1)
     zf = jnp.where(t < rng_mm, 1.0 - jnp.power(jnp.clip(1.0 - p1 * t, 0.0, None), par3), 1.0) / (p1 * par3)
-    z = jnp.where(good & jnp.isfinite(zf), zf, z)
+    good = good & jnp.isfinite(zf)
+    z = jnp.where(good, zf, z)
     z = jnp.where(t < G.TLIMIT_MIN2, t, z)
-    return jnp.minimum(z, lam1)
+    z = jnp.minimum(z, lam1)
+    if return_par:
+        return z, jnp.where(good & (t >= G.TLIMIT_MIN2), par1, -1.0)
+    return z
+
+
+def true_length(geo, t, lam1, par1, rng_mm):
+    """emsc_gs.true_length."""
+    small = (geo < G.TLIMIT_MIN2) | (geo <= lam1 * G.TAUSMALL)
+    x1 = jnp.where(geo < lam1, geo / lam1, 0.0)
+    tl_log = jnp.where(geo < lam1, -lam1 * jnp.log1p(-x1), jnp.inf)
+    pos = par1 > 0
+    p1 = jnp.where(pos, par1, 1.0)
+    par3 = 1.0 + 1.0 / (p1 * lam1)
+    x = p1 * par3 * geo
+    xs = jnp.where(x < 1.0, x, 0.0)
+    tl_pow = jnp.where(x < 1.0, -jnp.expm1(jnp.log1p(-xs) / par3) / p1, rng_mm)
+    tl = jnp.where(pos, tl_pow, tl_log)
+    tl = jnp.where(jnp.isfinite(tl) & (tl >= geo) & (tl <= t), tl, geo)
+    return jnp.where(small, geo, tl)
+
+
+def scatters(t, rng_mm):
+    """emsc_gs.scatters."""
+    return (t > G.GEOM_MIN) & (t < rng_mm)
 
 
 def to_frame(d, local):

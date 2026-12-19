@@ -350,7 +350,9 @@ def _slab_body(key, tab, mc, I, n, dt, L, tcut, kcut, dsmax, positron, msc, anni
             tr = gsl & (gst.mode == EG.MODE_TRAPPED)
             s1h = gsl & gst.single
             res = GJ.sample_msc(ks[4], tab, I, T, plan, rT, ms, ms | tr)
-            zz = jnp.where(ms, res.zpath, jnp.where(tr, GJ.geom_length(tab, I, T, plan, rT, gst.lam1), plan))
+            zgeo, par1 = GJ.geom_length(tab, I, T, plan, rT, gst.lam1, return_par=True)
+            zz = jnp.where(ms, res.zpath, jnp.where(tr, zgeo, plan))
+            par1 = jnp.where(tr, par1, -1.0)
             us = GJ.sample_single(ks[5], tab, I, T, s1h)
             ez = jnp.zeros_like(d).at[:, 2].set(1.0)
             ndir = jnp.where(s1h[:, None], _rotate_u(ez, us, 2 * jnp.pi * jax.random.uniform(ks[16], (n,), dt)),
@@ -372,10 +374,13 @@ def _slab_body(key, tab, mc, I, n, dt, L, tcut, kcut, dsmax, positron, msc, anni
                 psafe = jnp.clip(jnp.minimum(pv[:, 2], L - pv[:, 2]), 0.0, None)
             else:
                 psafe = jnp.maximum(safety(pv), 0.0)
-            psafe = jnp.where(out1, 0.0, psafe)
-            xn = pv + VJ.cap_displacement(GJ.to_frame(dpost, res.displacement), psafe)
-            dn = jnp.where(out1[:, None], dpost, GJ.to_frame(dpost, ndir))
-            step = jnp.where(out1, jnp.where(zz > 0, plan * geo / jnp.where(zz > 0, zz, 1.0), geo), plan)
+            # GS true length: the planned step, or on a face ComputeTrueStepLength (single scattering: the distance);
+            # no scattering on a face, on a tiny step or on the last step (AlongStepDoIt)
+            ttr = GJ.true_length(geo, plan, gst.lam1, par1, rT)
+            step = jnp.where(out1, jnp.where(gst.mode == EG.MODE_SINGLE, geo, ttr), plan)
+            sc = ~out1 & GJ.scatters(step, rT)
+            xn = pv + VJ.cap_displacement(GJ.to_frame(dpost, res.displacement), jnp.where(sc, psafe, 0.0))
+            dn = jnp.where(sc[:, None], GJ.to_frame(dpost, ndir), dpost)
             left = out1
             apply = jnp.ones(n, bool)
         elif field:
@@ -732,8 +737,9 @@ def lane_step_photons(key, lt, mi, st, B=None, positron=False, msc=True, annihil
     valid mask. Finished lanes and non-emitting steps have invalid, zero records (direction is also zero).
     This does not record annihilation photons or delta cascades, propagate a shower, or report flux at an exit.
 
-    Optional keyword-only boundary(x, d, p, q, B, smax) replaces every leg's axial query with the earliest
-    complete material exit in [0, smax], or inf. safety(x) replaces planar MSC trapping distance; both hooks
+    Optional keyword-only boundary(x, d, p, q, B, smax) replaces the step's axial face query with the earliest
+    complete material exit in [0, smax], or inf. safety(x) replaces the planar isotropic safety (the msc step
+    limit, the GS skin and trapping test, and the displacement cap); both hooks
     must be supplied together. Hooks are deterministic, vectorized and JAX-traceable. B is None for straight
     legs, p is the leg momentum and q is +/-1. Inactive/completed legs receive zero proposed paths.
     """

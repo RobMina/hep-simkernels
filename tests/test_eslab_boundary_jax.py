@@ -181,7 +181,7 @@ def test_exit_suppresses_endpoint_interactions(mean_loss, field, direction, inte
                             safety=lambda x: jnp.zeros(x.shape[0], x.dtype))
         _, straight = _advance(st["x"], st["d"], p, q, B, jnp.ones(N))
         np.testing.assert_allclose(control["path"] - st["path"], 1.0, atol=1e-12)
-        assert np.max(np.abs(np.asarray(control["d"] - straight))) > 1e-3
+        assert (np.max(np.abs(np.asarray(control["d"] - straight)), axis=1) > 1e-6).all()   # every lane turned
     else:
         control, cp = _step(lt, st, B=B, positron=True)
         assert np.asarray(control[{"brems": "nph", "delta": "nde", "annih": "nan"}[interaction]]).all()

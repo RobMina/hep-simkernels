@@ -11,8 +11,9 @@ sigma(post) / sigma(pre) (G4VEnergyLossProcess integral approach); annihilation 
 sampled against a majorant and thinned. Photons and deltas are returned, not transported; the parent's direction
 changes by their recoil. With msc=True the step follows Geant4's msc model of the pre-step energy: up to
 emsc.MSC_ENERGY_LIMIT the Goudsmit-Saunderson step of option 4 (emsc_gs: single scattering near a face, msc steps
-inside the safety with the angle and lateral displacement sampled at the step limit, no msc for a track whose range
-cannot reach a face), above it WentzelVI (emsc_vi). A positron that annihilates in flight or stops gives two photons
+inside the safety with the angle and lateral displacement sampled at the step limit; a track whose range cannot reach
+a face gets no msc step limit and no displacement, only the angle after the step; on a face the true length follows
+ComputeTrueStepLength and there is no scattering, nor on the last step), above it WentzelVI (emsc_vi). A positron that annihilates in flight or stops gives two photons
 (eannihil). Energies in MeV, lengths in mm.
 """
 from typing import NamedTuple
@@ -240,15 +241,17 @@ def electron_slab(rng, mat, T, d, length, tcut, kcut, positron=False, msc=False,
                 sm = mode == emsc_gs.MODE_SINGLE
                 mt = np.flatnonzero(~sm)
                 zz = pg.copy()
+                par1 = np.full(ig.size, -1.0)
                 ndir = np.tile([0.0, 0.0, 1.0], (ig.size, 1))
                 ldisp = np.zeros((ig.size, 3))
                 if mt.size:
                     ms = mode[mt] == emsc_gs.MODE_MSC
                     res = emsc_gs.sample_msc(rng, mat, Tg[mt], pg[mt], rg[mt], energy_of, tcut, positron, pcut,
                                              displace=ms)
-                    zgeo = emsc_gs.geom_length(mat, Tg[mt], pg[mt], rg[mt], gst.lam1[mt], energy_of, tcut,
-                                               positron, pcut)
+                    zgeo, pgeo = emsc_gs.geom_length(mat, Tg[mt], pg[mt], rg[mt], gst.lam1[mt], energy_of, tcut,
+                                                     positron, pcut, return_par=True)
                     zz[mt] = np.where(ms, res.zpath, zgeo)
+                    par1[mt] = np.where(ms, -1.0, pgeo)
                     ndir[mt], ldisp[mt] = res.direction, res.displacement
                 hit1 = np.flatnonzero(sm & gst.single)
                 if hit1.size:
@@ -258,12 +261,16 @@ def electron_slab(rng, mat, T, d, length, tcut, kcut, positron=False, msc=False,
                 outg = gg <= zz
                 geo = np.where(outg, gg, zz)
                 pgv, dpost = move(xg, dg, geo, ig)
+                # true length: the planned step, or on a face ComputeTrueStepLength (single scattering: the distance)
+                ttr = emsc_gs.true_length(geo, pg, gst.lam1, par1, rg)
+                sgt = np.where(outg, np.where(sm, geo, ttr), pg)
+                # no scattering on a face (DoNothing), on a tiny step or on the last step (AlongStepDoIt)
+                sc = ~outg & emsc_gs.scatters(sgt, rg)
                 sg = np.clip(np.minimum(pgv[:, 2], L - pgv[:, 2]), 0.0, None)
-                dsp = emsc_vi.cap_displacement(emsc_gs.to_frame(dpost, ldisp), np.where(outg, 0.0, sg))
+                dsp = emsc_vi.cap_displacement(emsc_gs.to_frame(dpost, ldisp), np.where(sc, sg, 0.0))
                 npos[ig] = pgv + dsp
-                nd[ig] = np.where(outg[:, None], dpost, emsc_gs.to_frame(dpost, ndir))
-                with np.errstate(divide="ignore", invalid="ignore"):
-                    step[ig] = np.where(outg, np.where(zz > 0, pg * geo / zz, geo), pg)
+                nd[ig] = np.where(sc[:, None], emsc_gs.to_frame(dpost, ndir), dpost)
+                step[ig] = sgt
                 left[ig] = outg
             if iv.size:
                 xv, dv = xl[iv], dl[iv]

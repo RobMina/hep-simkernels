@@ -17,7 +17,10 @@ and SampleMSC step by step:
 * sample_msc: SampleMSC, the angles of two half steps at the effective energy and step length of the accurate
   energy-loss correction and Kawrakow's position formula; the result in the frame of the direction (Geant4 rotates
   it to the post-step direction);
-* geom_length: ComputeGeomPathLength (the trapped steps' straight distance).
+* geom_length: ComputeGeomPathLength (the trapped steps' straight distance);
+* true_length: ComputeTrueStepLength, the true length of a step that a face cut short;
+* scatters: G4VMultipleScattering::AlongStepDoIt samples no scattering on a step of at most GEOM_MIN or one that
+  reaches the range (the last step).
 
 The angles of a half step are those of Geant4's GS tables only in distribution: Geant4 samples the exact GS
 distribution of the Mott-corrected screened Rutherford cross section over 0.5 lambda_n collisions; here the same
@@ -45,6 +48,7 @@ DTRL = 0.05                   # G4VMscModel dtrl
 TLIMIT_MIN2 = 1e-6            # mm: tlimitminfix2 (1 nm)
 TAUSMALL = 1e-16
 TAULIM = 1e-6
+GEOM_MIN = 0.05e-6            # mm: G4VMultipleScattering geomMin
 
 MODE_TRAPPED, MODE_SINGLE, MODE_MSC = 0, 1, 2
 
@@ -109,7 +113,7 @@ def sample_single(rng, mat, T, tcut, positron=False, pcut=None):
         if todo.size == 0:
             break
         ut, acc = emsc.sample_hard(rng, mat, T[todo], 0.0, tcut, positron, pcut)
-        u[todo[acc]] = ut[acc]
+        u[todo] = ut                  # Geant4 keeps the last draw after the 1000th rejection
         todo = todo[~acc]
     return u
 
@@ -232,8 +236,9 @@ def sample_msc(rng, mat, T, t, rng_mm, energy_of, tcut, positron=False, pcut=Non
     return Msc(direction, disp, zpath)
 
 
-def geom_length(mat, T, t, rng_mm, lam1, energy_of, tcut, positron=False, pcut=None):
-    """ComputeGeomPathLength: the straight distance of a true step t from T (range rng_mm, lambda_1 at T)."""
+def geom_length(mat, T, t, rng_mm, lam1, energy_of, tcut, positron=False, pcut=None, return_par=False):
+    """ComputeGeomPathLength: the straight distance of a true step t from T (range rng_mm, lambda_1 at T). With
+    return_par also Geant4's par1 (-1 where the exponential form is used), for true_length."""
     T = np.atleast_1d(np.asarray(T, float))
     t = np.minimum(t, rng_mm)
     tau = t / lam1
@@ -247,9 +252,35 @@ def geom_length(mat, T, t, rng_mm, lam1, energy_of, tcut, positron=False, pcut=N
         par1 = np.where(whole, 1.0 / rng_mm, (lam1 - lam1f) / (lam1 * t))
         par3 = 1.0 + 1.0 / (par1 * lam1)
         zf = np.where(t < rng_mm, (1.0 - np.power(np.clip(1.0 - par1 * t, 0.0, None), par3)), 1.0) / (par1 * par3)
-    z = np.where(far & np.isfinite(zf) & (par1 > 0), zf, z)
+    good = far & np.isfinite(zf) & (par1 > 0)
+    z = np.where(good, zf, z)
     z = np.where(t < TLIMIT_MIN2, t, z)
-    return np.minimum(z, lam1)
+    z = np.minimum(z, lam1)
+    if return_par:
+        return z, np.where(good & (t >= TLIMIT_MIN2), par1, -1.0)
+    return z
+
+
+def true_length(geo, t, lam1, par1, rng_mm):
+    """ComputeTrueStepLength for a step that a face cut to the straight distance geo: the true length from the mean
+    z(t) of the step (par1 < 0: -lambda_1 ln(1 - geo / lambda_1); otherwise the par1 / par3 form of
+    ComputeGeomPathLength, the range past its end), kept between geo and the planned true step t."""
+    geo = np.asarray(geo, float)
+    par1 = np.broadcast_to(np.asarray(par1, float), geo.shape)
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        tl_log = -lam1 * np.log1p(-geo / lam1)
+        p1 = np.where(par1 > 0, par1, 1.0)
+        par3 = 1.0 + 1.0 / (p1 * lam1)
+        x = p1 * par3 * geo
+        tl_pow = np.where(x < 1.0, -np.expm1(np.log1p(-np.minimum(x, 1.0)) / par3) / p1, rng_mm)
+    tl = np.where(par1 < 0, tl_log, tl_pow)
+    tl = np.where(np.isfinite(tl) & (tl >= geo) & (tl <= t), tl, geo)
+    return np.where((geo < TLIMIT_MIN2) | (geo <= lam1 * TAUSMALL), geo, tl)
+
+
+def scatters(t, rng_mm):
+    """Whether AlongStepDoIt samples the scattering of a true step t (not on a tiny or the last step)."""
+    return (t > GEOM_MIN) & (t < rng_mm)
 
 
 def to_frame(d, local):

@@ -53,6 +53,14 @@ def test_closed_forms_and_tables_match_numpy(mat, positron):
         zn = G.geom_length(mat, T, f * rng_mm, rng_mm, lam1, _energy_of(mat, positron), TCUT, positron)
         zj = GJ.geom_length(tab, I, Tj, jnp.asarray(f * rng_mm), jnp.asarray(rng_mm), jnp.asarray(lam1))
         np.testing.assert_allclose(np.asarray(zj), zn, rtol=5e-4)
+        zn, pn = G.geom_length(mat, T, f * rng_mm, rng_mm, lam1, _energy_of(mat, positron), TCUT, positron,
+                               return_par=True)
+        tn = G.true_length(0.7 * zn, f * rng_mm, lam1, pn, rng_mm)
+        tj = GJ.true_length(jnp.asarray(0.7 * zn), jnp.asarray(f * rng_mm), jnp.asarray(lam1), jnp.asarray(pn),
+                            jnp.asarray(rng_mm))
+        np.testing.assert_allclose(np.asarray(tj), tn, rtol=1e-9)
+        np.testing.assert_array_equal(np.asarray(GJ.scatters(jnp.asarray(f * rng_mm), jnp.asarray(rng_mm))),
+                                      G.scatters(f * rng_mm, rng_mm))
 
 
 def test_step_limit_matches_numpy():
