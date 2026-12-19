@@ -1,0 +1,31 @@
+{
+ "comment": "L1 Geant4 reference: muons at normal incidence through magnetised iron. z is the beam axis, y the field direction, x the bend plane. Layers start at z = 0; the gun is at gun_z_mm, the transport box (Geant4 envelope) spans front_mm to the back face of the last layer and +-halfwidth_mm transversely. stack: each plate is followed by scint_mm of vinyltoluene and air_mm of air (the envelope's air).",
+ "physics_list": "QGSP_BERT",
+ "muhad_lateral_displacement": true,
+ "max_step_mm": 1.0,
+ "kernel_delta_cut_MeV": {"G4_Fe": 0.954641944798, "G4_PLASTIC_SC_VINYLTOLUENE": 0.281883387323, "G4_AIR": 0.00099},
+ "seed_base": 7500000,
+ "shard_events": 25000,
+ "halfwidth_mm": 5000.0,
+ "gun_z_mm": -1.0,
+ "front_mm": -2.0,
+ "field_T": 1.0,
+ "tms3_half_x_mm": 1000.0,
+ "materials": {"plate": "G4_Fe", "scint": "G4_PLASTIC_SC_VINYLTOLUENE", "envelope": "G4_AIR"},
+ "slab": {"plate_mm": 40.0},
+ "stack": {"plates": [[34, 15.0], [22, 40.0], [24, 80.0]], "scint_mm": 10.0, "air_mm": 25.0},
+ "cases": [
+  {"case": "A1", "layout": "slab", "field": "uniform", "particle": "mu-", "p_MeV": 500.0, "x0_mm": 0.0, "events": 100000},
+  {"case": "A2", "layout": "slab", "field": "uniform", "particle": "mu+", "p_MeV": 500.0, "x0_mm": 0.0, "events": 100000},
+  {"case": "A3", "layout": "slab", "field": "uniform", "particle": "mu-", "p_MeV": 3000.0, "x0_mm": 0.0, "events": 100000},
+  {"case": "A4", "layout": "slab", "field": "uniform", "particle": "mu+", "p_MeV": 3000.0, "x0_mm": 0.0, "events": 100000},
+  {"case": "B1", "layout": "stack", "field": "uniform", "particle": "mu-", "p_MeV": 500.0, "x0_mm": 0.0, "events": 100000},
+  {"case": "B2", "layout": "stack", "field": "uniform", "particle": "mu-", "p_MeV": 1000.0, "x0_mm": 0.0, "events": 100000},
+  {"case": "B3", "layout": "stack", "field": "uniform", "particle": "mu-", "p_MeV": 2000.0, "x0_mm": 0.0, "events": 100000},
+  {"case": "B4", "layout": "stack", "field": "uniform", "particle": "mu-", "p_MeV": 3000.0, "x0_mm": 0.0, "events": 100000},
+  {"case": "B5", "layout": "stack", "field": "uniform", "particle": "mu-", "p_MeV": 5000.0, "x0_mm": 0.0, "events": 100000},
+  {"case": "B6", "layout": "stack", "field": "uniform", "particle": "mu+", "p_MeV": 2000.0, "x0_mm": 0.0, "events": 100000},
+  {"case": "C1", "layout": "stack", "field": "tms3", "particle": "mu-", "p_MeV": 2000.0, "x0_mm": 950.0, "events": 100000},
+  {"case": "C2", "layout": "stack", "field": "tms3", "particle": "mu+", "p_MeV": 2000.0, "x0_mm": -950.0, "events": 100000}
+ ]
+}

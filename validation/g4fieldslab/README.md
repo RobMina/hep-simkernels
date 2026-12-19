@@ -1,0 +1,200 @@
+# Muons through magnetised iron against Geant4
+
+Validation of `transport.step_transport(..., field=...)` and its device twin `transport_jax.StepTransport(field=...)`:
+muon stepping with energy loss, multiple scattering and radiative loss inside a magnetic field, in float64 and
+float32. Public inputs only: iron plates in a uniform or two-region field, a muon gun at normal incidence, and Geant4
+11.3.2 through the small app `fieldslab.cc` (the hep-simlib recorder has no field option). The reference
+configuration of this validation: `QGSP_BERT` (EM option 0) at its default production cuts, with multiple-scattering
+lateral displacement for muons and hadrons switched on (`G4EmParameters::SetMuHadLateralDisplacement(true)`, as a
+production consumer of the kernel runs Geant4; amendment 1) and a 1 mm step limit in the iron plates (`max_step_mm`,
+amendment 4); every secondary is killed at birth, so the primary's loss is unchanged and delta rays are not followed
+(as `validation/g4musec`).
+
+Geometry (`campaign.json`, `campaign.py`): z the beam axis, y the field, x the bend plane; an air box of +-5 m
+transversely from z = -2 mm to the back face. Fields are `field.UniformRegions`: "uniform", 1 T along y everywhere;
+"tms3", +1 T for |x| <= 1 m and -1 T outside (the two-region layout of a TMS-style simulation).
+
+| Case | Geometry | Field | Muons | Geant4 events |
+|---|---|---|---|---|
+| A1-A4 | one Fe plate, 40 mm | uniform | mu-, mu+ at 0.5 and 3 GeV/c | 2 x 100k each |
+| B1-B6 | stack: 34 x 15 mm, 22 x 40 mm, 24 x 80 mm Fe, each followed by 10 mm vinyltoluene and 25 mm air | uniform | mu- at 0.5, 1, 2, 3, 5 GeV/c; mu+ at 2 GeV/c | 2 x 100k each |
+| C1-C2 | the stack | tms3 | mu- from x = +950 mm, mu+ from x = -950 mm, 2 GeV/c | 2 x 100k each |
+
+The kernels (`analyze.py`) run the same box as z layers (`ZLayers`: a step_transport column and a StepTransport
+navigator) with the registered `G4_Fe`, `G4_PLASTIC_SC_VINYLTOLUENE` and `G4_AIR`, step 500 mm, helix substeps of
+10 mm, the delta cut at Geant4's e- production thresholds (0.955 MeV in iron, 0.282 MeV in vinyltoluene) and the
+single-scattering tail on, and the G4MuBetheBlochModel dE/dx corrections (`mucorr`: shell, Barkas, Bloch, Mott,
+Kokoulin) with each case's charge (amendment 2; the transport's default), the mixed scattering scheme under Geant4's
+WentzelVI single-scattering law and the arc limit near the end of the range (amendment 5; the transport's defaults). Arms: Geant4 half B against half A (the null: it measures the tests' own false-failure rate); NumPy float64
+on 100k muons per case; the device kernel in float64 and in float32 on 200k (CPU JAX).
+
+Observables: the fractions stopped, leaving through the back, leaving through the front or a side, and the fraction
+of back exits bent the way the charge bends in the field it starts in; the stop depth; the exit |p|, position and
+angles in the bend and non-bend planes; in the stack, the layers crossed and the position and angles where the muon
+first entered its deepest scintillator layer (the last plane).
+
+## Criteria (`criteria.json`)
+
+Declared before any output: two-sample chi2 on 40 equal-probability bins and z tests for fractions, Bonferroni over
+every test of an arm, pass if the corrected minimum p is at least 0.001. The null must pass or the campaign is void.
+Geant4 muons that decay in flight are removed before the tests (the kernels have no decay); their count is recorded.
+Deterministic checks: (i) `field=None` with `corrections=False` reproduces main (3a70890) bit for bit on the
+`validation/step_transport` track sets (`parity.py`), NumPy and device, both floats; (ii) with every material removed, the stepper is `ehelix.propagate`
+(q99 end-point distance <= 1e-6 mm in float64, <= 0.1 mm in float32); (iii) the device arm against the NumPy arm per
+case (stopped fraction within 4 sigma, mean stop depth and mean deflection within 2 %). Descriptive: the iron
+thickness to the stop point against the PDG CSDA range in iron (`pdg_iron.json`), the Geant4 material constants
+against the registered materials, timing.
+
+Amendment 1 (2026-12-16, recorded in `criteria.json` before the runs it affects): after stage 1 failed as declared
+(below), the reference gained muon lateral displacement (new captures, seed base 7400000) and the kernels the delta
+cut and the single-scattering tail; tests, thresholds and the pass rule are unchanged.
+
+Amendment 2 (2026-12-17, recorded in `criteria.json` before the analysis stage it affects): the kernel arms run with
+the dE/dx corrections, which became the default of `step_transport` and `StepTransport`; parity is taken with
+`corrections=False` against main 3a70890. Tests, thresholds and the pass rule are unchanged. Including the corrections
+was planned before the amendment-1 captures were made (Geant4's muIoni applies them; the kernels' loss had none);
+`validation/g4mudedx` then measured the uncorrected loss against muIoni at up to 2.4 % off at 10-250 MeV and 1.9 % at
+100 GeV (0.03 % with them). Between the
+captures and amendment 2, the pilot's 10k smoke analysis (the first 5k events of shards 000 and 001 of each case, a
+subset of the reference) and a diagnostic of the lateral spread behind 40 mm of iron on the captures were looked at;
+neither is a record, and neither changed a test or a threshold.
+
+Amendment 3 (2026-12-18, recorded in `criteria.json` before the analysis re-run it affects): after the amendment-2
+analysis failed (result below; that verdict stands), the kernels' Gaussian scattering width per arc comes from
+Lynch and Dahl (F = 0.98) on the chi_c^2 and the chi_c^2-weighted screening angle summed along the track, each arc
+at its own momentum, in place of Highland on the cumulative x/X0 (`msc_width="lynch_dahl"`, the default;
+`"highland"` gives the previous model). The reference, its captures, tests, thresholds and the pass rule are
+unchanged; so is the list of expected failures.
+
+Amendment 4 (2026-12-18, recorded in `criteria.json` before the captures it affects; the amendment-3 analysis was
+not run): Geant4's own result depends on its step length in iron. With a 1 mm step limit and fresh seeds, against the
+default-stepping captures: the bend behind 40 mm of iron at 0.5 GeV/c +2.5 % (1M muons, 9 sigma) and its exit-angle
+width +2.4 %; in the stack at 2 GeV/c the stop z -5.0 mm (-0.17 %), its width +1.5 % and the last-plane angle widths
++1.4 % and +2.2 % (100k muons). The reference is re-captured with the 1 mm limit (`campaign.json` `max_step_mm` 1.0,
+seed base 7500000). Convergence, checked first: 0.5 mm against 1 mm moves the slab bend by -0.19 % (0.7 sigma), the
+stack stop z by -0.4 mm (0.7 sigma) and the widths by 0.7 % or less. Kernels, tests, thresholds, the pass rule and
+the expected failures are unchanged.
+
+Amendment 5 (2026-12-19, recorded in `criteria.json` before the analysis re-run it affects; the amendment-4 captures
+are reused): after the amendment-4 analysis failed (result below; that verdict stands), the kernels scatter each arc
+in the mixed scheme of Geant4's muon physics (WentzelVI with single Coulomb scattering): a Gaussian core of the
+collisions below an angle theta_c and the single scatters above it, both under the single-scattering law of Geant4's
+`G4WentzelOKandVIxSection` (Thomas-Fermi screening, the exponential nuclear form factor, the spin, Mott and recoil
+weight), with no state carried along the track (`msc_width="mixed"`, the default). Every arc is also at most Geant4's
+muon step function of the residual range (dRoverRange 0.2, finalRange 0.1 mm; `transport.RANGE_STEP`). The reason, in
+diagnostics on the amendment-4 captures (not records): the cumulative Lynch-Dahl core already holds part of the
+single-scattering tail the kernel then adds, Geant4's screening angle in iron is 1.51 times Moliere's, and Geant4's
+form factor cuts the tail less. With the mixed scheme the slab exit-angle and exit-position widths come within 0.6 %
+of Geant4, the stack's stop-depth, layer and last-plane position widths within 1.3 % and the stop-z mean within 2 mm.
+The last-plane angle widths stay 1.8-3.7 % narrow: the plane is the iron's back face, and the declared observable reads
+the kernel's direction there before the crossing arc's scattering (a diagnostic that includes it gives +0.4 to
++1.9 %). The reference, tests, observables, thresholds, the pass rule and the expected failures are unchanged.
+
+Expected failures (stated 2026-12-17, after the analysis stage was submitted and before its records were combined;
+the model decision was taken on 2026-12-16): the exit x and y and the last-plane x and y of the kernel arms. Geant4's
+WentzelVI takes about one multiple-scattering step through a slab, and its exit spread, with lateral displacement
+on, is 13 % (500 MeV/c) and 9 % (3 GeV/c) below the Fermi-Eyges/PDG value theta0 L / sqrt(3); the kernel's
+correlated Highland displacement reproduces the PDG value. This is a documented model difference, not tuned away:
+these tests stay failures under the declared criteria, so the kernel arms are expected to fail.
+
+## Running
+
+```
+sbatch ... run_g4.sbatch WORK SIMKERNELS G4_SIF 0.05 pilot ANA_SIF   # build, 2 x 5k per case, analysis smoke test
+sbatch ... run_g4.sbatch WORK SIMKERNELS G4_SIF 1 run                # the campaign
+sbatch ... --array=0-36 run_analysis.sbatch WORK SIMKERNELS ANA_SIF MAIN run   # 3 x 12 cases + the checks
+python validation/g4fieldslab/analyze.py --combine WORK/out/*.json --output-dir validation/g4fieldslab
+```
+
+## Result
+
+Amendment 5 (mixed scheme kernels, amendment-4 captures): pending.
+
+### Amendment 4 (superseded kernel; failed)
+
+Amendment 4 analysis, full Geant4 campaign at the 1 mm step limit (2 x 100k per case, 12 cases), kernels with the
+Lynch-Dahl width, the delta cut, the single-scattering tail, the lateral displacement and the dE/dx corrections
+(`record_amend4_float64.json`, `record_amend4_float32.json`, summary statistics). **The kernel arms fail**, including tests beyond the
+declared expected failures:
+
+| Arm | Tests | Failing (Bonferroni p < 1e-3) | Bonferroni min p | Verdict |
+|---|---|---|---|---|
+| null (Geant4 B vs A) | 114 | 0 | 1 | pass |
+| NumPy float64 | 114 | 61 | 7e-107 | fail |
+| device float64 | 114 | 63 | 1e-143 | fail |
+| device float32 | 114 | 65 | 2e-146 | fail |
+| parity (`field=None`, `corrections=False` vs main), NumPy and device, both floats | 16 sets each | bit-identical | | pass |
+| vacuum vs `ehelix.propagate` (uniform, tms3) | q99 8e-12 mm (NumPy), 1.5e-11 mm (device float64), 0.072 mm (device float32) | | | pass |
+| device vs NumPy, every case | stopped fraction, mean stop depth, mean deflection | | | pass |
+
+Kernel against Geant4 (ranges over the cases and the three kernel arms; widths are standard deviations):
+
+| Test | Cases failing | Kernel vs Geant4 | Declared expected? |
+|---|---|---|---|
+| exit x, y | A1-A4, B5 | width -2.6 to -1.4 % (A), +3 to +7 % (B5) | yes |
+| last-plane x, y | B1-B6, C1, C2 | width +1 to +7 % | yes |
+| exit angle x, y | A1-A4, B5 | width -1.6 to -0.3 % (A), +0.9 to +1.3 % (B5); bend mean -1.0 to +1.4 % (A), -2.1 to -1.6 % (B5) | **no: failure** |
+| last-plane angle x, y | B1-B6, C1, C2 | width -5.8 to +2.6 % (B), -2.4 to -0.2 % (C); bend mean within 0.5 % (B), +28 to +30 % of a small mean (C) | **no: failure** |
+| stop z | B1-B6 | mean -0.14 to +0.02 %; width +1.6 to +4.6 % | **no: failure** |
+| layers reached | B1-B6 | width +1.6 to +4.7 % | **no: failure** |
+| correct-sign fraction | A1 (float32), A3, A4 (NumPy) | -1 % | **no: failure** |
+| stopped / back fraction | B5 (float32) | stopped -0.5 % of the muons | **no: failure** |
+| exit p, side fraction | none | | pass |
+
+Against amendment 2 the stop z mean gap closed (-0.2 to -0.4 % then, C1 and C2 now pass) and the stop-depth width
+moved from +4 to +7 % to +1.6 to +4.6 %; the exit-angle width behind the 40 mm slab is still 0.3 to 1.6 % narrow and
+the stop-depth, layer and last-plane widths in the stack are still wide.
+
+### Amendment 2 (superseded kernel; failed)
+
+Amendment 2 analysis, full Geant4 campaign (2 x 100k per case, 12 cases), kernels with the delta cut, the
+single-scattering tail, the lateral displacement and the dE/dx corrections (`record_amend2_float64.json`,
+`record_amend2_float32.json`, summary statistics). **The kernel arms fail**, including tests beyond the declared expected
+failures:
+
+| Arm | Tests | Failing (Bonferroni p < 1e-3) | Bonferroni min p | Verdict |
+|---|---|---|---|---|
+| null (Geant4 B vs A) | 114 | 0 | 1 | pass |
+| NumPy float64 | 114 | 65 | < 1e-300 | fail |
+| device float64 | 114 | 68 | < 1e-300 | fail |
+| device float32 | 114 | 67 | < 1e-300 | fail |
+| parity (`field=None`, `corrections=False` vs main), NumPy and device, both floats | 16 sets each | bit-identical | | pass |
+| vacuum vs `ehelix.propagate` (uniform, tms3) | q99 8e-12 mm (NumPy), 1.5e-11 mm (device float64), 0.072 mm (device float32) | | | pass |
+| device vs NumPy, every case | stopped fraction, mean stop depth, mean deflection | | | pass |
+
+Kernel against Geant4 (ranges over the cases and the three kernel arms; widths are standard deviations):
+
+| Test | Cases failing | Kernel vs Geant4 | Declared expected? |
+|---|---|---|---|
+| exit x, y | A1-A4, B5 | width +4 to +10 % | yes |
+| last-plane x, y | B1-B6, C1, C2 | width +2 to +13 % | yes |
+| exit angle x, y | A1, A2, B5 (NumPy); A1-A4, B5 (device) | width -0.5 to -4 % (A), +7 to +9 % (B5); bend mean +0.5 to +3.3 % (A), -3.6 to -3.9 % (B5) | **no: failure** |
+| last-plane angle x, y | B1-B6, C1, C2 | width -0.8 to +8.2 %, largest at 2-5 GeV/c; bend mean -0.3 to -1.1 % (B), +24 to +31 % of a small mean (C) | **no: failure** |
+| stop z | B1-B6, C1, C2 | mean -0.2 to -0.4 % (B), -0.1 % (C); width +4 to +7 % (B), -0.1 to +2.3 % (C) | **no: failure** |
+| layers reached | B1-B6, C1, C2 | width +1 to +7 % | **no: failure** |
+| exit p, stopped / back / side fractions, correct-sign fraction | none | exit p mean within 0.7 % | pass |
+
+The exit momentum passes in every case, so the mean energy loss and its straggling agree. The stop depth, the
+layers reached and the last-plane angles fail on the scattering: in a diagnostic on 20k muons (not a record), the
+kernel's path length to the stop agrees with Geant4's to under 0.1 % (B3, C1), and with scattering switched off its
+stop z moves past Geant4's, so the short stop z and the wider last-plane angles come from too much scattering near
+the end of the range, not from the loss.
+
+### Stage 1 (superseded reference and kernel; failed as declared)
+
+Under the criteria as first declared (no muon lateral displacement in Geant4; kernels with the unrestricted Urban
+loss and a Gaussian scattering core only), on the full Geant4 campaign (2 x 100k per case) and the float64 arms
+(`record_stage1_float64.json`, summary statistics):
+
+| Arm | Tests | Bonferroni min p | Verdict |
+|---|---|---|---|
+| null (Geant4 B vs A) | 114 | 0.36 | pass |
+| NumPy float64 | 114 | < 1e-300 | fail |
+| device float64 | 114 | < 1e-300 | fail |
+| parity (`field=None` vs main), NumPy and device, both floats | 16 sets | bit-identical | pass |
+| vacuum vs `ehelix.propagate` | q99 8e-12 mm (NumPy), 1.5e-11 mm (device float64), 0.072 mm (device float32) | | pass |
+
+What failed, kernel against Geant4: the lateral spread behind 40 mm of iron (+37 % at 0.5 GeV/c, +27 % at 3 GeV/c;
+Geant4's option 0 has no lateral displacement for muons), the exit-angle width (3-7 % narrower: no single-scattering
+tail), the energy-loss and range straggling (+7 to +21 %: the unrestricted Urban sampler) and the mean range (0.1-0.3 %
+short).

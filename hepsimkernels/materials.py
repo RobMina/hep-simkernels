@@ -132,7 +132,18 @@ SILICA = Material("G4_SILICON_DIOXIDE", 2.32, 139.2, {"Si": 0.4674, "O": 0.5326}
 CESIUM_IODIDE = Material("G4_CESIUM_IODIDE", 4.51, 553.1, {"Cs": 0.511548868591927, "I": 0.488451131408073},
                          sternheimer=(6.2807, 0.0395, 3.3353, 0.25381, 2.6657, 0.0))
 
-BY_NAME = {m.name: m for m in (POLYSTYRENE, ALUMINIUM, AIR, COPPER, SILICON, TUNGSTEN, LEAD, GOLD, MYLAR, POLYETHYLENE, SILICA, CESIUM_IODIDE)}
+IRON = Material("G4_Fe", 7.874, 286.0, {"Fe": 1.0}, sternheimer=(4.2911, -0.0012, 3.1531, 0.1468, 2.9632, 0.12))
+# G4_STAINLESS-STEEL: Geant4 gives no I and has no density-effect entry for it, so both are computed as Geant4 does:
+# I from the elements' NIST I (Fe 286, Cr 257, Ni 311 eV) by G4IonisParamMat::ComputeMeanParameters (log mean weighted
+# by electrons), and the Sternheimer 1971 parametrisation (empty sternheimer tuple; Fe is 74 % of the atoms, below the
+# 90 % at which Geant4 would borrow the iron entry)
+NIST_STAINLESS_STEEL = Material("G4_STAINLESS-STEEL", 8.00, 282.97730554199865, {"Fe": 0.7462, "Cr": 0.1690, "Ni": 0.0848})
+# G4_PLASTIC_SC_VINYLTOLUENE (C9H10 by atom count in G4NistMaterialBuilder): the NIST stand-in for BC408 / EJ-200
+VINYLTOLUENE = Material("G4_PLASTIC_SC_VINYLTOLUENE", 1.032, 64.7, {"C": 0.9147083537478516, "H": 0.08529164625214827},
+                        sternheimer=(3.1997, 0.1464, 2.4855, 0.16101, 3.2393, 0.0))
+
+BY_NAME = {m.name: m for m in (POLYSTYRENE, ALUMINIUM, AIR, COPPER, SILICON, TUNGSTEN, LEAD, GOLD, MYLAR, POLYETHYLENE,
+                               SILICA, CESIUM_IODIDE, IRON, NIST_STAINLESS_STEEL, VINYLTOLUENE)}
 
 
 def register(*materials):

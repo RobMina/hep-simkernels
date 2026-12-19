@@ -1,0 +1,90 @@
+{
+  "comment": "Declared before any Geant4 capture or kernel comparison of this campaign exists (2026-12-16). The records carry this file's sha256; an amendment is recorded here, dated, before the run it affects. Lengths in mm, momenta in MeV/c, fields in T, angles in rad.",
+  "reference": "Geant4 11.3.2, QGSP_BERT (EM option 0) with multiple-scattering lateral displacement for muons and hadrons (G4EmParameters::SetMuHadLateralDisplacement(true), fieldslab.cc muhad_disp=1; amendment 1) at its default production cuts, fieldslab.cc on the cases of campaign.json: muons at normal incidence, every secondary killed at birth (the primary's loss is unchanged; delta rays are not followed), Geant4's default field propagation, a 1 mm step limit in the iron plates (G4UserLimits with G4StepLimiterPhysics, fieldslab.cc max_step_mm=1; amendment 4). Two independent halves A and B per case.",
+  "kernels": {
+    "numpy": "transport.step_transport (float64) with field = the case's field.UniformRegions, charge of the case, step 500, substep 10, max_iter 400, radiative on, ambient G4_AIR, delta_cut = Geant4's e- production threshold of each material in the reference (campaign.json kernel_delta_cut_MeV, checked against every shard's JSON), the single-scattering tail on (amendment 1), the G4MuBetheBlochModel dE/dx corrections on with the case's charge (corrections=True; amendment 2), the mixed scattering scheme under the single-scattering law of Geant4's G4WentzelOKandVIxSection (msc_width mixed, the default; amendment 5; Lynch-Dahl before, amendment 3) and the arc limit near the end of the range (transport.RANGE_STEP, Geant4's muon step function; amendment 5); the column of z layers covering the box [front, z_end] (air, iron, vinyltoluene, air) with the registered G4_Fe, G4_PLASTIC_SC_VINYLTOLUENE and G4_AIR",
+    "device": "transport_jax.StepTransport with the same configuration, the layers as a navigator (names, column_moments), batch_size 4096, seg_cap 1200 (stack) or 64 (slab), in the device float of the run (HEPSIMK_DEVICE_FLOAT)",
+    "events": {"numpy": 100000, "device": 200000, "note": "at most the Geant4 A+B count after the sample rule"}
+  },
+  "sample_rule": "Geant4 primaries that end inside the box with kinetic energy above zero (end_type 4: decay in flight; the kernels have no decay) are removed from the Geant4 samples before every test; their count per case is recorded",
+  "bins": 40,
+  "tests": {
+    "chi2": "two-sample chi2 on 40 equal-probability bins of the reference (half A for the null, A+B for a kernel arm; edges moved off values the reference takes); a chi2 is a test only when the reference has at least 400 entries (10 x bins) and the two samples fill at least 2 bins",
+    "z": "two-sample binomial z test of a fraction; a fraction over a subset (correct sign) is a test only when the reference subset has at least 400 entries",
+    "observables": {
+      "frac_stopped": "z: ranged out inside the box (Geant4 end_type 0), over all primaries",
+      "frac_back": "z: left through the back face z = z_end (end_type 1), over all primaries",
+      "frac_front_or_side": "z: left through the front face or a side face (end_type 2 or 3), over all primaries",
+      "frac_correct_sign": "z: over the back exits, the fraction with sign(p_x) = sign(-q B_y) at the gun position (the bend direction of the charge in the field it starts in)",
+      "stop_z": "chi2: z of the stop point of the stopped primaries",
+      "exit_p": "chi2: |p| of the back exits",
+      "exit_x": "chi2: x on the back face (bend plane)",
+      "exit_y": "chi2: y on the back face (non-bend plane)",
+      "exit_thx": "chi2: atan2(p_x, p_z) of the back exits (bend-plane deflection)",
+      "exit_thy": "chi2: atan2(p_y, p_z) of the back exits (non-bend angle)",
+      "layers": "chi2, stack only: layers crossed = 1 + the index of the deepest scintillator layer entered (0 if none), over all primaries",
+      "last_x": "chi2, stack only: x where the primary first entered its deepest scintillator layer (the last plane), over the primaries with layers >= 1",
+      "last_y": "chi2, stack only: y at the last plane",
+      "last_thx": "chi2, stack only: atan2(p_x, p_z) at the last plane",
+      "last_thy": "chi2, stack only: atan2(p_y, p_z) at the last plane"
+    },
+    "kernel_last_plane": "the kernels' state at a plane is taken from their segments (one per helix arc: start, chord direction, arc length, |p| at the start): the first arc whose chord crosses the plane z (or, if a scattering kick jumped the plane, the first arc starting past it), the chord's point at that z, and the chord direction rotated about B by omega (s_c - s/2) (the helix tangent at the crossing), omega = -K q |B| / p_eff with B at the chord midpoint and p_eff the log mean of the arc's entry and exit |p| (the stop rule of the transport for the arc that ranges out); the deepest layer entered is the last plane at or below the largest z the track reached"
+  },
+  "pass": "per arm: Bonferroni-corrected minimum p over every test of every case >= 0.001",
+  "arms": {
+    "null": "Geant4 B vs Geant4 A (must pass, or the campaign is void: it measures the tests' own false-failure rate)",
+    "numpy": "transport.step_transport (float64), 100k per case, vs Geant4 A+B",
+    "device_float64": "transport_jax.StepTransport in float64, 200k per case, vs Geant4 A+B",
+    "device_float32": "transport_jax.StepTransport in float32, 200k per case, vs Geant4 A+B"
+  },
+  "deterministic_checks": {
+    "parity": {"kernel": "field=None with corrections=False against main 3a70890 (amendment 2; cc52add under amendment 1, 7953964 before it): the outputs (segments, path, |p|, stopped) of the validation/step_transport track sets (stop depth: 4 materials x 3 energies x 2000 tracks; Highland: 3 slabs x 6000; layered world: 20000 tracks) from transport.step_transport and transport_jax.StepTransport, in each device float", "pass": "sha256 of every output identical to main's"},
+    "vacuum": {"kernel": "every material removed (empty column, ambient None): 20000 tracks from (900, 0, -1), directions uniform in theta^2 to 0.3 rad, |p| uniform 1500-3000, charges alternating -1, +1, box +-5000 x +-5000 x [-2, 2400], in the uniform 1 T field and in tms3 (+1 T for |x| <= 1000, -1 T outside), against ehelix.propagate (NumPy float64, helix steps of 10 mm, midpoint field) to z = 2400, s_max 9600",
+               "reached": "a track reached the plane when its end z is within 1e-6 (float64) or 1e-2 (float32) of 2400", "reached_agreement": {"float64": 1.0, "float32": 0.999},
+               "q99_mm": {"float64": 1e-6, "float32": 0.1}, "applies_to": "the NumPy kernel (float64) and the device kernel in each device float"},
+    "device_vs_numpy": {"kernel": "per case, the device arm against the NumPy arm", "stopped_fraction_sigma": 4.0, "mean_stop_depth_rel": 0.02, "mean_deflection_rel": 0.02,
+                        "definitions": "stopped fraction within 4 pooled binomial sigma; mean stop_z within 2 % (cases where both arms have at least 400 stopped primaries); mean deflection = mean of sign(-q B_y) atan2(p_x, p_z) at the last plane (stack) or at the back exit (slab), |device - numpy| <= 0.02 x the NumPy arm's mean |atan2(p_x, p_z)| (cases where both arms have at least 400 entries)",
+                        "pass": "every case"}
+  },
+  "descriptive": {
+    "range": "stopping cases (at least 400 Geant4 stops): mean and RMS / mean of the iron thickness (along z) before the stop point, Geant4 and each arm, with the PDG CSDA range in iron at the gun momentum (pdg_iron.json); no pass line",
+    "materials": "the Geant4 material constants (density, I, electron density, Sternheimer parameters) from the shards' JSON against the registered materials; no pass line",
+    "timing": "Geant4 CPU ms per muon per case; kernel muons per second per arm on the host of the record; no pass line"
+  },
+  "amendments": [
+    {"id": 1, "date": "2026-12-16",
+     "before": "the Geant4 captures with seed_base 7400000 and every kernel arm and check run after them",
+     "stage1": "Stage 1, run under the criteria as first declared (Geant4 seed_base 7300000, QGSP_BERT without muon lateral displacement; kernels with the unrestricted Urban loss, no delta cut, and no single-scattering tail), failed as declared: null passed (114 tests, Bonferroni min p 0.36), NumPy float64 and device float64 failed (min p < 1e-300; lateral displacement +27 to +37 %, exit-angle width -3 to -7 %, energy-loss and range straggling +7 to +21 %, mean range -0.1 to -0.3 %). That verdict stands; its summary is record_stage1_float64.json.",
+     "changes": [
+       "reference: muon and hadron multiple-scattering lateral displacement on (the model choice: a consumer of the kernel runs Geant4 with it on in production); new captures, campaign.json muhad_lateral_displacement true and seed_base 7400000; analyze.py refuses shards whose displacement setting differs",
+       "kernels: the delta cut (restricted Urban loss below it, single delta rays above it) at Geant4's per-material e- production thresholds, and the nuclear single-scattering tail above the Gaussian core of each arc (the model choices; both are the field transport's defaults, the tail with its default threshold)",
+       "parity: against main cc52add, the main merged into the branch"],
+     "unchanged": "cases, sample sizes, the sample rule, observables, tests, bins, the 400-entry minimum, the pass rule, the arms, the vacuum and device-vs-NumPy checks and their thresholds"},
+    {"id": 2, "date": "2026-12-17",
+     "before": "the analysis stage (run_analysis.sbatch: every kernel arm and deterministic check) on the seed_base 7400000 captures; the pilot's 10k smoke analysis ran before it and is not a record",
+     "changes": [
+       "kernels: the G4MuBetheBlochModel corrections of muIoni (shell, Barkas, Bloch, Mott and the Kokoulin radiative correction, with the radiative factor of the delta spectrum; mucorr, checked against Geant4 11.3.2 in validation/g4mudedx) on in both kernel arms with each case's charge, the range tables charge-even (the model choice: the corrections are the muon-transport default of step_transport and StepTransport from this change on)",
+       "parity: field=None with corrections=False against main 3a70890 (main's transport has no corrections, so the check still measures what the field option changes on the straight path; the corrections' own change of the straight path is checked by validation/g4mudedx and the tests)"],
+     "unchanged": "the reference and its captures, cases, sample sizes, the sample rule, observables, tests, bins, the 400-entry minimum, the pass rule, the arms, the vacuum and device-vs-NumPy checks and their thresholds"},
+    {"id": 3, "date": "2026-12-18",
+     "before": "the re-run of the analysis stage (run_analysis.sbatch) on the same seed_base 7400000 captures",
+     "amendment2_result": "The amendment-2 analysis failed: null passed (0 of 114 tests failing), NumPy float64 65, device float64 68 and device float32 67 of 114 failing; beyond the declared exit and last-plane x/y, the exit and last-plane angles, the stop z and the layers reached failed. That verdict stands; its summaries are record_amend2_float64.json and record_amend2_float32.json.",
+     "changes": [
+       "kernels: the Gaussian width of each arc's multiple scattering from Lynch and Dahl (NIM B58 (1991) 6, F = 0.98) on the chi_c^2 and the chi_c^2-weighted screening angle summed along the track, each arc at its own momentum, in place of Highland on the cumulative x/X0 (the model choice, taken after the amendment-2 failures; msc_width lynch_dahl, the field transport's default from this change on); the single-scattering tail, its threshold, the displacement and every other kernel setting unchanged"],
+     "unchanged": "the reference and its captures, cases, sample sizes, the sample rule, observables, tests, bins, the 400-entry minimum, the pass rule, the arms, the parity check (field=None, corrections=False against main 3a70890), the vacuum and device-vs-NumPy checks and their thresholds"},
+    {"id": 4, "date": "2026-12-18",
+     "before": "the Geant4 captures with seed_base 7500000 and every kernel arm and check run after them; the amendment-3 analysis was not run",
+     "reason": "Geant4's own result depends on its step length in iron. With a 1 mm step limit (fieldslab.cc max_step_mm, off before) and fresh seeds, against the seed_base 7400000 captures at the default stepping: the bend behind 40 mm of iron at 0.5 GeV/c +2.5 % (1M muons, 9 sigma) and its exit-angle width +2.4 %; in the stack at 2 GeV/c the stop z -5.0 mm (-0.17 %), its width +1.5 %, the last-plane angle widths +1.4 % and +2.2 % (100k muons). Convergence, checked before the captures: 0.5 mm against 1 mm (fresh seeds) moves the 0.5 GeV/c bend by -0.19 % (0.7 sigma) and its width by -0.1 %, the 2 GeV/c stack stop z by -0.4 mm (0.7 sigma), its width by -0.3 % and the last-plane angle widths by +0.7 % and -0.2 %.",
+     "changes": [
+       "reference: a 1 mm step limit in the iron plates (the model choice); new captures, campaign.json max_step_mm 1.0 and seed_base 7500000; analyze.py refuses shards whose step limit differs from campaign.json"],
+     "unchanged": "the kernels (amendment 3), cases, sample sizes, the sample rule, observables, tests, bins, the 400-entry minimum, the pass rule, the arms, the parity check, the vacuum and device-vs-NumPy checks and their thresholds, and the declared expected failures"},
+    {"id": 5, "date": "2026-12-19",
+     "before": "the amendment-5 analysis re-run (kernel arms; the amendment-4 Geant4 captures are reused unchanged)",
+     "reason": "The amendment-4 analysis failed (record_amend4_float64.json, record_amend4_float32.json): beyond the declared expected failures, the exit-angle width behind 40 mm of iron 0.3-1.6 % narrow and the stack's stop-depth, layer and last-plane widths 1.6-7 % wide. Diagnosis (20k-100k NumPy muons against the amendment-4 captures, not records): Geant4's muon scattering (WentzelVI with single Coulomb scattering) is a mixed scheme whose per-step variance adds, with Thomas-Fermi screening ((1 + exp(-0.001 Z^2)) Z^(2/3): 1.51 times the Moliere chi_a^2 in iron) and an exponential nuclear form factor (1 + formfactA (1 - cos theta))^-2; the kernel's cumulative Lynch-Dahl core already holds part of the single-scattering tail it then adds, and its form factor (1 + theta^2/theta_n^2)^-4 cuts the tail harder. With the mixed scheme under the Geant4 law the slab exit-angle and exit-position widths move to within 0.6 % of Geant4 (A1, A3), the stack's stop-depth, layer and last-plane position widths to within 1.3 % (B1, B3, B5, C1) and the stop-z mean to within 2 mm. With 10 mm arcs to the stop the last-plane angle widths come out 5-9 % narrow (the plane is the iron's back face and the state there is read before the crossing arc's scattering); the range arc limit brings them to 1.8-3.7 % narrow.",
+     "changes": [
+       "kernels: msc_width 'mixed' (new; the default): per arc, a Gaussian core of the collisions below theta_c (nuclear chi_c^2 / theta_c^2 = MIXED_TAIL_N = 1) and the single scatters above it, under the G4WentzelOKandVIxSection law of Geant4 11.3 for a muon: screening chi_a^2 = alpha^2 (m_e/0.88534)^2 (1 + exp(-0.001 Z^2)) Z^(2/3) min(1.13 Z, 1.13 + 3.76 (Z alpha/beta)^2) / p^2, formfactA = 6.937e-6 A^0.54 p^2, weight min(1, (1 - z beta^2/2 + pi alpha Z/2 sqrt(z beta^2/2) (2 - z)) (1 + formfactA z)^-2 / (1 + z p/M)) with z = 1 - cos theta; the electron scatters (below m_e/m_mu) in the core; no state carried along the track",
+       "kernels: every arc at most Geant4's muon step function of the residual range (dRoverRange 0.2, finalRange 0.1 mm; transport.RANGE_STEP) on the shortest CSDA range of the column's materials",
+       "records: the amendment-4 records renamed record_amend4_float64.json and record_amend4_float32.json"],
+     "unchanged": "the Geant4 reference and its captures (amendment 4), cases, sample sizes, the sample rule, observables (kernel_last_plane included), tests, bins, the 400-entry minimum, the pass rule, the arms, the device seg_cap, the parity check, the vacuum and device-vs-NumPy checks and their thresholds, and the declared expected failures"}
+  ]
+}
