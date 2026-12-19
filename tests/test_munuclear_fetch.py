@@ -1,21 +1,20 @@
 """munuclear's library download when two pytest-xdist workers (or two jobs sharing one cache) fetch the same release
 asset at once: both get the checked file and the cache holds no temporary files. With a hep-simlib older than the
-pairing in the README (one shared "<file>.part" name), the first fetch renamed the other's temporary file into place
-and the second failed with FileNotFoundError (test_munuclear.py::test_heldout_geant4_summaries, nightly)."""
+pairing in the README (one shared "<file>.part" name), the first fetch moved the other's temporary file into place
+and the second failed with FileNotFoundError at its checksum or its rename (in the nightly:
+test_munuclear.py::test_heldout_geant4_summaries)."""
 import hashlib
 import json
 
-import pytest
+from hepsimlib.library import registry
 
 from hepsimkernels import munuclear as N
-
-registry = pytest.importorskip("hepsimlib.library.registry")
 
 
 def test_concurrent_fetches_of_one_library_both_succeed(tmp_path, monkeypatch):
     src = tmp_path / "release" / "munuclear_toy_v1.npz"
     src.parent.mkdir()
-    payload = bytes(range(256)) * 4096                  # 1 MiB: read in more than one block
+    payload = bytes(range(256)) * 4100                  # a little over 1 MiB: read in more than one block
     src.write_bytes(payload)
     entry = {"file": src.name, "sha256": hashlib.sha256(payload).hexdigest(), "url": src.as_uri(),
              "name": "core.munuclear.toy", "version": 1}
@@ -26,7 +25,7 @@ def test_concurrent_fetches_of_one_library_both_succeed(tmp_path, monkeypatch):
     monkeypatch.setenv(N.CACHE_ENV, str(cache))
 
     real = registry.urllib.request.urlopen
-    nested = []
+    started, nested = [], []
 
     class Reader:
         """The first download's response: the other worker's whole fetch runs while this one is mid-download."""
@@ -41,7 +40,8 @@ def test_concurrent_fetches_of_one_library_both_succeed(tmp_path, monkeypatch):
             self.r.close()
 
         def read(self, n):
-            if not nested:
+            if not started:                                 # only the outer download starts the other fetch
+                started.append(True)
                 nested.append(N.library_path("core.munuclear.toy@1"))
             return self.r.read(n)
 
