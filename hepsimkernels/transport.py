@@ -1313,6 +1313,10 @@ def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, ra
         back = left & sc
         if back.any():
             xn[back], extra[back] = _onto_exit_face(x_out[back], xn[back], un[back], lo, hi)
+        pushed = live & ~left & _outside(xn, lo, hi)        # a displacement kick at an arc end on the box face
+        if pushed.any():                                    # carried the track out: it leaves there, on the face
+            xn[pushed] = np.clip(xn[pushed], lo, hi)
+            left = left | pushed
         rows.append((a, x.copy(), cdf, s_end + extra, pin, dist[a].copy()))
         dist[a] += s_end + extra
         pos[a], dirn[a] = xn, un

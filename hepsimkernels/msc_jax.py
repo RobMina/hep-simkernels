@@ -142,8 +142,9 @@ def wentzel_tail(keys, chin, thmin, z, ffp2, p, mtarget, theta_max=T.THETA_TAIL_
     dtype = jnp.result_type(chin) if dtype is None else dtype
     if chin.shape[1] == 0:                                     # no elements (vacuum): no scatters, nothing to trace
         return jnp.zeros((chin.shape[0], 2), jnp.result_type(chin))
-    z = jnp.asarray(z, jnp.result_type(chin))
-    mtarget = jnp.asarray(mtarget, jnp.result_type(chin))
+    ft = jnp.result_type(chin)
+    chin, thmin, ffp2, p = (jnp.asarray(v, ft) for v in (chin, thmin, ffp2, p))   # NumPy inputs indexed by a
+    z, mtarget = jnp.asarray(z, ft), jnp.asarray(mtarget, ft)                    # traced element index below
     tot = chin.sum(axis=1)
     a = 1 / jnp.maximum(thmin, 1e-12) ** 2
     b = 1 / theta_max ** 2

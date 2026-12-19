@@ -701,6 +701,9 @@ class StepTransport:
             xb, tb = onto_exit_face(x_out, xn, un, lo, hi)
             xn = jnp.where(back[:, None], xb, xn)
             seglen = s_end + jnp.where(back, tb, 0.)
+            pushed = live & ~left & outside(xn)             # a displacement kick at an arc end on the box face
+            xn = jnp.where(pushed[:, None], jnp.clip(xn, lo, hi), xn)    # carried the track out: it leaves there
+            left = left | pushed
             bufs, nseg, over = append(bufs, nseg, over, act, (pos, cdf, seglen, pin, dist))
             dist = jnp.where(act, dist + seglen, dist)
             pos = jnp.where(act[:, None], xn, pos)
