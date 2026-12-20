@@ -351,19 +351,20 @@ def first_boundary(lengths, m1s, m2s, cl, eps=BOUNDARY_EPS):
     return cand.min(axis=1), (~has | contig).all(axis=1)
 
 
-def start_range(lengths, m1s, rng, eps, xp=np):
+def start_range(lengths, m1s, rng, eps, exact, xp=np):
     """(r, start) [N], [N, M]: the residual range [mm] in the material where a chord starts, for the RANGE_STEP arc
     limit (Geant4 limits a step by the range in the step's own volume), from the chord's column (lengths, m1s [N, M],
-    as first_boundary's) and each material's range rng [N, M], with eps [N] first_boundary's tolerance. Materials of at
-    most eps on the chord are left out (the slivers a chord ended or started on a boundary keeps from rounding). start
-    marks the material whose stretch, taken as one, starts within eps of the chord start; r is its range (several: the
-    shortest); where none does but the chord has material (a material in more than one stretch), the shortest range of
-    the chord's materials; inf on a chord with no material (the ambient: no limit). An arc ended on the first boundary
-    (BOUNDARY_ARCS) holds one material."""
+    as first_boundary's), each material's range rng [N, M], first_boundary's tolerance eps [N] and its exact flag
+    [N] for the column. Materials of at most eps on the chord are left out (the slivers a chord ended or started on a
+    boundary keeps from rounding and from the arc's curvature). start marks the material whose stretch, taken as one,
+    starts within eps of the chord start; r is its range (several: the shortest). Where none does, the chord starts in
+    the ambient when its materials are single stretches (exact): no limit (inf); otherwise (a material in more than
+    one stretch) the shortest range of the chord's materials. An arc ended on the first boundary (BOUNDARY_ARCS) holds
+    one material."""
     has = lengths > eps[:, None]
     c = m1s / xp.where(has, lengths, 1.0)
     start = has & (c - lengths / 2 <= eps[:, None])
-    pick = xp.where(start.any(axis=1)[:, None], start, has)
+    pick = xp.where(start.any(axis=1)[:, None], start, has & ~exact[:, None])
     return xp.where(pick, rng, xp.inf).min(axis=1), start
 
 
@@ -1233,9 +1234,9 @@ def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, ra
             names = sorted(mats)                            # the range in the material where the arc starts
             zero = np.zeros(len(a))
             rng_m = np.stack([csda_range(mats[m], pin, corrections) for m in names], axis=1)
-            r0, _ = start_range(np.stack([col[m][0] if m in col else zero for m in names], axis=1),
-                                np.stack([col[m][1] if m in col else zero for m in names], axis=1), rng_m,
-                                BOUNDARY_EPS + 8 * np.finfo(float).eps * np.abs(x).max(axis=1))
+            cm = [np.stack([col[m][j] if m in col else zero for m in names], axis=1) for j in range(3)]
+            eps_a = BOUNDARY_EPS + 8 * np.finfo(float).eps * np.abs(x).max(axis=1)
+            r0, _ = start_range(cm[0], cm[1], rng_m, eps_a, first_boundary(*cm, cl, eps_a)[1])
             lim = range_step_limit(r0)
             sh = np.flatnonzero(lim < h)
             if len(sh):

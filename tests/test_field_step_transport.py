@@ -758,7 +758,8 @@ START_RANGE_ROWS = (    # (materials' stretches on a 10 mm chord [FE, VT], start
     ([[(0, 10)], []], 1.0, True),
     ([[(0, 3)], [(3, 10)]], 1.0, True),
     ([[(3, 10)], [(0, 3)]], 5.0, True),                      # starts in VT: VT's range, though FE's is shorter
-    ([[(2.5, 4)], []], 1.0, False),                          # starts in the ambient: the chord's material
+    ([[(2.5, 4)], []], np.inf, False),                       # starts in the ambient: no limit
+    ([[(4, 6), (8, 10)], []], 1.0, False),                   # ambient start, a material in two stretches
     ([[(0, 2), (5, 7)], [(2, 5)]], 1.0, False),              # not one stretch: the shortest of the chord's ranges
     ([[], []], np.inf, False),                               # ambient only: no limit
     ([[(0, 0.004)], [(0.004, 10)]], 5.0, True),              # a sliver within BOUNDARY_EPS of the start is left out
@@ -769,13 +770,15 @@ START_RANGE_ROWS = (    # (materials' stretches on a 10 mm chord [FE, VT], start
 def _start_range_args(dtype=float):
     mom = np.array([[_stretch(*m) if m else (0.0, 0.0, 0.0) for m in r[0]] for r in START_RANGE_ROWS], dtype)
     rng = np.tile(np.array([1.0, 5.0], dtype), (len(START_RANGE_ROWS), 1))
-    return mom[..., 0], mom[..., 1], rng, np.full(len(START_RANGE_ROWS), T.BOUNDARY_EPS, dtype)
+    eps = np.full(len(START_RANGE_ROWS), T.BOUNDARY_EPS, dtype)
+    exact = T.first_boundary(mom[..., 0], mom[..., 1], mom[..., 2], np.full(len(START_RANGE_ROWS), 10.0), eps)[1]
+    return mom[..., 0], mom[..., 1], rng, eps, exact
 
 
 def test_start_range():
     """The range of the material where a chord starts (the RANGE_STEP arc limit): the start material's even where
-    another material on the chord has a shorter range, the chord's shortest where the start is not one material's
-    stretch, none in the ambient, rounding slivers left out; NumPy and the device in float32 and float64."""
+    another material on the chord has a shorter range, none in the ambient, the chord's shortest where a material on it
+    is not one stretch, rounding slivers left out; NumPy and the device in float32 and float64."""
     r, start = T.start_range(*_start_range_args())
     np.testing.assert_array_equal(r, [row[1] for row in START_RANGE_ROWS])
     known = start.any(axis=1)
@@ -785,7 +788,8 @@ def test_start_range():
     for dt in (np.float32, np.float64):
         if dt is np.float64 and not jnp.zeros(1, dt).dtype == np.float64:
             continue
-        rg, sg = T.start_range(*(jnp.asarray(v, dt) for v in _start_range_args(dt)), jnp)
+        *args, exact = _start_range_args(dt)
+        rg, sg = T.start_range(*(jnp.asarray(v, dt) for v in args), jnp.asarray(exact), jnp)
         np.testing.assert_array_equal(np.asarray(rg, float), r)
         np.testing.assert_array_equal(np.asarray(sg), start)
 

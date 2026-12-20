@@ -619,7 +619,7 @@ class StepTransport:
             if M:                                           # short arcs near the end of the range (RANGE_STEP), from
                 rj = jnp.stack([csda_range(tg[j], rg[j], pin) for j in range(M)], axis=1)   # the start material's range
                 eps0 = T.BOUNDARY_EPS + 8 * jnp.finfo(pos.dtype).eps * jnp.abs(pos).max(axis=1)
-                r0, start = T.start_range(m0, m1, rj, eps0, jnp)
+                r0, start = T.start_range(m0, m1, rj, eps0, first_boundary(m0, m1, m2, L, eps0)[1], jnp)
                 lim = range_step_limit(r0)
                 sh = act & (lim < h)
 
