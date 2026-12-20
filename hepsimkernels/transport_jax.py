@@ -582,24 +582,44 @@ class StepTransport:
             m0, m1, m2 = self._column(world, pos, cd, L)
             if M and T.BOUNDARY_ARCS:                       # end the arc on the first material boundary
                 beps = T.BOUNDARY_EPS + 8 * jnp.finfo(pos.dtype).eps * jnp.abs(pos).max(axis=1)
-                todo = act
-                for _ in range(2):
-                    b, exact = first_boundary(m0, m1, m2, L, beps)
-                    cut = todo & jnp.isfinite(b) & (b < L)
 
-                    def recut(args, b=b, cut=cut):
-                        h, out, cd, L, m0, m1, m2 = args
-                        hn = jnp.where(cut, h * jnp.where(cut, b, 0.) / jnp.where(L > 0, L, 1.), h)
-                        xe = EJ.helix(pos, dirn, pin, q, B, hn)[0]
-                        cdn, cln = unit(xe - pos, dirn)
-                        Ln = jnp.where(act, cln, 0.)
-                        n0, n1, n2 = self._column(world, pos, cdn, Ln)
-                        c2 = cut[:, None]
-                        return (hn, jnp.where(cut, outside(xe), out), jnp.where(c2, cdn, cd), jnp.where(cut, Ln, L),
-                                jnp.where(c2, n0, m0), jnp.where(c2, n1, m1), jnp.where(c2, n2, m2))
+                def recut(args, b, cut):
+                    h, out, cd, L = args
+                    hn = jnp.where(cut, h * jnp.where(cut, b, 0.) / jnp.where(L > 0, L, 1.), h)
+                    xe = EJ.helix(pos, dirn, pin, q, B, hn)[0]
+                    cdn, cln = unit(xe - pos, dirn)
+                    return (hn, jnp.where(cut, outside(xe), out), jnp.where(cut[:, None], cdn, cd),
+                            jnp.where(cut, jnp.where(act, cln, 0.), L))
 
-                    h, out, cd, L, m0, m1, m2 = lax.cond(jnp.any(cut), recut, lambda a: a, (h, out, cd, L, m0, m1, m2))
-                    todo = cut & ~exact
+                b, exact = first_boundary(m0, m1, m2, L, beps)
+                cut = act & jnp.isfinite(b) & (b < L)
+                # the cut chord ends on the first boundary, so it holds the one material that covers [0, b] (none: the
+                # ambient): its column follows from the new length without another column query (the query is most
+                # of an arc's cost in a many-layer world). A chord whose materials are not single stretches (exact
+                # False) places b early; its column is queried again, and cut once more
+                has = m0 > 0
+                c = m1 / jnp.where(has, m0, 1.)
+                e2 = beps[:, None]
+                cover = has & (c - m0 / 2 <= e2) & (c + m0 / 2 >= b[:, None] - e2)
+                f = (cover / jnp.maximum(cover.sum(axis=1, keepdims=True), 1)).astype(m0.dtype)
+                h, out, cd, L = recut((h, out, cd, L), b, cut)
+                c2 = cut[:, None]
+                m0, m1, m2 = (jnp.where(c2, f * (L ** k / k)[:, None], m) for k, m in ((1, m0), (2, m1), (3, m2)))
+                redo = cut & ~exact
+
+                def again(args):
+                    h, out, cd, L, m0, m1, m2 = args
+                    n0, n1, n2 = self._column(world, pos, cd, L)
+                    r2 = redo[:, None]
+                    m0, m1, m2 = jnp.where(r2, n0, m0), jnp.where(r2, n1, m1), jnp.where(r2, n2, m2)
+                    b2, _ = first_boundary(m0, m1, m2, L, beps)
+                    cut2 = redo & jnp.isfinite(b2) & (b2 < L)
+                    h, out, cd, L = recut((h, out, cd, L), b2, cut2)
+                    n0, n1, n2 = self._column(world, pos, cd, L)
+                    r2 = cut2[:, None]
+                    return h, out, cd, L, jnp.where(r2, n0, m0), jnp.where(r2, n1, m1), jnp.where(r2, n2, m2)
+
+                h, out, cd, L, m0, m1, m2 = lax.cond(jnp.any(redo), again, lambda a: a, (h, out, cd, L, m0, m1, m2))
             live, stop_at = act, jnp.full_like(p, jnp.inf)
             xs, s1, s2, solid, kz, kc = zero, zero, zero, zero, zero, zero
             for j in range(M):

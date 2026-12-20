@@ -106,6 +106,12 @@ segments of the device buffer (`seg_cap`; boundary-aligned arcs add about 30 % a
 amendment-6 records (null and NumPy arms, slab device arms, parity and vacuum) are reused, and `--combine` accepts
 their criteria hash for records without a stack device arm. Nothing else changes.
 
+Amendment 8 (2026-12-19, before the stack device rerun): the amendment-7 rerun ran at least 3.5 times slower than
+under amendment 4 and was cancelled before any task finished; on the device each boundary cut queried the material
+column twice more for the whole batch. After a cut the chord holds one material, so the device now takes its column
+from the new chord length; chords whose materials are not single stretches are queried again. The NumPy kernel, and
+the reused records, are unchanged.
+
 Expected failures (stated 2026-12-17, after the analysis stage was submitted and before its records were combined;
 the model decision was taken on 2026-12-16): the exit x and y and the last-plane x and y of the kernel arms. Geant4's
 WentzelVI takes about one multiple-scattering step through a slab, and its exit spread, with lateral displacement

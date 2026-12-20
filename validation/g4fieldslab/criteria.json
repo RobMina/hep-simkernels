@@ -100,6 +100,12 @@
        "kernels (device arm): seg_cap 2400 for the stack cases (64 for the slab cases, unchanged)",
        "records: the amendment-6 records of the null and NumPy arms, of the slab cases' device arms and of the parity and vacuum checks are reused (made under criteria sha256 below); only the stack cases' device arms are rerun. analyze.py --combine accepts that sha256 for records that hold no stack case's device arm."],
      "reuse_records": {"criteria_sha256": "0a2c97d08497566fc7bec3b0d0c4b1f76aa00560691ad0024c34d9ecb07a35ae", "records": "every amendment-6 record without a stack case's device arm"},
-     "unchanged": "everything else: the reference and its captures, the kernels, cases, sample sizes, the sample rule, observables, tests, bins, the 400-entry minimum, the pass rule, the arms, the checks and their thresholds, and the declared expected failures"}
+     "unchanged": "everything else: the reference and its captures, the kernels, cases, sample sizes, the sample rule, observables, tests, bins, the 400-entry minimum, the pass rule, the arms, the checks and their thresholds, and the declared expected failures"},
+    {"id": 8, "date": "2026-12-19",
+     "before": "the rerun of the stack cases' device arms (the amendment-7 rerun was cancelled before any of its tasks finished)",
+     "reason": "The amendment-7 rerun of the stack device arms ran at least 3.5 times slower than under amendment 4 (the shortest task, 503 s then, passed 1789 s) and would have needed about 50 core-hours: on the device every boundary cut queried the material column twice more for every lane of the batch, and in the stack's many-layer world the column query is most of an arc's cost. It was cancelled before any task finished.",
+     "changes": [
+       "kernels (device arm): after a boundary cut the chord ends on the first boundary, so it holds the one material that covers its start (or none); its column (length and moments) follows from the new chord length without another column query. A chord whose materials are not single stretches is queried again, as before. The NumPy kernel is unchanged."],
+     "unchanged": "everything else, including the amendment-7 reuse of the amendment-6 records without a stack device arm (the NumPy kernel they come from is unchanged)"}
   ]
 }
