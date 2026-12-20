@@ -294,7 +294,7 @@ def device_arm(camp, case, n, seed, batch=4096, per_chunk=4):
     zl, fld = ZLayers(camp, case), field_of(camp, case)
     lo, hi = C.box(camp, case)
     st = TJ.StepTransport(None, kernel_mats(zl), lo, hi, step=500.0, batch_size=batch, navigator=zl, field=fld,
-                          substep=10.0, seg_cap=1200 if case["layout"] == "stack" else 64,
+                          substep=10.0, seg_cap=2400 if case["layout"] == "stack" else 64,
                           delta_cut=kernel_cuts(camp), corrections=True)
     parts, chunk = [], batch * per_chunk
     for s in range(0, n, chunk):
@@ -486,10 +486,22 @@ def combine(paths, crit_bytes, out_dir: Path) -> int:
     crit = json.loads(crit_bytes)
     sha = hashlib.sha256(crit_bytes).hexdigest()
     cases, checks, timing, camp, meta = {}, {}, {}, None, {}
-    for p in paths:
-        r = json.loads(Path(p).read_text())
+    recs = [(p, json.loads(Path(p).read_text())) for p in paths]
+    # an amendment may reuse records made under the criteria it amends (reuse_records: their sha256 and which
+    # records); here: every record without a stack case's device arm (amendment 7 changes only that arm's buffer)
+    reuse = {a["reuse_records"]["criteria_sha256"] for a in crit.get("amendments", []) if "reuse_records" in a}
+    camp0 = next((r["campaign"] for _, r in recs if r.get("campaign")), {})
+    stack = {c["case"] for c in camp0.get("cases", []) if c.get("layout") == "stack"}
+    if reuse and not stack:
+        raise SystemExit("reused records need the campaign's case layouts")
+    reused = set()
+    for p, r in recs:
         if r["criteria_sha256"] != sha:
-            raise SystemExit(f"{p}: made with other criteria")
+            dev_stack = any(n in stack and any(k.startswith("device_") for k in c.get("arms", {}))
+                            for n, c in r.get("cases", {}).items())
+            if r["criteria_sha256"] not in reuse or dev_stack:
+                raise SystemExit(f"{p}: made with other criteria")
+            reused.add(r["criteria_sha256"])
         camp = camp or r.get("campaign")
         timing.update(r.get("timing_s", {}))
         checks.update(r.get("checks", {}))
@@ -515,7 +527,8 @@ def combine(paths, crit_bytes, out_dir: Path) -> int:
                "vacuum": {"runs": vac, "pass": bool(vac) and all(v["pass"] for v in vac.values())},
                "device_vs_numpy": dvn}
         null_ok = verdict.get("null", {}).get("pass", False)
-        rec = {"criteria_sha256": sha, "device_float": dt, "campaign": camp, "meta": meta, "cases": cs,
+        rec = {"criteria_sha256": sha, "reused_records_criteria_sha256": sorted(reused), "device_float": dt,
+               "campaign": camp, "meta": meta, "cases": cs,
                "verdict": {"arms": verdict, "deterministic": {k: v["pass"] for k, v in det.items()},
                            "campaign_void": not null_ok},
                "deterministic_checks": det,

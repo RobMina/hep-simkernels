@@ -99,6 +99,13 @@ depends on where the arc ends (10 mm arcs read 1.8-3.7 % narrow, 2.5 mm arcs and
 Geant4). The reference, the mixed scheme, tests, the other observables, thresholds, the pass rule and the expected
 failures are unchanged.
 
+Amendment 7 (2026-12-19, recorded before the rerun it affects; the amendment-6 records were not combined): every
+device arm of the stack cases stopped with the transport's fail-closed error, a track needing more than the 1200
+segments of the device buffer (`seg_cap`; boundary-aligned arcs add about 30 % arcs per track). The stack cases'
+`seg_cap` is now 2400; a track that fits gives the same output for any `seg_cap`. Only those arms are rerun: the other
+amendment-6 records (null and NumPy arms, slab device arms, parity and vacuum) are reused, and `--combine` accepts
+their criteria hash for records without a stack device arm. Nothing else changes.
+
 Expected failures (stated 2026-12-17, after the analysis stage was submitted and before its records were combined;
 the model decision was taken on 2026-12-16): the exit x and y and the last-plane x and y of the kernel arms. Geant4's
 WentzelVI takes about one multiple-scattering step through a slab, and its exit spread, with lateral displacement
