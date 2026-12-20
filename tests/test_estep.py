@@ -341,15 +341,15 @@ def test_msc_safety_includes_the_side_planes(monkeypatch):
     d = np.tile([0.0, 0.0, 1.0], (n, 1))
     side = np.tile([[1.0, 0.0, 0.0, 0.2], [0.0, 0.0, 0.0, 1e30]], (n, 1, 1))     # a face 0.2 mm away in x
     eslab.electron_slab(np.random.default_rng(1), M.ALUMINIUM, np.full(n, 5.0), d, L, TCUT, KCUT, msc=True, z0=5.0,
-                        side_planes=side)
+                        side_planes=side, max_path=0.5)
     np.testing.assert_allclose(seen[0], 0.2)
     seen.clear()
     a = eslab.electron_slab(np.random.default_rng(1), M.ALUMINIUM, np.full(n, 5.0), d, L, TCUT, KCUT, msc=True,
-                            z0=5.0)
+                            z0=5.0, max_path=0.5)
     np.testing.assert_allclose(seen[0], 5.0)
     pad = np.tile([[0.0, 0.0, 0.0, 1e30]], (n, 1, 1))
     b = eslab.electron_slab(np.random.default_rng(1), M.ALUMINIUM, np.full(n, 5.0), d, L, TCUT, KCUT, msc=True,
-                            z0=5.0, side_planes=pad)
+                            z0=5.0, side_planes=pad, max_path=0.5)
     for f in ("T", "direction", "position", "path", "continuous"):
         np.testing.assert_array_equal(getattr(a, f), getattr(b, f))
 

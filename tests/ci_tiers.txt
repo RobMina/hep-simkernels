@@ -17,7 +17,7 @@
 # materials or dtypes of a check whose default case stays per PR; the longest checks of optional levers (grid versus
 # dense steps, interpreted kernels, batch independence, reproducibility); the slabcompare tool runs; and the
 # variance-reduction photonuclear switch and family weights; the longest estep checks (the vacuum-gap closure
-# variants and two geometry checks; the closure with air, e- and e+, stays per PR).
+# variants, two geometry checks and the side-face pull-back; the closure with air, e- and e+, stays per PR).
 nightly tests/test_cosmicmu.py::test_float32_device
 nightly tests/test_csg.py::test_device_float32
 nightly tests/test_csg_nested.py::test_device_float32
@@ -32,6 +32,7 @@ nightly tests/test_estep.py::test_energy_closes_and_polylines_cross_the_gap
 nightly tests/test_estep.py::test_oblique_track_does_not_jump_a_thin_neighbour
 nightly tests/test_estep.py::test_positron_energy_closes_with_annihilation_apart
 nightly tests/test_estep.py::test_stepped_slab_matches_one_slab_crossing
+nightly tests/test_estep.py::test_step_drifting_out_through_a_side_face_is_pulled_back_into_the_thin_neighbour
 nightly tests/test_field_transport_jax.py::test_device_float32
 nightly tests/test_gammasec_option4.py::test_angles_recoil_and_sharing_follow_the_5d_pdf[1000.0-False-False]
 nightly tests/test_gammasec_option4.py::test_angles_recoil_and_sharing_follow_the_5d_pdf[200.0-False-True]
