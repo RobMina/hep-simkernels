@@ -25,8 +25,10 @@ navigator) with the registered `G4_Fe`, `G4_PLASTIC_SC_VINYLTOLUENE` and `G4_AIR
 10 mm, the delta cut at Geant4's e- production thresholds (0.955 MeV in iron, 0.282 MeV in vinyltoluene) and the
 single-scattering tail on, and the G4MuBetheBlochModel dE/dx corrections (`mucorr`: shell, Barkas, Bloch, Mott,
 Kokoulin) with each case's charge (amendment 2; the transport's default), the mixed scattering scheme under Geant4's
-WentzelVI single-scattering law and the arc limit near the end of the range (amendment 5; the transport's defaults). Arms: Geant4 half B against half A (the null: it measures the tests' own false-failure rate); NumPy float64
-on 100k muons per case; the device kernel in float64 and in float32 on 200k (CPU JAX).
+WentzelVI single-scattering law and the arc limit near the end of the range (amendment 5; the transport's defaults),
+taken from the range in the material where each arc starts (amendment 9). Arms: Geant4 half B against half A (the
+null: it measures the tests' own false-failure rate); NumPy float64 on 100k muons per case; the device kernel in
+float64 and in float32 on 200k (CPU JAX).
 
 Observables: the fractions stopped, leaving through the back, leaving through the front or a side, and the fraction
 of back exits bent the way the charge bends in the field it starts in; the stop depth; the exit |p|, position and
@@ -111,6 +113,16 @@ under amendment 4 and was cancelled before any task finished; on the device each
 column twice more for the whole batch. After a cut the chord holds one material, so the device now takes its column
 from the new chord length; chords whose materials are not single stretches are queried again. The NumPy kernel, and
 the reused records, are unchanged.
+
+Amendment 9 (2026-12-20, before any rerun under it): a probe of the amendment-8 device arm (B1, float32) passed its
+900 s limit against 503 s under amendment 4. A timing diagnostic (one 4096-track B1 batch; not a record) found 184
+arcs per track on average (96 before) but up to 1227 for the longest track, which sets the batch's time (53.6 s
+against 8.8 s); the tail was there with boundary arcs off too. Amendment 5's range arc limit took the shortest range
+of all the world's materials, iron's, for every arc, so a slow muon in an air gap or in vinyltoluene took arcs of 0.1
+to 0.2 mm. Geant4 limits a step by the range in its own material: each arc now first ends on the first material
+boundary, then is limited by the range in the material where it starts (`transport.start_range`), in the NumPy and
+the device kernel. No earlier record is reused: every arm of every case and the parity and vacuum checks are rerun,
+and the amendment-7 reuse is withdrawn (`revokes_reuse`, read by `--combine`).
 
 Expected failures (stated 2026-12-17, after the analysis stage was submitted and before its records were combined;
 the model decision was taken on 2026-12-16): the exit x and y and the last-plane x and y of the kernel arms. Geant4's

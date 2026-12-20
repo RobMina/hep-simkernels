@@ -488,8 +488,11 @@ def combine(paths, crit_bytes, out_dir: Path) -> int:
     cases, checks, timing, camp, meta = {}, {}, {}, None, {}
     recs = [(p, json.loads(Path(p).read_text())) for p in paths]
     # an amendment may reuse records made under the criteria it amends (reuse_records: their sha256 and which
-    # records); here: every record without a stack case's device arm (amendment 7 changes only that arm's buffer)
-    reuse = {a["reuse_records"]["criteria_sha256"] for a in crit.get("amendments", []) if "reuse_records" in a}
+    # records); here: every record without a stack case's device arm (amendment 7 changes only that arm's buffer).
+    # A later amendment that changes the kernels withdraws the reuse (revokes_reuse: the sha256s; amendment 9)
+    amd = crit.get("amendments", [])
+    reuse = ({a["reuse_records"]["criteria_sha256"] for a in amd if "reuse_records" in a}
+             - {h for a in amd for h in a.get("revokes_reuse", [])})
     camp0 = next((r["campaign"] for _, r in recs if r.get("campaign")), {})
     stack = {c["case"] for c in camp0.get("cases", []) if c.get("layout") == "stack"}
     if reuse and not stack:

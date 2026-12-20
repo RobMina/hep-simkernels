@@ -31,6 +31,7 @@ nightly tests/test_eloss_length.py::test_sample_loss_rounds_paired_with_sample_l
 nightly tests/test_emsc.py::test_mean_cosine_follows_lewis
 nightly tests/test_field_step_transport.py::test_device_field_float32
 nightly tests/test_field_step_transport.py::test_device_field_is_reproducible_and_fails_closed
+nightly tests/test_field_step_transport.py::test_device_range_step_limit_from_the_start_material
 nightly tests/test_field_step_transport.py::test_lateral_displacement_switch
 nightly tests/test_field_step_transport.py::test_mixed_scheme_is_independent_of_the_split
 nightly tests/test_field_step_transport.py::test_msc_width_option

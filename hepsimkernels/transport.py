@@ -351,6 +351,32 @@ def first_boundary(lengths, m1s, m2s, cl, eps=BOUNDARY_EPS):
     return cand.min(axis=1), (~has | contig).all(axis=1)
 
 
+def start_range(lengths, m1s, rng, eps, xp=np):
+    """(r, known) [N]: the residual range [mm] in the material where a chord starts, for the RANGE_STEP arc limit
+    (Geant4 limits a step by the range in the step's own volume), from the chord's column (lengths, m1s [N, M], as
+    first_boundary's) and each material's range rng [N, M]: the material whose stretch, taken as one, starts within eps
+    of the chord start (known True; several: the shortest range); where none does but the chord has material (a
+    material in more than one stretch), the shortest range of the chord's materials (known False); inf on a chord
+    with no material (the ambient: no limit). An arc ended on the first boundary (BOUNDARY_ARCS) holds one material."""
+    has = lengths > 0
+    c = m1s / xp.where(has, lengths, 1.0)
+    start = has & (c - lengths / 2 <= eps[:, None])
+    known = start.any(axis=1)
+    pick = xp.where(known[:, None], start, has)
+    return xp.where(pick, rng, xp.inf).min(axis=1), known
+
+
+def _set_column(col, sub, idx, n):
+    """col (a column of n chords, material -> (length, m1, m2)) with the chords idx replaced by sub's."""
+    col = {m: tuple(np.array(v, float) for v in col[m]) for m in col}
+    for m in set(col) | set(sub):
+        if m not in col:
+            col[m] = tuple(np.zeros(n) for _ in range(3))
+        for j in range(3):
+            col[m][j][idx] = sub[m][j] if m in sub else 0.0
+    return col
+
+
 def range_step_arcs(h):
     """Upper bound on the extra arcs a track takes under RANGE_STEP below arcs of length h [mm] (each limited arc
     takes at least the fraction dRoverRange a of the residual range, from range h / a down to the final range f, plus
@@ -895,10 +921,10 @@ def step_transport(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400,
     factor, spin, Mott and recoil terms of Geant4's G4WentzelOKandVIxSection: mixed_core_var, wentzel_tail; tail=False
     keeps only the core), "lynch_dahl" (Lynch-Dahl on the chi_c^2 and screening angle summed along the track:
     lynch_dahl_theta0_sq) or "highland" (Highland with the log term on the cumulative x/X0;
-    highland_var_increment). In a field every arc is also at most range_step_limit of the residual range
-    (RANGE_STEP, Geant4's muon step function), so the state at a material boundary near the end of the range is
-    resolved, and ends on the first material boundary along its chord (BOUNDARY_ARCS), as Geant4's steps end on
-    volume boundaries.
+    highland_var_increment). In a field every arc ends on the first material boundary along its chord
+    (BOUNDARY_ARCS), as Geant4's steps end on volume boundaries, and is then at most range_step_limit of the residual
+    range in the material where it starts (start_range; RANGE_STEP, Geant4's muon step function), so the state at a
+    material boundary near the end of the range is resolved.
     corrections (both paths; None = CORRECTIONS, on): the G4MuBetheBlochModel corrections of muIoni (shell, Barkas,
     Bloch, Mott, the Kokoulin radiative correction; mucorr) in every material's dE/dx, delta spectrum, range table and
     the air / ambient loss; in a field with each track's charge (charge-odd Barkas and Mott terms), the range tables
@@ -1170,9 +1196,6 @@ def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, ra
         a = active
         x, u, pin, qa = pos[a], dirn[a], pc[a].copy(), q[a]
         h = np.full(len(a), h_sub)
-        if mats:                                            # short arcs near the end of the range (RANGE_STEP)
-            rmin = np.min([csda_range(v, pin, corrections) for v in mats.values()], axis=0)
-            h = np.minimum(h, range_step_limit(rmin))
         B = ehelix.field_at(field, x)
         if varying:
             B = ehelix.field_at(field, ehelix.helix(x, u, pin, qa, B, 0.5 * h)[0])
@@ -1202,15 +1225,26 @@ def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, ra
                 ch = xe - x
                 cl = np.linalg.norm(ch, axis=1)
                 cd = np.where(cl[:, None] > 0, ch / np.where(cl > 0, cl, 1.0)[:, None], u)
-                sub = column(x[cut], cd[cut], cl[cut])
-                col = {m: tuple(np.array(v, float) for v in col[m]) for m in col}
-                for m in set(col) | set(sub):
-                    if m not in col:
-                        col[m] = tuple(np.zeros(len(a)) for _ in range(3))
-                    for j in range(3):
-                        col[m][j][cut] = sub[m][j] if m in sub else 0.0
+                col = _set_column(col, column(x[cut], cd[cut], cl[cut]), cut, len(a))
                 todo = np.zeros(len(a), bool)
                 todo[cut] = ~exact[cut]
+        if mats:                                            # short arcs near the end of the range (RANGE_STEP), from
+            names = sorted(mats)                            # the range in the material where the arc starts
+            zero = np.zeros(len(a))
+            rng_m = np.stack([csda_range(mats[m], pin, corrections) for m in names], axis=1)
+            r0, _ = start_range(np.stack([col[m][0] if m in col else zero for m in names], axis=1),
+                                np.stack([col[m][1] if m in col else zero for m in names], axis=1), rng_m,
+                                BOUNDARY_EPS + 8 * np.finfo(float).eps * np.abs(x).max(axis=1))
+            lim = range_step_limit(r0)
+            sh = np.flatnonzero(lim < h)
+            if len(sh):
+                h[sh] = lim[sh]
+                xe[sh] = ehelix.helix(x[sh], u[sh], pin[sh], qa[sh], B[sh], h[sh])[0]
+                out[sh] = _outside(xe[sh], lo, hi)
+                ch = xe - x
+                cl = np.linalg.norm(ch, axis=1)
+                cd = np.where(cl[:, None] > 0, ch / np.where(cl > 0, cl, 1.0)[:, None], u)
+                col = _set_column(col, column(x[sh], cd[sh], cl[sh]), sh, len(a))
         xs, s1, s2, solid = np.zeros(len(a)), np.zeros(len(a)), np.zeros(len(a)), np.zeros(len(a))
         kz, kc = np.zeros(len(a)), np.zeros(len(a))
         ke = np.zeros((len(a), len(ld_a))) if ld else None

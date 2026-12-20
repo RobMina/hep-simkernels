@@ -289,10 +289,11 @@ class StepTransport:
     a callable B(x) on device arrays (compiled in). substep [mm]: the helix arc of each iteration (at most step);
     ambient: the material of the path not in the world (default air, None = vacuum). delta_cut, tail, displacement and
     msc_width: as transport.step_transport's (default: transport.DELTA_CUT, the tail and the displacement on, the
-    mixed scheme), with the same arc limit near the end of the range (transport.RANGE_STEP). run() then needs the
-    charge of every track. One segment per arc (its chord's direction, its path length); arcs end on material
-    boundaries (transport.BOUNDARY_ARCS). seg_cap defaults from the box diagonal over the substep plus
-    transport.range_step_arcs and three per piece (the boundary cuts), capped at max_iter x ceil(step / substep) + 1.
+    mixed scheme), with the same arc limit near the end of the range (transport.RANGE_STEP, from the range in the
+    material where the arc starts: transport.start_range). run() then needs the charge of every track. One segment
+    per arc (its chord's direction, its path length); arcs end on material boundaries (transport.BOUNDARY_ARCS).
+    seg_cap defaults from the box diagonal over the substep plus transport.range_step_arcs and three per piece (the
+    boundary cuts), capped at max_iter x ceil(step / substep) + 1.
     The buffers are batch_size x seg_cap per column: a +-5 m box at the 10 mm substep gives ~2300 segments, ~1.4 GB of
     float64 buffers at batch_size 8192, so a large box takes a smaller batch_size or an explicit seg_cap.
 
@@ -567,11 +568,6 @@ class StepTransport:
             act = active
             pin = jnp.where(act, pc, 1.)
             h = jnp.where(act, h_sub, 0.)
-            if M:                                           # short arcs near the end of the range (RANGE_STEP)
-                rmin = csda_range(tg[0], rg[0], pin)
-                for j in range(1, M):
-                    rmin = jnp.minimum(rmin, csda_range(tg[j], rg[j], pin))
-                h = jnp.where(act, jnp.minimum(h, range_step_limit(rmin)), 0.)
             B, _ = EJ.evaluate(fld, pos)
             if self.field_varying:
                 B, _ = EJ.evaluate(fld, EJ.helix(pos, dirn, pin, q, B, 0.5 * h)[0])
@@ -620,6 +616,38 @@ class StepTransport:
                     return h, out, cd, L, jnp.where(r2, n0, m0), jnp.where(r2, n1, m1), jnp.where(r2, n2, m2)
 
                 h, out, cd, L, m0, m1, m2 = lax.cond(jnp.any(redo), again, lambda a: a, (h, out, cd, L, m0, m1, m2))
+            if M:                                           # short arcs near the end of the range (RANGE_STEP), from
+                rj = jnp.stack([csda_range(tg[j], rg[j], pin) for j in range(M)], axis=1)   # the start material's range
+                r0, known = T.start_range(m0, m1, rj, T.BOUNDARY_EPS + 8 * jnp.finfo(pos.dtype).eps
+                                          * jnp.abs(pos).max(axis=1), jnp)
+                lim = range_step_limit(r0)
+                sh = act & (lim < h)
+
+                def shorten(args):
+                    # the shorter arc is the start of the chord: one that holds only its start material keeps it, its
+                    # column follows from the new length; any other chord is queried again
+                    h, out, cd, L, m0, m1, m2 = args
+                    h = jnp.where(sh, lim, h)
+                    xe = EJ.helix(pos, dirn, pin, q, B, h)[0]
+                    cdn, cln = unit(xe - pos, dirn)
+                    out = jnp.where(sh, outside(xe), out)
+                    cd = jnp.where(sh[:, None], cdn, cd)
+                    L = jnp.where(sh, jnp.where(act, cln, 0.), L)
+                    has = m0 > 0
+                    one = known & (has.sum(axis=1) == 1)
+                    oh = has.astype(m0.dtype)
+                    d2 = (sh & one)[:, None]
+                    m0, m1, m2 = (jnp.where(d2, oh * (L ** k / k)[:, None], m) for k, m in ((1, m0), (2, m1), (3, m2)))
+                    multi = sh & ~one
+
+                    def query(ms):
+                        n0, n1, n2 = self._column(world, pos, cd, L)
+                        r2 = multi[:, None]
+                        return tuple(jnp.where(r2, nv, mv) for nv, mv in zip((n0, n1, n2), ms))
+                    m0, m1, m2 = lax.cond(jnp.any(multi), query, lambda ms: ms, (m0, m1, m2))
+                    return h, out, cd, L, m0, m1, m2
+
+                h, out, cd, L, m0, m1, m2 = lax.cond(jnp.any(sh), shorten, lambda a: a, (h, out, cd, L, m0, m1, m2))
             live, stop_at = act, jnp.full_like(p, jnp.inf)
             xs, s1, s2, solid, kz, kc = zero, zero, zero, zero, zero, zero
             for j in range(M):

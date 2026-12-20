@@ -754,6 +754,84 @@ def test_first_boundary():
         assert list(np.asarray(eg)) == list(exact)
 
 
+START_RANGE_ROWS = (    # (materials' stretches on a 10 mm chord [FE, VT], start range, known), ranges FE 1, VT 5
+    ([[(0, 10)], []], 1.0, True),
+    ([[(0, 3)], [(3, 10)]], 1.0, True),
+    ([[(3, 10)], [(0, 3)]], 5.0, True),                      # starts in VT: VT's range, though FE's is shorter
+    ([[(2.5, 4)], []], 1.0, False),                          # starts in the ambient: the chord's material
+    ([[(0, 2), (5, 7)], [(2, 5)]], 1.0, False),              # not one stretch: the shortest of the chord's ranges
+    ([[], []], np.inf, False),                               # ambient only: no limit
+)
+
+
+def _start_range_args(dtype=float):
+    mom = np.array([[_stretch(*m) if m else (0.0, 0.0, 0.0) for m in r[0]] for r in START_RANGE_ROWS], dtype)
+    rng = np.tile(np.array([1.0, 5.0], dtype), (len(START_RANGE_ROWS), 1))
+    return mom[..., 0], mom[..., 1], rng, np.full(len(START_RANGE_ROWS), T.BOUNDARY_EPS, dtype)
+
+
+def test_start_range():
+    """The range of the material where a chord starts (the RANGE_STEP arc limit): the start material's even where
+    another material on the chord has a shorter range, the chord's shortest where the start is not one material's
+    stretch, none in the ambient; NumPy and the device in float32 and float64."""
+    r, known = T.start_range(*_start_range_args())
+    np.testing.assert_array_equal(r, [row[1] for row in START_RANGE_ROWS])
+    assert list(known) == [row[2] for row in START_RANGE_ROWS]
+    pytest.importorskip("jax")
+    import jax.numpy as jnp
+    for dt in (np.float32, np.float64):
+        if dt is np.float64 and not jnp.zeros(1, dt).dtype == np.float64:
+            continue
+        rg, kg = T.start_range(*(jnp.asarray(v, dt) for v in _start_range_args(dt)), jnp)
+        np.testing.assert_array_equal(np.asarray(rg, float), r)
+        assert list(np.asarray(kg)) == list(known)
+
+
+def _gap_case(n=64):
+    """Slow muons (60 MeV/c) started in the ambient gap behind a 40 mm iron plate: in 1 T they curl back into it."""
+    pieces = [zbox(FE, 0.0, 40.0)]
+    lo, hi = box(1000.0)
+    o, d, p = gun(n, 60.0, cone=0.2, seed=3)
+    o[:, 2] = 100.0
+    return W.PieceSet(pieces), pieces, lo, hi, o, d, p
+
+
+def _gap_arcs(seg):
+    """Path lengths of the arcs that start and end in the gap, more than 0.1 mm from the plate."""
+    z0 = np.asarray(seg[1], float)[:, 2]
+    z1 = z0 + np.asarray(seg[2], float)[:, 2] * np.asarray(seg[3], float)
+    return np.asarray(seg[3], float)[(z0 > 40.1) & (z1 > 40.1)]
+
+
+def test_range_step_limit_from_the_start_material():
+    """A slow muon in the gap behind an iron plate takes full substep arcs there (the ambient sets no limit; the
+    shortest range of the world's materials, iron's, would cut them below 5 mm) and still ranges out in the plate."""
+    ps, pieces, lo, hi, o, d, p = _gap_case()
+    assert T.range_step_limit(T.csda_range(FE, np.array([60.0]), True))[0] < 5.0
+    seg, dist, pend, stopped = T.step_transport(np.random.default_rng(5), column_of(ps), {FE.name: FE}, o, d, p, lo,
+                                                hi, field=[0, 1.0, 0], charge=-1.0)
+    gap = _gap_arcs(seg)
+    assert len(gap) > 20 * len(p) and np.mean(np.abs(gap - 10.0) < 1e-6) > 0.95
+    assert stopped.mean() > 0.9
+    assert np.bincount(np.asarray(seg[0])).max() < 200
+
+
+def test_device_range_step_limit_from_the_start_material():
+    """The device twin of test_range_step_limit_from_the_start_material: full substep arcs in the gap, the stops,
+    and a segment buffer of 200 is enough."""
+    pytest.importorskip("jax")
+    from hepsimkernels import transport_jax as TJ
+    ps, pieces, lo, hi, o, d, p = _gap_case()
+    ref = T.step_transport(np.random.default_rng(5), column_of(ps), {FE.name: FE}, o, d, p, lo, hi,
+                           field=[0, 1.0, 0], charge=-1.0)
+    g = TJ.StepTransport(pieces, {FE.name: FE}, lo, hi, batch_size=64, seg_cap=200, field=[0, 1.0, 0]).run(
+        o, d, p, 5, charge=-1.0)
+    gap = _gap_arcs(g[0])
+    assert len(gap) > 20 * len(p) and np.mean(np.abs(gap - 10.0) < 1e-4) > 0.95
+    assert g[3].mean() > 0.9
+    assert len(g[0][0]) == pytest.approx(len(ref[0][0]), rel=0.05)
+
+
 def _straddles(seg, faces, tol):
     """Arcs whose chord holds a face z strictly inside (by more than tol at both ends)."""
     z0 = np.asarray(seg[1], float)[:, 2]
