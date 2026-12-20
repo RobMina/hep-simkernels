@@ -366,8 +366,15 @@ def cmd_compare(a):
     for case, (geo, _, _) in CASES.items():
         A, B = load_g4(run, case, "A"), load_g4(run, case, "B")
         info[case] = json.loads((run / "g4" / f"{case}_A.json").read_text())
-        res["null"] += [(case,) + t for t in tests(A, B, geo)]
         d = dict(np.load(run / "arms" / f"estep_float64_{case}.npz"))
+        # the declared sample sizes (a pilot's outputs left in the RUN directory would otherwise pass unseen)
+        sizes = {"Geant4 A": len(A["T0"]), "Geant4 B": len(B["T0"]), "estep": len(d["T0"])}
+        want = {"Geant4 A": CRIT["events_per_half"], "Geant4 B": CRIT["events_per_half"],
+                "estep": CRIT["kernel_primaries"]}
+        bad = {k: (sizes[k], want[k]) for k in sizes if sizes[k] != want[k]}
+        if bad:
+            raise SystemExit(f"compare: {case}: sample sizes differ from criteria.json (got, declared): {bad}")
+        res["null"] += [(case,) + t for t in tests(A, B, geo)]
         res["estep_float64"] += [(case,) + t for t in tests(concat(A, B), d, geo)]
     summary = {"criteria": CRIT, "g4": info, "arms": {}}
     print("| arm | tier | tests | failures | expected | allowed | min p | pass |")
@@ -389,8 +396,16 @@ def cmd_compare(a):
             summary["arms"][arm][tier] = {"tests": len(tr), "failures": nf, "expected": expected, "allowed": allowed,
                                           "min_p": pmin, "pass": bool(ok),
                                           "failed": [(r[0], r[2], r[3], r[4]) for r in tr if not r[-2]], "rows": tr}
-            print(f"| {arm} | {tier} | {len(tr)} | {nf} | {expected:.1f} | {allowed} | {pmin:.2g} | "
-                  f"{'yes' if ok else 'NO'} |")
+            # tier A strict is reported without a pass line (criteria.json tier_A_mode_decided); A-envelope decides
+            verdict = "report only" if tier == "A" else ("yes" if ok else "NO")
+            if tier == "A":
+                summary["arms"][arm][tier]["pass"] = None
+            print(f"| {arm} | {tier} | {len(tr)} | {nf} | {expected:.1f} | {allowed} | {pmin:.2g} | {verdict} |")
+        tiers = summary["arms"][arm]
+        summary["arms"][arm]["pass"] = all(tiers[t]["pass"] for t in ("E", "A-envelope") if t in tiers)
+    print()
+    for arm in res:
+        print(f"{arm}: {'PASS' if summary['arms'][arm]['pass'] else 'FAIL'} (tier E and tier A envelope)")
     (run / "summary.json").write_text(json.dumps(summary, indent=1, default=float))
 
 

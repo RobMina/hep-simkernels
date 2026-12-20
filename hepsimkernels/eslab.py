@@ -116,7 +116,7 @@ def csda_energy(mat, R, tcut, kcut, positron=False):
 
 
 def electron_slab(rng, mat, T, d, length, tcut, kcut, positron=False, msc=False, annihilation=True, max_step=None,
-                  hard_per_step=HARD_PER_STEP, field=None, z0=None, pcut=None, max_path=None):
+                  hard_per_step=HARD_PER_STEP, field=None, z0=None, pcut=None, max_path=None, side_planes=None):
     """Cross a slab of thickness `length` [mm] of `mat` from z = 0 along directions d (n, 3) from kinetic energies
     T [MeV]; msc=True adds multiple scattering, annihilation=False switches off e+ annihilation; max_step and
     hard_per_step are accepted for callers and not used (option 4's msc models set their own steps); field (a
@@ -131,6 +131,10 @@ def electron_slab(rng, mat, T, d, length, tcut, kcut, positron=False, msc=False,
     tcut). max_path [mm] (scalar or per track): a path budget; a track that has gone
     that far without leaving or stopping ends its transport there, still moving (`paused` in the result, its pending
     continuous loss applied), so a caller can restart it from that point (estep: the side faces of a piece).
+    side_planes [n, K, 4] (slab coordinates, m . x <= c inside; padding rows m = 0, c = 1e30): faces of the volume
+    other than the slab's two, which the slab does not stop at but which bound the msc safety (the GS and WentzelVI
+    step limits and the displacement cap take the distance to the nearest of them and the two slab faces, as
+    Geant4's safety would); None (default) gives the same numbers and draws as before.
 
     msc follows option 4's two models of the pre-step energy, each step the shortest of the discrete free paths, the
     step function, the msc limit and the face: up to emsc.MSC_ENERGY_LIMIT Geant4's GS step (emsc_gs: fUseSafetyPlus
@@ -161,6 +165,14 @@ def electron_slab(rng, mat, T, d, length, tcut, kcut, positron=False, msc=False,
     budget = None if max_path is None else np.array(np.broadcast_to(np.asarray(max_path, float), (n,)))
     paused = np.zeros(n, bool)
     charge = 1.0 if positron else -1.0
+    side = None if side_planes is None else np.asarray(side_planes, float).reshape(n, -1, 4)
+
+    def side_safety(p, rows):
+        """Distance from slab points p [m, 3] of tracks `rows` to their nearest side plane (inf without any)."""
+        if side is None:
+            return np.inf
+        S = side[rows]
+        return np.clip((S[:, :, 3] - np.einsum("mkj,mj->mk", S[:, :, :3], p)).min(1), 0.0, None)
 
     def energy_of(r):
         return csda_energy(mat, r, tcut, kcut, positron)
@@ -204,7 +216,8 @@ def electron_slab(rng, mat, T, d, length, tcut, kcut, positron=False, msc=False,
             free_h = np.full(nl, np.inf)
             if ig.size:
                 Tg = Tl[ig]
-                saf = np.clip(np.minimum(zl[ig], Ll[ig] - zl[ig]), 0.0, None)
+                saf = np.minimum(np.clip(np.minimum(zl[ig], Ll[ig] - zl[ig]), 0.0, None),
+                                 side_safety(pos[live[ig]], live[ig]))
                 rg = csda_range(mat, Tg, tcut, kcut, positron)
                 physg = np.minimum(np.minimum(free[ig], rem[ig]), free_a[ig])
                 if budget is not None:
@@ -219,7 +232,8 @@ def electron_slab(rng, mat, T, d, length, tcut, kcut, positron=False, msc=False,
                 if budget is not None:
                     phys = np.minimum(phys, np.maximum(budget[live[iv]] - path[live[iv]], 0.0))
                 rv = csda_range(mat, Tl[iv], tcut, kcut, positron)
-                vst = emsc_vi.step_limit(kv, phys, rv, np.minimum(zl[iv], Ll[iv] - zl[iv]),
+                vst = emsc_vi.step_limit(kv, phys, rv, np.minimum(np.minimum(zl[iv], Ll[iv] - zl[iv]),
+                                                                  side_safety(pos[live[iv]], live[iv])),
                                          eloss.radiation_length_mm(mat), energy_of)
                 mcap[iv] = np.where(vst.t < phys, vst.t, np.inf)
         limit = np.minimum(rem, mcap)
@@ -277,7 +291,8 @@ def electron_slab(rng, mat, T, d, length, tcut, kcut, positron=False, msc=False,
                 outg = gg <= zz
                 geo = np.where(outg, gg, zz)
                 pgv, dpost = move(xg, dg, geo, ig)
-                sg = np.clip(np.minimum(pgv[:, 2], Lf[ig] - pgv[:, 2]), 0.0, None)
+                sg = np.minimum(np.clip(np.minimum(pgv[:, 2], Lf[ig] - pgv[:, 2]), 0.0, None),
+                                side_safety(pgv, live[ig]))
                 dsp = emsc_vi.cap_displacement(emsc_gs.to_frame(dpost, ldisp), np.where(outg, 0.0, sg))
                 npos[ig] = pgv + dsp
                 nd[ig] = np.where(outg[:, None], dpost, emsc_gs.to_frame(dpost, ndir))
@@ -292,7 +307,8 @@ def electron_slab(rng, mat, T, d, length, tcut, kcut, positron=False, msc=False,
                 emsc_vi.true_length(vst, geo, phys, energy_of)
                 pv, dpost = move(xv, dv, geo, iv)
                 dnew, disp = emsc_vi.sample_scattering(rng, vst, dpost)
-                safety = np.where(outv, 0.0, np.clip(np.minimum(pv[:, 2], Lf[iv] - pv[:, 2]), 0.0, None))
+                safety = np.where(outv, 0.0, np.minimum(np.clip(np.minimum(pv[:, 2], Lf[iv] - pv[:, 2]), 0.0, None),
+                                                        side_safety(pv, live[iv])))
                 npos[iv] = pv + emsc_vi.cap_displacement(disp, safety)
                 nd[iv] = dnew
                 step[iv] = vst.t
@@ -373,17 +389,8 @@ def electron_slab(rng, mat, T, d, length, tcut, kcut, positron=False, msc=False,
         stop_at_rest(low)
         if budget is not None:
             cur = live[~stopped[live] & ~exited[live]]
-            done = cur[path[cur] >= budget[cur] - 1e-9]
-            pd = done[pend[done] > 0]               # a loss deferred past a hard collision is applied now
-            if pd.size:
-                loss = eioni.continuous_loss(rng, mat, T[pd], pend[pd], tcut, kcut, positron)
-                oa = loss >= T[pd] - T_STOP
-                cont[pd] += np.where(oa, T[pd], loss)
-                T[pd] = np.where(oa, 0.0, T[pd] - loss)
-                pend[pd] = 0.0
-                stopped[pd[oa]] = True
-                stop_at_rest(pd[oa])
-            paused[done[~stopped[done]]] = True
+            done = cur[path[cur] >= budget[cur] - 1e-9]   # every step applies its loss, so none is pending here
+            paused[done] = True
         live = live[~stopped[live] & ~exited[live] & ~paused[live]]
     if live.size:
         raise RuntimeError(f"electron_slab: {live.size} tracks still inside after {MAX_STEPS} steps; first: "

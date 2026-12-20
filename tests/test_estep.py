@@ -1,8 +1,9 @@
 """Unit tests: per-track slab thickness in eslab.electron_slab (a scalar gives the same draws as before), the convex
 piece world of estep (locate, exit, next piece), stepped transport through one slab-shaped piece against one
 electron_slab crossing of that slab, energy closure, the track polylines across an air gap, the slab of a step on
-the piece's own faces (a track born inside a plate: one crossing from its depth, draw for draw) and eslab's path
-budget."""
+the piece's own faces (a track born inside a plate: one crossing from its depth, draw for draw), eslab's path budget
+(chains of paused restarts against one crossing), the msc safety to the side faces, the pull-back of a step that
+drifted out through a side face, and a track ranging out part way across an air gap."""
 import sys
 from pathlib import Path
 
@@ -61,8 +62,9 @@ def test_piece_world_geometry():
 
 
 def test_stepped_slab_matches_one_slab_crossing():
-    """Stepping 5 mm slabs through a wide 19.05 mm Al piece gives the transmission, exit energy and exit angle of one
-    19.05 mm electron_slab crossing (normal incidence, 40 MeV e-)."""
+    """estep through a wide 19.05 mm Al piece (one slab step per track: the side faces are far beyond the path) gives
+    the transmission, exit energy and exit angle of one 19.05 mm electron_slab crossing (normal incidence, 40 MeV e-;
+    paused and restarted steps: test_paused_restarts_reproduce_one_crossing)."""
     D, n, T0 = 19.05, 20000, 40.0
     world = estep.PieceWorld([_box("G4_Al", (-1e4, -1e4, 0.0), (1e4, 1e4, D))])
     x = np.tile([0.0, 0.0, 0.0], (n, 1))
@@ -281,3 +283,151 @@ def test_electron_slab_path_budget_pauses_moving_tracks_and_closes_energy():
     np.testing.assert_allclose(r.T + r.continuous + sec, 20.0, rtol=1e-10)
     assert eslab.electron_slab(np.random.default_rng(5), M.ALUMINIUM, np.full(4, 20.0), d[:4], 5.0, TCUT,
                                KCUT).paused is None
+
+
+def _chain(rng, mat, T0, d, L, budget, z0=0.0):
+    """Cross a slab as a chain of electron_slab calls of path budget `budget`, each paused track restarted where it
+    paused, in its direction and with its energy: (fate 0 stopped / 1 through / 2 back, T, continuous, secondaries,
+    number of calls)."""
+    n = T0.size
+    T, dd, z = T0.astype(float).copy(), d.astype(float).copy(), np.full(n, float(z0))
+    cont, sec, fate = np.zeros(n), np.zeros(n), np.zeros(n, int)
+    live, calls = np.arange(n), 0
+    while live.size:
+        r = eslab.electron_slab(rng, mat, T[live], dd[live], L, TCUT, KCUT, msc=True, z0=z[live], max_path=budget)
+        calls += 1
+        cont[live] += r.continuous
+        for part in (r.photons, r.deltas):
+            np.add.at(sec, live[part.track], part.energy)
+        T[live], dd[live], z[live] = r.T, r.direction, np.clip(r.position[:, 2], 0.0, L)
+        out = ~r.stopped & ~r.paused
+        fate[live[out]] = np.where(r.reflected[out], 2, 1)
+        live = live[r.paused]
+    return fate, T, cont, sec, calls
+
+
+def test_paused_restarts_reproduce_one_crossing():
+    """1 MeV e- through 0.5 mm Al as chains of 0.1 mm path budgets (each pause restarted from where it stopped, as
+    estep does at a piece's side faces) against single crossings: the same transmission, backscatter, exit energy and
+    deposit within statistics, and the energy closes along every chain."""
+    n, L, T0 = 4000, 0.5, 1.0
+    d = np.tile([0.0, 0.0, 1.0], (n, 1))
+    fate, T, cont, sec, calls = _chain(np.random.default_rng(31), M.ALUMINIUM, np.full(n, T0), d, L, 0.1)
+    assert calls >= 5                                                   # the budget did pause the tracks
+    np.testing.assert_allclose(T + cont + sec, T0, rtol=1e-10)
+    ref = eslab.electron_slab(np.random.default_rng(32), M.ALUMINIUM, np.full(n, T0), d, L, TCUT, KCUT, msc=True)
+    rfate = np.where(ref.stopped, 0, np.where(ref.reflected, 2, 1))
+    for k in (1, 2):
+        f, g = (fate == k).mean(), (rfate == k).mean()
+        assert abs(f - g) < 4.5 * np.sqrt(2 * g * (1 - g) / n), (k, f, g)
+    a, b = T[fate == 1], ref.T[rfate == 1]
+    assert abs(a.mean() - b.mean()) < 4.5 * np.hypot(a.std() / np.sqrt(a.size), b.std() / np.sqrt(b.size))
+    assert abs(cont.mean() - ref.continuous.mean()) < 4.5 * np.hypot(cont.std(), ref.continuous.std()) / np.sqrt(n)
+
+
+def test_msc_safety_includes_the_side_planes(monkeypatch):
+    """eslab's GS step limit sees the distance to the nearest side plane when it is nearer than the slab faces, and
+    side planes that never bind (padding) give the same draws as none."""
+    from hepsimkernels import emsc_gs
+    seen = []
+    orig = emsc_gs.step_limit
+
+    def spy(rng, mat, T, phys, rng_mm, safety, *a, **k):
+        seen.append(np.array(safety, float))
+        return orig(rng, mat, T, phys, rng_mm, safety, *a, **k)
+
+    monkeypatch.setattr(emsc_gs, "step_limit", spy)
+    n, L = 50, 10.0
+    d = np.tile([0.0, 0.0, 1.0], (n, 1))
+    side = np.tile([[1.0, 0.0, 0.0, 0.2], [0.0, 0.0, 0.0, 1e30]], (n, 1, 1))     # a face 0.2 mm away in x
+    eslab.electron_slab(np.random.default_rng(1), M.ALUMINIUM, np.full(n, 5.0), d, L, TCUT, KCUT, msc=True, z0=5.0,
+                        side_planes=side)
+    np.testing.assert_allclose(seen[0], 0.2)
+    seen.clear()
+    a = eslab.electron_slab(np.random.default_rng(1), M.ALUMINIUM, np.full(n, 5.0), d, L, TCUT, KCUT, msc=True,
+                            z0=5.0)
+    np.testing.assert_allclose(seen[0], 5.0)
+    pad = np.tile([[0.0, 0.0, 0.0, 1e30]], (n, 1, 1))
+    b = eslab.electron_slab(np.random.default_rng(1), M.ALUMINIUM, np.full(n, 5.0), d, L, TCUT, KCUT, msc=True,
+                            z0=5.0, side_planes=pad)
+    for f in ("T", "direction", "position", "path", "continuous"):
+        np.testing.assert_array_equal(getattr(a, f), getattr(b, f))
+
+
+def test_slab_frame_side_planes_are_the_side_faces_in_slab_coordinates():
+    w = estep.PieceWorld([_box("G4_Al", (-10, -2, 0), (10, 2, 5))])
+    x = np.array([[0.0, 0.0, 1.0], [9.0, 0.0, 4.0], [0.0, 1.5, 2.5]])
+    u = np.array([[0.0, 0.6, 0.8], [0.6, 0.0, -0.8], [0.0, 1.0, 0.0]])
+    f = w.slab_frame(x, u, np.zeros(3, int), 0.5)
+    rng = np.random.default_rng(2)
+    for i in range(3):
+        p = rng.uniform(-12, 12, (500, 3))
+        X = x[i] + p[:, :1] * f.e1[i] + p[:, 1:2] * f.e2[i] + (p[:, 2:3] - f.z0[i]) * f.n[i]
+        S = f.side[i]
+        real = S[:, 3] < 1e29
+        assert real.sum() == 4                                        # six faces less the slab's pair
+        local = S[real, :3] @ p.T - S[real, 3:4]
+        world_side = w.P[0][:, :3] @ X.T - w.P[0][:, 3:4]
+        # each local side plane is one of the piece's faces: same signed distance for every point
+        hits = [np.flatnonzero(np.isclose(world_side, row, atol=1e-9).all(1)) for row in local]
+        assert all(len(h) == 1 for h in hits)
+        safety = np.clip(S[real, 3] - S[real, :3] @ np.array([0.0, 0.0, f.z0[i]]), 0, None).min()
+        assert max(safety, 0.5) == pytest.approx(f.budget[i])          # the track sits at (0, 0, z0)
+
+
+def test_step_drifting_out_through_a_side_face_is_pulled_back_into_the_thin_neighbour(monkeypatch):
+    """10 MeV e- along a narrow Al bar (x in [-1, 0]) next to a 20 um Mylar foil and scintillator: steps whose end
+    drifts out through the bar's side face are pulled back to where their chord leaves it, so every track that goes
+    from the Al to the scintillator has a step starting in the foil."""
+    pieces = [_box("G4_Al", (-1, -500, 0), (0, 500, 10)), _box("G4_MYLAR", (0, -500, 0), (0.02, 500, 10)),
+              _box("G4_POLYSTYRENE", (0.02, -500, 0), (20, 500, 10))]
+    world = estep.PieceWorld(pieces)
+    mats = {"G4_Al": M.ALUMINIUM, "G4_MYLAR": M.MYLAR, "G4_POLYSTYRENE": M.POLYSTYRENE}
+    calls = []
+    orig = estep.PieceWorld.exit_face
+
+    def spy(self, x, u, idx):
+        calls.append(len(x))
+        return orig(self, x, u, idx)
+
+    monkeypatch.setattr(estep.PieceWorld, "exit_face", spy)
+    n = 200
+    x = np.tile([-0.3, 0.0, 0.5], (n, 1))
+    u = np.tile([0.02, 0.0, 1.0], (n, 1))
+    r = estep.transport(np.random.default_rng(41), world, mats, x, u, 10.0, TCUT, KCUT, lo=(-50, -600, -50),
+                        hi=(50, 600, 50), air=None, segments=True)
+    assert sum(calls) > 10                                             # the pull-back ran
+    tr, a, _, _ = r.segments
+    where = world.locate(a)
+    jumps = 0
+    reached = 0
+    for k in np.unique(tr):
+        w_k = where[tr == k]
+        jumps += int(((w_k[:-1] == 0) & (w_k[1:] == 2)).sum() + ((w_k[:-1] == 2) & (w_k[1:] == 0)).sum())
+        reached += int((w_k == 2).any())
+    assert reached > 10 and jumps == 0
+    assert np.all(r.stopped | r.escaped)
+
+
+@pytest.mark.parametrize("positron", [False, True])
+def test_track_ranging_out_in_air_stops_part_way_after_its_range(positron):
+    """20-50 keV e+- crossing a 100 mm air gap toward a plate (no monkeypatch: the real fluctuated loss): each stops
+    in the gap after its restricted CSDA range in air, short of the plate, leaves its energy in the air, and an e+
+    annihilates where it stopped."""
+    world = estep.PieceWorld([_box("G4_Al", (100, -50, -50), (110, 50, 50))])
+    n = 64
+    rng = np.random.default_rng(51)
+    T0 = rng.uniform(0.02, 0.05, n)
+    x = np.zeros((n, 3))
+    u = np.tile([1.0, 0.0, 0.0], (n, 1))
+    r = estep.transport(rng, world, {"G4_Al": M.ALUMINIUM}, x, u, T0, TCUT, KCUT, lo=(-200, -200, -200),
+                        hi=(200, 200, 200), positron=positron)
+    assert r.stopped.all() and not r.escaped.any()
+    reach = eslab.csda_range(M.AIR, T0, eslab.LENGTH_CUT_MEV, eslab.LENGTH_CUT_MEV, positron)
+    assert (reach > 5).all() and (reach < 90).all()
+    np.testing.assert_allclose(r.position[:, 0], reach, rtol=1e-12)
+    np.testing.assert_allclose(r.air, T0, rtol=0, atol=1e-12)
+    pairs = np.bincount(r.annihilation.track, minlength=n) // 2
+    assert (pairs == int(positron)).all()
+    if positron:
+        np.testing.assert_allclose(r.annihilation.position[::2, 0], reach[r.annihilation.track[::2]], rtol=1e-12)

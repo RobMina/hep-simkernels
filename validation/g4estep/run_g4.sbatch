@@ -1,9 +1,11 @@
 #!/bin/bash
 # Geant4 stage: build g4estep in the hep-simlib Geant4 11.3.2 image and run the shards of commands.txt, one per core.
 #   sbatch -A <account> -p standard -c <cores> --mem <mem> -t <time> -o <log> run_g4.sbatch RUN SIMKERNELS G4_SIF [EVENTS]
-# A pilot: EVENTS small (e.g. 20000) on one core, to measure the rate before the production shards.
+# A pilot: EVENTS small (e.g. 20000) on one core, to measure the rate before the production shards, in its own RUN
+# directory (a shard whose output exists is skipped; compare.py refuses outputs of the wrong size).
+# EVENTS defaults to criteria.json's events_per_half.
 set -euo pipefail
-W=$(readlink -f ${1:?run}); K=$(readlink -f ${2:?hep-simkernels}); G4=${3:?geant4 image}; EV=${4:-500000}
+W=$(readlink -f ${1:?run}); K=$(readlink -f ${2:?hep-simkernels}); G4=${3:?geant4 image}; EV=${4:-250000}
 NC=${SLURM_CPUS_PER_TASK:-1}
 module load apptainer
 mkdir -p $W/g4
