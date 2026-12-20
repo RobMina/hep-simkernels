@@ -112,7 +112,7 @@ def test_msc_does_not_change_the_photon_and_delta_yields():
         r = _run("G4_Al", 95.0, 0.01, n, 3, msc=msc)
         k.append(r.photons.energy.size + r.deltas.energy.size)
     assert k[1] > 300
-    assert abs(k[0] / k[1] - 1) < 0.2          # 3 sigma of the ratio
+    assert abs(k[0] / k[1] - 1) < 0.2          # about 2.4 sigma of the ratio
 
 
 def test_positron_annihilation_in_flight_rate():

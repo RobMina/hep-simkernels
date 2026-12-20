@@ -27,6 +27,8 @@ from .eloss import ME as _ME
 STEP_FRACTION = 0.2      # G4EmStandardPhysics_option4 SetStepFunction(0.2, 10 um) for e+-
 FINAL_RANGE = 0.01       # mm
 T_STOP = 1e-3            # MeV: below this the electron deposits what it has left
+FACE_TOL = 1e-12         # mm: an msc step ending this close to a face, pointing out, leaves (ehelix.to_plane starts
+                         # its search at s = 1e-12 and cannot see a face nearer than that)
 MSC_SLAB_STEPS = 10      # default max_step = length / MSC_SLAB_STEPS (accepted for callers; the GS step has no cap)
 HARD_PER_STEP = 2        # default hard_per_step (accepted for callers; not used by the GS step)
 MAX_STEPS = 100_000
@@ -275,7 +277,14 @@ def electron_slab(rng, mat, T, d, length, tcut, kcut, positron=False, msc=False,
                 npos[ig] = pgv + dsp
                 nd[ig] = np.where(sc[:, None], emsc_gs.to_frame(dpost, ndir), dpost)
                 step[ig] = sgt
-                left[ig] = outg
+                # an msc step ends inside the safety sphere, but its path can round onto (or an ulp past) a face, or
+                # end within FACE_TOL of it; pointing outward it leaves there with its angle, as a track starting on
+                # a face does (the face query cannot see a face at s = 0)
+                msl = mode == emsc_gs.MODE_MSC
+                pz, dz = npos[ig, 2], nd[ig, 2]
+                hi, lo = msl & (pz >= L - FACE_TOL) & (dz > 0), msl & (pz <= FACE_TOL) & (dz < 0)
+                npos[ig, 2] = np.where(hi, L, np.where(lo, 0.0, np.where(msl, np.clip(pz, 0.0, L), pz)))
+                left[ig] = outg | hi | lo
             if iv.size:
                 xv, dv = xl[iv], dl[iv]
                 gv = face(xv, dv, vst.z, iv)

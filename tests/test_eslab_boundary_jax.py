@@ -285,19 +285,23 @@ def test_interaction_lengths_left_carry_over_steps(mean_loss):
     np.testing.assert_allclose(np.asarray(res["path"]), np.asarray(one["path"]), rtol=1e-12)
 
 
-@pytest.mark.pr_params("False-float32")
+@pytest.mark.pr_params("True-float32")
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("field", [False, True])
-def test_msc_step_to_the_safety_does_not_exit(mean_loss, field, dtype):
-    """An msc step planned to the safety at normal incidence (t = 10 mm from mid-slab, lambda_0 = 1 mm, screening
-    1e-14: angles of about 1e-7) ends at the face at most and does not exit, also when its sampled path rounds to t
-    in float32; an exit would drop the step's angle."""
+def test_msc_step_to_the_safety_keeps_its_angle_and_leaves(mean_loss, field, dtype):
+    """An msc step planned to the safety at normal incidence (t = 10 mm from mid-slab, lambda_1 = 1e9 mm: angles of
+    about 1e-4) ends at the face at most. Its sampled path rounds to t in float32 and ends on the face, where the lane
+    leaves with its angle; in float64 it ends 4e-8 mm short and leaves on the next step. With a field the face query
+    cannot see a face at s = 0, so a lane left on the face would never leave."""
     st, B = _state(direction="z", dtype=dtype), _field(field, dtype=dtype)
-    lt = _tables(sigma1=1e-14, lna=np.log(1e-14), gs_lnl0=0.0)
-    result, _ = _step(lt, st, B=B)
-    assert not np.asarray(result["exited"]).any()
-    np.testing.assert_allclose(np.asarray(result["path"] - st["path"], float), 10.0, rtol=1e-6)
-    np.testing.assert_allclose(np.asarray(result["x"][:, 2], float), 20.0, rtol=1e-6)
+    lt = _tables(sigma1=1e-9, lna=np.log(1e-9), gs_lnl0=0.0)
+    first, _ = _step(lt, st, B=B)
+    np.testing.assert_allclose(np.asarray(first["path"] - st["path"], float), 10.0, rtol=1e-6)
+    d = np.asarray(first["d"], float)
+    assert (np.hypot(d[:, 0], d[:, 1]) > 1e-5).all()       # every lane keeps its angle
+    second, _ = _step(lt, first, B=B)
+    assert np.asarray(second["exited"]).all() and not np.asarray(second["stopped"]).any()
+    np.testing.assert_allclose(np.asarray(second["x"][:, 2], float), 20.0, rtol=1e-6)
 
 
 @pytest.mark.pr_params("True-True")

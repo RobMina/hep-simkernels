@@ -395,6 +395,15 @@ def _slab_body(key, tab, mc, I, n, dt, L, tcut, kcut, dsmax, positron, msc, anni
             xn = pv + VJ.cap_displacement(GJ.to_frame(dpost, res.displacement), jnp.where(sc, psafe, 0.0))
             dn = jnp.where(sc[:, None], GJ.to_frame(dpost, ndir), dpost)
             left = out1
+            if boundary is None:
+                # eslab: an msc step that rounds onto (or past) a face or ends within FACE_TOL of it leaves there
+                # with its angle when it points outward (the face query cannot see a face at s = 0)
+                zc = xn[:, 2]
+                hi = ms & (zc >= L - eslab.FACE_TOL) & (dn[:, 2] > 0)
+                lo = ms & (zc <= eslab.FACE_TOL) & (dn[:, 2] < 0)
+                zc = jnp.where(hi, L, jnp.where(lo, 0.0, jnp.where(ms, jnp.clip(zc, 0.0, L), zc)))
+                xn = xn.at[:, 2].set(zc.astype(xn.dtype))
+                left = out1 | hi | lo
             apply = jnp.ones(n, bool)
         elif field:
             g = hface(x, d, plan) if boundary is None else material_face(x, d, plan, live)
@@ -414,7 +423,7 @@ def _slab_body(key, tab, mc, I, n, dt, L, tcut, kcut, dsmax, positron, msc, anni
             onv = live & vi
             vst = VJ.true_length(tab, vst, geo, phys, tcut, positron)
             dv, disp = VJ.sample_scattering(ks[20], tab, vst, dpost, tcut, positron, onv)
-            xv = pv + VJ.cap_displacement(disp, psafe)
+            xv = pv + VJ.cap_displacement(disp, jnp.where(out1, 0.0, psafe))
             xn = jnp.where(vi[:, None], xv, xn)
             dn = jnp.where(vi[:, None], dv, dn)
             step = jnp.where(vi, vst["t"], step)
@@ -761,7 +770,8 @@ def lane_step_photons(key, lt, mi, st, B=None, positron=False, msc=True, annihil
     This does not record annihilation photons or delta cascades, propagate a shower, or report flux at an exit.
 
     Optional keyword-only boundary(x, d, p, q, B, smax) replaces the step's axial face query with the earliest
-    complete material exit in [0, smax], or inf. safety(x) replaces the planar isotropic safety (the msc step
+    complete material exit in [0, smax], or inf; a lane on a face pointing out of the material gets 0 (an msc step
+    can end on a face when its path rounds to the safety). safety(x) replaces the planar isotropic safety (the msc step
     limit, the GS skin and trapping test, and the displacement cap); both hooks
     must be supplied together. Hooks are deterministic, vectorized and JAX-traceable. B is None for straight
     legs, p is the leg momentum and q is +/-1. Inactive/completed legs receive zero proposed paths.
