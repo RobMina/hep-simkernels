@@ -352,18 +352,19 @@ def first_boundary(lengths, m1s, m2s, cl, eps=BOUNDARY_EPS):
 
 
 def start_range(lengths, m1s, rng, eps, xp=np):
-    """(r, known) [N]: the residual range [mm] in the material where a chord starts, for the RANGE_STEP arc limit
-    (Geant4 limits a step by the range in the step's own volume), from the chord's column (lengths, m1s [N, M], as
-    first_boundary's) and each material's range rng [N, M]: the material whose stretch, taken as one, starts within eps
-    of the chord start (known True; several: the shortest range); where none does but the chord has material (a
-    material in more than one stretch), the shortest range of the chord's materials (known False); inf on a chord
-    with no material (the ambient: no limit). An arc ended on the first boundary (BOUNDARY_ARCS) holds one material."""
-    has = lengths > 0
+    """(r, start) [N], [N, M]: the residual range [mm] in the material where a chord starts, for the RANGE_STEP arc
+    limit (Geant4 limits a step by the range in the step's own volume), from the chord's column (lengths, m1s [N, M],
+    as first_boundary's) and each material's range rng [N, M], with eps [N] first_boundary's tolerance. Materials of at
+    most eps on the chord are left out (the slivers a chord ended or started on a boundary keeps from rounding). start
+    marks the material whose stretch, taken as one, starts within eps of the chord start; r is its range (several: the
+    shortest); where none does but the chord has material (a material in more than one stretch), the shortest range of
+    the chord's materials; inf on a chord with no material (the ambient: no limit). An arc ended on the first boundary
+    (BOUNDARY_ARCS) holds one material."""
+    has = lengths > eps[:, None]
     c = m1s / xp.where(has, lengths, 1.0)
     start = has & (c - lengths / 2 <= eps[:, None])
-    known = start.any(axis=1)
-    pick = xp.where(known[:, None], start, has)
-    return xp.where(pick, rng, xp.inf).min(axis=1), known
+    pick = xp.where(start.any(axis=1)[:, None], start, has)
+    return xp.where(pick, rng, xp.inf).min(axis=1), start
 
 
 def _set_column(col, sub, idx, n):

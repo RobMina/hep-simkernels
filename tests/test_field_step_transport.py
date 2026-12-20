@@ -761,6 +761,8 @@ START_RANGE_ROWS = (    # (materials' stretches on a 10 mm chord [FE, VT], start
     ([[(2.5, 4)], []], 1.0, False),                          # starts in the ambient: the chord's material
     ([[(0, 2), (5, 7)], [(2, 5)]], 1.0, False),              # not one stretch: the shortest of the chord's ranges
     ([[], []], np.inf, False),                               # ambient only: no limit
+    ([[(0, 0.004)], [(0.004, 10)]], 5.0, True),              # a sliver within BOUNDARY_EPS of the start is left out
+    ([[(9.996, 10)], []], np.inf, False),                    # as is one at the end of an ambient chord
 )
 
 
@@ -773,18 +775,19 @@ def _start_range_args(dtype=float):
 def test_start_range():
     """The range of the material where a chord starts (the RANGE_STEP arc limit): the start material's even where
     another material on the chord has a shorter range, the chord's shortest where the start is not one material's
-    stretch, none in the ambient; NumPy and the device in float32 and float64."""
-    r, known = T.start_range(*_start_range_args())
+    stretch, none in the ambient, rounding slivers left out; NumPy and the device in float32 and float64."""
+    r, start = T.start_range(*_start_range_args())
     np.testing.assert_array_equal(r, [row[1] for row in START_RANGE_ROWS])
+    known = start.any(axis=1)
     assert list(known) == [row[2] for row in START_RANGE_ROWS]
     pytest.importorskip("jax")
     import jax.numpy as jnp
     for dt in (np.float32, np.float64):
         if dt is np.float64 and not jnp.zeros(1, dt).dtype == np.float64:
             continue
-        rg, kg = T.start_range(*(jnp.asarray(v, dt) for v in _start_range_args(dt)), jnp)
+        rg, sg = T.start_range(*(jnp.asarray(v, dt) for v in _start_range_args(dt)), jnp)
         np.testing.assert_array_equal(np.asarray(rg, float), r)
-        assert list(np.asarray(kg)) == list(known)
+        np.testing.assert_array_equal(np.asarray(sg), start)
 
 
 def _gap_case(n=64):
@@ -818,7 +821,8 @@ def test_range_step_limit_from_the_start_material():
 
 def test_device_range_step_limit_from_the_start_material():
     """The device twin of test_range_step_limit_from_the_start_material: full substep arcs in the gap, the stops,
-    and a segment buffer of 200 is enough."""
+    a segment buffer of 200 is enough, and the arcs are NumPy's (the gap's slivers at the plate face are left out
+    in both)."""
     pytest.importorskip("jax")
     from hepsimkernels import transport_jax as TJ
     ps, pieces, lo, hi, o, d, p = _gap_case()

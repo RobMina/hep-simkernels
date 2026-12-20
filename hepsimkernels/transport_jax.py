@@ -618,14 +618,14 @@ class StepTransport:
                 h, out, cd, L, m0, m1, m2 = lax.cond(jnp.any(redo), again, lambda a: a, (h, out, cd, L, m0, m1, m2))
             if M:                                           # short arcs near the end of the range (RANGE_STEP), from
                 rj = jnp.stack([csda_range(tg[j], rg[j], pin) for j in range(M)], axis=1)   # the start material's range
-                r0, known = T.start_range(m0, m1, rj, T.BOUNDARY_EPS + 8 * jnp.finfo(pos.dtype).eps
-                                          * jnp.abs(pos).max(axis=1), jnp)
+                eps0 = T.BOUNDARY_EPS + 8 * jnp.finfo(pos.dtype).eps * jnp.abs(pos).max(axis=1)
+                r0, start = T.start_range(m0, m1, rj, eps0, jnp)
                 lim = range_step_limit(r0)
                 sh = act & (lim < h)
 
                 def shorten(args):
-                    # the shorter arc is the start of the chord: one that holds only its start material keeps it, its
-                    # column follows from the new length; any other chord is queried again
+                    # the shorter arc is the start of the chord: one that holds only its start material (slivers of at
+                    # most eps aside) keeps it, its column follows from the new length; any other chord is queried again
                     h, out, cd, L, m0, m1, m2 = args
                     h = jnp.where(sh, lim, h)
                     xe = EJ.helix(pos, dirn, pin, q, B, h)[0]
@@ -633,9 +633,8 @@ class StepTransport:
                     out = jnp.where(sh, outside(xe), out)
                     cd = jnp.where(sh[:, None], cdn, cd)
                     L = jnp.where(sh, jnp.where(act, cln, 0.), L)
-                    has = m0 > 0
-                    one = known & (has.sum(axis=1) == 1)
-                    oh = has.astype(m0.dtype)
+                    one = start.any(axis=1) & ((m0 > eps0[:, None]).sum(axis=1) == 1)
+                    oh = start.astype(m0.dtype)
                     d2 = (sh & one)[:, None]
                     m0, m1, m2 = (jnp.where(d2, oh * (L ** k / k)[:, None], m) for k, m in ((1, m0), (2, m1), (3, m2)))
                     multi = sh & ~one
