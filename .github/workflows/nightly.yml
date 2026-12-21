@@ -47,7 +47,7 @@ jobs:
           PINS: ${{ matrix.pins }}
           SIMLIB: ${{ matrix.simlib }}
         run: |
-          ref=b5868350f789f49dfc174110e72d55a40758de67   # the pin of ci.yml: move both together
+          ref=f6336ca7517cac6431373055fe3433d0506d1113   # the pin of ci.yml: move both together
           [ "$SIMLIB" = main ] && ref=main
           if [ -n "$PINS" ]; then
             python -m pip install -r "$PINS" pytest-xdist==3.9.0
