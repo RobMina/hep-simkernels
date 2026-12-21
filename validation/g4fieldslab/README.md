@@ -142,7 +142,31 @@ python validation/g4fieldslab/analyze.py --combine WORK/out/*.json --output-dir 
 
 ## Result
 
-Amendments 5 and 6 (mixed scheme, boundary-aligned arcs, amendment-4 captures): pending.
+### Amendment 9 (current kernel)
+
+Amendment 9 analysis on the amendment-4 captures (2 x 100k Geant4 muons per case, 12 cases), kernels with the mixed
+scattering scheme under the WentzelVI law, boundary-aligned arcs and the range arc limit from the start material's
+range (amendments 5, 6 and 9; the transport's defaults) (`record_float64.json`, `record_float32.json`, summary
+statistics; no earlier record reused). Amendments 5 to 8 produced no complete record. **The null and NumPy arms pass;
+both device arms fail on one test, the layers reached in B1:**
+
+| Arm | Tests | Failing (Bonferroni p < 1e-3) | Bonferroni min p | Verdict |
+|---|---|---|---|---|
+| null (Geant4 B vs A) | 114 | 0 | 1 | pass |
+| NumPy float64 | 114 | 0 | 0.010 | pass |
+| device float64 | 114 | 1 (B1 layers) | 2e-7 | fail |
+| device float32 | 114 | 1 (B1 layers) | 9e-7 | fail |
+| parity (`field=None`, `corrections=False` vs main), NumPy and device, both floats | 16 sets each | bit-identical | | pass |
+| vacuum vs `ehelix.propagate` (uniform, tms3) | q99 8e-12 mm (NumPy), 1.5e-11 mm (device float64), 0.072 mm (device float32) | | | pass |
+| device vs NumPy, every case | stopped fraction, mean stop depth, mean deflection | | | pass |
+
+B1 (mu- at 500 MeV/c, stopping after about 246 mm of iron): the kernel muons stop deeper than Geant4's, by +0.10 %
+(device) and +0.07 % (NumPy) of the stop z; the mean number of layers reached is +0.13 to +0.14 % (device) and
++0.10 % (NumPy) high, with widths within 0.2 %. The layer count is a step function of the depth, so a shift of this
+size moves muons across a plate's face and the chi2 on the 200k device sample fails (raw p 2e-9 and 7e-9; the 100k
+NumPy sample gives raw p 1e-3). The next lowest, both passing the Bonferroni threshold (raw p 9e-6), are the B1
+stop z on the device (raw p 8e-5 and 3e-5) and the B2 last-plane angle in float32 (raw p 8e-5, width +0.8 %). The
+declared expected failures (exit and last-plane x and y) pass in every arm.
 
 ### Amendment 4 (superseded kernel; failed)
 
