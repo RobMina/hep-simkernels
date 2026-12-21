@@ -366,7 +366,9 @@ def compare(ref: dict, arm: dict, sign: float, stack: bool, nbins: int) -> dict:
         for k in ("thx", "thy"):
             dists[f"last_{k}"] = (ref[f"last_{k}"][rl], arm[f"last_{k}"][al])
     for k, (r, a) in dists.items():
-        if r.size >= MIN_REF and a.size > 0:
+        if r.size >= MIN_REF and a.size == 0:        # the reference has the observable, the kernel none: a failure
+            out[k] = {"chi2": None, "ndf": None, "p": 0.0, "n": [int(r.size), 0], "note": "no kernel entries"}
+        elif r.size >= MIN_REF:
             t = chi2_test(r, a, edges_from(r, nbins))
             if t is not None:
                 out[k] = t
@@ -482,6 +484,36 @@ def device_vs_numpy(cases: dict, dev: str, crit: dict) -> dict:
     return {"cases": rows, "pass": bool(ok and rows)}
 
 
+PARITY_MAIN = "3a70890"     # criteria.json deterministic_checks.parity: field=None against main at this commit
+
+
+def check_complete(camp: dict, cases: dict, checks: dict, crit: dict) -> None:
+    """Refuse a record set that is not the whole campaign: every case with the null, NumPy and both device arms, each
+    kernel arm on min(criteria events, Geant4 A+B) muons, the parity sets of NumPy and both device floats, and the
+    vacuum runs of NumPy and both device floats in both fields."""
+    if not camp:
+        raise SystemExit("no campaign in the records")
+    ev = crit["kernels"]["events"]
+    missing = []
+    for c in camp["cases"]:
+        name = c["case"]
+        got = cases.get(name, {"arms": {}, "summary": {}})
+        for arm in ("null", "numpy", "device_float64", "device_float32"):
+            if arm not in got["arms"]:
+                missing.append(f"{name}/{arm}")
+            elif arm != "null":
+                n = got["summary"].get(arm, {}).get("n")
+                want = min(ev["numpy" if arm == "numpy" else "device"], got["summary"]["geant4"]["n"])
+                if n != want:
+                    raise SystemExit(f"{name}/{arm}: {n} kernel muons, the criteria need {want}")
+    need = ["parity/numpy_float64", "parity/device_float64", "parity/device_float32"]
+    need += [f"vacuum/{f}/{k}" for f in ("uniform", "tms3") for k in ("numpy_float64", "device_float64",
+                                                                       "device_float32")]
+    missing += [k for k in need if k not in checks]
+    if missing:
+        raise SystemExit("incomplete records: missing " + ", ".join(missing))
+
+
 def combine(paths, crit_bytes, out_dir: Path) -> int:
     crit = json.loads(crit_bytes)
     sha = hashlib.sha256(crit_bytes).hexdigest()
@@ -507,13 +539,24 @@ def combine(paths, crit_bytes, out_dir: Path) -> int:
             reused.add(r["criteria_sha256"])
         camp = camp or r.get("campaign")
         timing.update(r.get("timing_s", {}))
+        dupc = set(checks) & set(r.get("checks", {}))
+        if dupc:
+            raise SystemExit(f"{p}: checks {sorted(dupc)} already given by another record")
         checks.update(r.get("checks", {}))
         meta.update(r.get("meta", {}))
         for name, c in r.get("cases", {}).items():
             m = cases.setdefault(name, {k: v for k, v in c.items() if k not in ("arms", "summary")}
                                  | {"arms": {}, "summary": {}})
+            dup = set(m["arms"]) & set(c["arms"])
+            if dup:
+                raise SystemExit(f"{p}: {name} {sorted(dup)} already given by another record")
             m["arms"].update(c["arms"])
             m["summary"].update(c["summary"])
+    check_complete(camp, cases, checks, crit)
+    for k, v in checks.items():                      # parity is declared against one main commit, corrections off
+        if k.startswith("parity/"):
+            v["pass"] = bool(v["pass"] and str(v.get("main_rev", "")).startswith(PARITY_MAIN)
+                             and v.get("branch_corrections_off") is True)
     rc = 0
     for dt in ("float64", "float32"):
         dev = f"device_{dt}"

@@ -291,9 +291,13 @@ class StepTransport:
     msc_width: as transport.step_transport's (default: transport.DELTA_CUT, the tail and the displacement on, the
     mixed scheme), with the same arc limit near the end of the range (transport.RANGE_STEP, from the range in the
     material where the arc starts: transport.start_range). run() then needs the charge of every track. One segment
-    per arc (its chord's direction, its path length); arcs end on material boundaries (transport.BOUNDARY_ARCS).
-    seg_cap defaults from the box diagonal over the substep plus transport.range_step_arcs and three per piece (the
-    boundary cuts), capped at max_iter x ceil(step / substep) + 1.
+    per arc (its chord's direction, its path length); arcs end on material boundaries (transport.BOUNDARY_ARCS), with
+    at most two cut passes per arc (NumPy: transport.BOUNDARY_ITER; a material in three or more stretches on one chord
+    can be cut differently), and a cut or range-shortened chord that holds one material takes its column from its
+    length instead of a new query (NumPy queries it, so the sliver a curved arc's end carries past a face is charged
+    to the next material there and to the previous one here). seg_cap defaults from the box diagonal over the
+    substep plus transport.range_step_arcs and three per piece (the boundary cuts; with a navigator the pieces are not
+    known: pass seg_cap), capped at max_iter x ceil(step / substep) + 1.
     The buffers are batch_size x seg_cap per column: a +-5 m box at the 10 mm substep gives ~2300 segments, ~1.4 GB of
     float64 buffers at batch_size 8192, so a large box takes a smaller batch_size or an explicit seg_cap.
 

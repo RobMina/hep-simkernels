@@ -825,8 +825,8 @@ def test_range_step_limit_from_the_start_material():
 
 def test_device_range_step_limit_from_the_start_material():
     """The device twin of test_range_step_limit_from_the_start_material: full substep arcs in the gap, the stops,
-    a segment buffer of 200 is enough, and the arcs are NumPy's (the gap's slivers at the plate face are left out
-    in both)."""
+    a segment buffer of 200 is enough, and the segment count is NumPy's within 5 % (the gap's slivers at the plate
+    face are left out in both)."""
     pytest.importorskip("jax")
     from hepsimkernels import transport_jax as TJ
     ps, pieces, lo, hi, o, d, p = _gap_case()
@@ -973,6 +973,27 @@ def test_device_slab_loss_with_a_delta_cut():
     full = np.asarray(TJ.slab_loss(jax.random.PRNGKey(6), c, p, np.full(n, L)))
     np.testing.assert_array_equal(full, np.asarray(TJ.slab_loss(jax.random.PRNGKey(6), c, p, np.full(n, L),
                                                                 tcut=1e9)))
+
+
+@pytest.mark.parametrize("charge", [-1.0, 1.0])
+def test_device_slab_loss_near_the_end_of_the_range(charge):
+    """The device slab loss against NumPy where the stop depth is set: 90-250 MeV/c in iron, below and above where
+    T_max falls under the 0.955 MeV delta cut, with the dE/dx corrections and the muon's charge (the field
+    transport's configuration): the mean loss within 4 sigma and the width within 6 %."""
+    pytest.importorskip("jax")
+    import jax
+    from hepsimkernels import eloss_jax as EJX, mucorr_jax as MC, transport_jax as TJ
+    n, L = 40000, 2.0
+    c, plan = EJX.consts(FE), MC.plan(FE)
+    for P in (90.0, 150.0, 250.0):
+        p = np.full(n, P)
+        ref = T.slab_loss(np.random.default_rng(7), FE, p, np.full(n, L), radiative=False, tcut=0.955,
+                          corrections=True, charge=charge)
+        got = np.asarray(TJ.slab_loss(jax.random.PRNGKey(7), c, p, np.full(n, L), tcut=0.955, corr=plan,
+                                      charge=charge), float)
+        assert abs(got.mean() - ref.mean()) < 4 * np.hypot(got.std(), ref.std()) / np.sqrt(n), (P, got.mean(),
+                                                                                                 ref.mean())
+        assert got.std() == pytest.approx(ref.std(), rel=0.06), P
 
 
 def test_new_nist_materials():
