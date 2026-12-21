@@ -16,9 +16,11 @@
 # nightly: float32 subprocess checks (the float64 device checks of the same module stay per PR); extra energies,
 # materials or dtypes of a check whose default case stays per PR; the longest checks of optional levers (grid versus
 # dense steps, interpreted kernels, batch independence, reproducibility); the slabcompare tool runs; the
-# variance-reduction photonuclear switch and family weights; and the field transport's checks of its non-default
-# scattering schemes (Lynch-Dahl tail and displacement switch, the msc_width options) and of the mixed scheme's
-# independence of the arc split (its law and the default transport stay per PR).
+# variance-reduction photonuclear switch and family weights; the longest estep checks (the vacuum-gap closure
+# variants, two geometry checks and the side-face pull-back; the closure with air, e- and e+, stays per PR); and the
+# field transport's checks of its non-default scattering schemes (Lynch-Dahl tail and displacement switch, the
+# msc_width options) and of the mixed scheme's independence of the arc split (its law and the default transport stay
+# per PR).
 nightly tests/test_cosmicmu.py::test_float32_device
 nightly tests/test_csg.py::test_device_float32
 nightly tests/test_csg_nested.py::test_device_float32
@@ -29,6 +31,11 @@ nightly tests/test_ebrem_rel_jax.py::test_jax_dcs_loss_and_xsec_match_numpy[G4_W
 nightly tests/test_eloss_length.py::test_device_electron_length_loss_follows_numpy[float32]
 nightly tests/test_eloss_length.py::test_sample_loss_rounds_paired_with_sample_loss[float32]
 nightly tests/test_emsc.py::test_mean_cosine_follows_lewis
+nightly tests/test_estep.py::test_energy_closes_and_polylines_cross_the_gap
+nightly tests/test_estep.py::test_oblique_track_does_not_jump_a_thin_neighbour
+nightly tests/test_estep.py::test_positron_energy_closes_with_annihilation_apart
+nightly tests/test_estep.py::test_stepped_slab_matches_one_slab_crossing
+nightly tests/test_estep.py::test_step_drifting_out_through_a_side_face_is_pulled_back_into_the_thin_neighbour
 nightly tests/test_field_step_transport.py::test_device_field_float32
 nightly tests/test_field_step_transport.py::test_device_field_is_reproducible_and_fails_closed
 nightly tests/test_field_step_transport.py::test_device_range_step_limit_from_the_start_material
