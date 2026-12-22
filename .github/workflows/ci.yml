@@ -85,7 +85,7 @@ jobs:
           restore-keys: |
             jax-${{ matrix.cache }}-${{ steps.cpu.outputs.id }}-${{ hashFiles(matrix.pins) }}-
       - name: Test
-        run: python -m pytest -q -p no:cacheprovider -n 4 --dist worksteal --durations=25 ${{ matrix.args }}
+        run: python -m pytest -q -p no:cacheprovider -n 4 --dist worksteal --durations=100 ${{ matrix.args }}
       - name: Save the JAX compilation cache (main only)
         if: always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/cache/save@v4
