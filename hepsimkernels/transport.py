@@ -611,7 +611,7 @@ def slab_loss(rng, mat, p, length, radiative=True, tcut=1e9, corrections=False, 
     range_mean (default False, the original rule; the field transport turns it on): each slice's mean loss by
     Geant4's rule (mean_loss_rule: from the range table of the muon's charge when dE/dx x slice exceeds
     LIN_LOSS_LIMIT of T), the delta rays above the cut at the slice-start rate and the restricted Urban loss around
-    the rest of that mean (eloss.fluctuate), so the slice's total mean is the rule's. Without it each slice's mean is
+    the rest of that mean (eloss.sample_loss mean=), so the slice's total mean is the rule's. Without it each slice's mean is
     dE/dx at the slice start x the slice.
 
     Each slice loses at most ~SLICE_FRAC of the current kinetic energy (mean); fluctuations are sampled per slice.
@@ -650,8 +650,7 @@ def slab_loss(rng, mat, p, length, radiative=True, tcut=1e9, corrections=False, 
         if range_mean:                                    # Geant4's mean; the deltas above the cut keep theirs
             mean_r = (mean_loss_rule(mat, pg, step, dedx, corrections, None if q is None else q[go])
                       - (dedx - dedx_r) * step)
-            _, beta2, _, gam, tmax = eloss.kinematics(pg)
-            dl = eloss.fluctuate(rng, mat, mean_r, step, np.minimum(tcut if cut else 1e9, tmax), tmax, beta2, gam)
+            dl = eloss.sample_loss(rng, mat, pg, step, tcut if cut else 1e9, mean=mean_r)
         else:
             mean_r = dedx_r * step
             dl = eloss.sample_loss(rng, mat, pg, step, tcut if cut else 1e9, **kw)

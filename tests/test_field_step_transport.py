@@ -935,9 +935,10 @@ def test_charge_reaches_the_field_transport_loss(monkeypatch):
     lo, hi = box(L)
     o, d, p = gun(n, P)
     kw = dict(field=[0, 0, 0.0], ambient=None, delta_cut=1e9, tail=False, radiative=False)
-    with monkeypatch.context() as mp:                 # mean loss per slice
-        mp.setattr(eloss, "sample_loss", lambda rng, mat, pp, ln, tc, mass=eloss.MMU, corrections=False, charge=None:
-                   eloss.dedx_restricted(mat, pp, tc, mass, corrections, charge) * ln)
+    with monkeypatch.context() as mp:                 # mean loss per slice (the field transport passes the slice mean)
+        mp.setattr(eloss, "sample_loss", lambda rng, mat, pp, ln, tc, mass=eloss.MMU, corrections=False, charge=None,
+                   mean=None: eloss.dedx_restricted(mat, pp, tc, mass, corrections, charge) * ln if mean is None
+                   else mean)
         end = {q: T.step_transport(np.random.default_rng(4), column_of(ps), {FE.name: FE}, o, d, p, lo, hi, charge=q,
                                    **kw)[2] for q in (-1.0, 1.0)}
         off = {q: T.step_transport(np.random.default_rng(4), column_of(ps), {FE.name: FE}, o, d, p, lo, hi, charge=q,
