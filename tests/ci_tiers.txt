@@ -163,6 +163,7 @@ current tests/test_emsc_jax.py::test_tables_match_the_reference
 current tests/test_emshower_jax.py::*
 current tests/test_field_step_transport.py::test_device_has_the_numpy_distributions
 current tests/test_field_step_transport.py::test_device_slab_loss_near_the_end_of_the_range
+current tests/test_field_step_transport.py::test_device_slab_loss_keeps_the_mean_by_geant4s_rule
 current tests/test_field_toroidal.py::*
 current tests/test_gradients.py::*
 current tests/test_helix_helpers.py::*

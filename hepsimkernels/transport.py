@@ -568,9 +568,31 @@ N_SLICES_MAX = 200
 SLICE_FRAC = 0.05   # max fractional kinetic-energy loss per slice
 TK_STOP = 1.0       # MeV: kinetic energy below which a muon is stopped (the remainder is deposited)
 MAX_SLICES_PER_SLAB = 4   # slices for a muon with > 3x the energy the remaining slab takes (flat dE/dx regime)
+LIN_LOSS_LIMIT = 0.01   # Geant4's linLossLimit: a slice losing more of T on dE/dx takes its mean from the range table
 
 
-def slab_loss(rng, mat, p, length, radiative=True, tcut=1e9, corrections=False, charge=None):
+def mean_loss_rule(mat, p, step, dedx, corrections=False, charge=None):
+    """Mean energy loss [MeV] over `step` [mm] by Geant4's rule (G4VEnergyLossProcess::AlongStepDoIt): dE/dx x step
+    (dedx [MeV/mm] at the step's start, the full mean) while that is at most LIN_LOSS_LIMIT of the kinetic energy T,
+    otherwise T - T(R(T) - step) from the CSDA table (range_table) of the muon's charge, the whole T when the step
+    reaches the range. dE/dx x step alone misses how dE/dx changes along the step: too little loss below minimum
+    ionisation, where it rises as the muon slows, too much above."""
+    p = np.asarray(p, float)
+    step = np.asarray(step, float) * np.ones_like(p)
+    tk = np.sqrt(p ** 2 + eloss.MMU ** 2) - eloss.MMU
+    out = np.asarray(dedx, float) * step
+    lng = out > LIN_LOSS_LIMIT * tk
+    if lng.any():
+        qs = np.zeros_like(p) if charge is None else np.sign(np.broadcast_to(np.asarray(charge, float), p.shape))
+        for s in np.unique(qs[lng]):
+            k = lng & (qs == s)
+            tg, rg = range_table(mat, corrections, None if s == 0 else float(s))
+            r = np.interp(tk[k], tg, rg) - step[k]
+            out[k] = tk[k] - np.where(r > 0, np.interp(np.maximum(r, 0.0), rg, tg), 0.0)
+    return out
+
+
+def slab_loss(rng, mat, p, length, radiative=True, tcut=1e9, corrections=False, charge=None, range_mean=False):
     """Energy loss [MeV] through `length` [mm] of `mat`, integrated in slices so dE/dx follows the slowing muon.
 
     tcut [MeV] (default 1e9: no cut, the Urban sampler over the whole delta spectrum, the original behaviour and
@@ -585,6 +607,12 @@ def slab_loss(rng, mat, p, length, radiative=True, tcut=1e9, corrections=False, 
     corrections (default False here; step_transport turns them on, CORRECTIONS): the G4MuBetheBlochModel corrections
     of the mean dE/dx and the delta spectrum (eloss corrections=, mucorr); charge (None, scalar or per lane, units of
     e) for their charge-odd terms (None: left out).
+
+    range_mean (default False, the original rule; the field transport turns it on): each slice's mean loss by
+    Geant4's rule (mean_loss_rule: from the range table of the muon's charge when dE/dx x slice exceeds
+    LIN_LOSS_LIMIT of T), the delta rays above the cut at the slice-start rate and the restricted Urban loss around
+    the rest of that mean (eloss.fluctuate), so the slice's total mean is the rule's. Without it each slice's mean is
+    dE/dx at the slice start x the slice.
 
     Each slice loses at most ~SLICE_FRAC of the current kinetic energy (mean); fluctuations are sampled per slice.
     Range-out follows the mean range (CSDA), not a single fluctuation: if a slice's sampled loss would exceed the
@@ -619,8 +647,15 @@ def slab_loss(rng, mat, p, length, radiative=True, tcut=1e9, corrections=False, 
         step = np.minimum(left[go], np.maximum(step, SLICE_FRAC * tk / dedx))
         last = np.flatnonzero(go)
         step = np.where(left[go] <= step * 1.0001, left[go], step)
-        dl = eloss.sample_loss(rng, mat, pg, step, tcut if cut else 1e9, **kw)
-        dl = np.where(dl >= tk, dedx_r * step, dl)        # tail sample beyond the remaining energy: mean instead
+        if range_mean:                                    # Geant4's mean; the deltas above the cut keep theirs
+            mean_r = (mean_loss_rule(mat, pg, step, dedx, corrections, None if q is None else q[go])
+                      - (dedx - dedx_r) * step)
+            _, beta2, _, gam, tmax = eloss.kinematics(pg)
+            dl = eloss.fluctuate(rng, mat, mean_r, step, np.minimum(tcut if cut else 1e9, tmax), tmax, beta2, gam)
+        else:
+            mean_r = dedx_r * step
+            dl = eloss.sample_loss(rng, mat, pg, step, tcut if cut else 1e9, **kw)
+        dl = np.where(dl >= tk, mean_r, dl)               # tail sample beyond the remaining energy: mean instead
         if cut:                                           # delta rays above the cut, one by one
             idx, td = eloss.sample_deltas(rng, mat, pg, step, tcut, corrections=corrections)
             dl = dl + np.bincount(idx, td, minlength=len(pg))
@@ -784,18 +819,20 @@ RANGE_NEAR = 0.3         # mean loss above this fraction of the kinetic energy: 
 _RANGE_TABLES = {}
 
 
-def range_table(mat, corrections=False):
-    """(T [MeV], CSDA range [mm]) of a muon in `mat` from the full mean restricted dE/dx (cached per material name and
-    corrections; with corrections the charge-even G4MuBetheBlochModel corrections, mucorr: the table serves both
-    charges).
+def range_table(mat, corrections=False, charge=None):
+    """(T [MeV], CSDA range [mm]) of a muon in `mat` from the full mean restricted dE/dx (cached per material name,
+    corrections and charge; with corrections the G4MuBetheBlochModel corrections, mucorr: charge None the charge-even
+    terms only, a table that serves both charges; charge -1 or +1 with the charge-odd terms of that sign, as Geant4's
+    tables per particle).
 
     Bethe is not valid below ~1 MeV (it turns negative near 1 MeV/c): the table starts at 15 MeV/c with the residual
     range there T0 / (2 dE/dx(T0)) (dE/dx keeps rising below), and R is linear to 0 at T = 0."""
-    key = (getattr(mat, "name", id(mat)), bool(corrections))
+    q = None if charge is None or not corrections else float(np.sign(charge))
+    key = (getattr(mat, "name", id(mat)), bool(corrections), q)
     if key not in _RANGE_TABLES:
         pg = np.geomspace(15.0, 1e6, 4000)
         tg = np.sqrt(pg ** 2 + eloss.MMU ** 2) - eloss.MMU
-        inv = 1.0 / eloss.dedx_restricted(mat, pg, 1e9, corrections=bool(corrections))
+        inv = 1.0 / eloss.dedx_restricted(mat, pg, 1e9, corrections=bool(corrections), charge=q)
         rg = 0.5 * tg[0] * inv[0] + np.r_[0.0, np.cumsum(0.5 * (inv[1:] + inv[:-1]) * np.diff(tg))]
         _RANGE_TABLES[key] = (np.r_[0.0, tg], np.r_[0.0, rg])
     return _RANGE_TABLES[key]
@@ -1145,8 +1182,8 @@ def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, ra
       1. the arc with the entry |p|; an arc that leaves the box is cut where it does (EXIT_BISECTIONS bisections);
       2. the material along the arc's chord (`column`; the chord is shorter than the arc by (k h)^2 / 24, k the
          curvature): straggled loss per material in name order with the range-out rules of the straight transport
-         (slab_loss at the material's delta cut, the straggled CSDA range above RANGE_NEAR, a stop at the straggled
-         range past the material's entry); `ambient` (None = vacuum) gives the mean loss of the rest of the chord at the current |p|, no
+         (slab_loss at the material's delta cut with Geant4's mean rule per slice, range_mean; the straggled CSDA
+         range above RANGE_NEAR, a stop at the straggled range past the material's entry); `ambient` (None = vacuum) gives the mean loss of the rest of the chord at the current |p|, no
          scattering;
       3. the arc again with the log mean of the entry and exit |p| (_log_mean: the bending of a linear fall of |p|
          along the arc), cut at the stop point for a range-out (bending with the log mean of p_in and
@@ -1263,7 +1300,7 @@ def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, ra
             tk0 = np.sqrt(pc[t] ** 2 + eloss.MMU ** 2) - eloss.MMU
             mat = mats[m]
             loss = slab_loss(rng, mat, pc[t], ln[hit], radiative=radiative, tcut=cuts[m], corrections=corrections,
-                             charge=q[t])
+                             charge=q[t], range_mean=True)
             rl = range_loss(mat, pc[t], ln[hit], corrections=corrections)
             near = np.flatnonzero(rl > RANGE_NEAR * tk0)
             g = np.zeros(len(t))

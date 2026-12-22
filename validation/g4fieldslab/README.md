@@ -124,6 +124,16 @@ boundary, then is limited by the range in the material where it starts (`transpo
 the device kernel. No earlier record is reused: every arm of every case and the parity and vacuum checks are rerun,
 and the amendment-7 reuse is withdrawn (`revokes_reuse`, read by `--combine`).
 
+Amendment 10 (2026-12-21, before any rerun under it): the amendment-9 records failed both device arms on B1 alone.
+Diagnostics (not records) found no device rule that moves the B1 depth, and the NumPy arm fails B1 too at the device
+arm's 199877 muons: both kernels stop 0.06-0.10 % deeper than Geant4 there, with a path 0.16-0.24 % longer than
+Geant4's track length. The kernel dE/dx equals Geant4's, but `slab_loss` took each slice's mean as dE/dx at the slice
+start times a slice of at least 5 % of the kinetic energy, which misses the integrated dE/dx (10 mm of iron: -0.5 % at
+200 MeV/c, +0.07 % at 500 MeV/c). The field transport now takes each slice's mean by Geant4's rule
+(`transport.mean_loss_rule`): dE/dx times the slice up to 1 % of the kinetic energy, the range table of the muon's
+charge beyond. With 1 % slices instead, the NumPy arm passed every B1 and B3 test. The straight transport is
+unchanged. No earlier record is reused.
+
 Expected failures (stated 2026-12-17, after the analysis stage was submitted and before its records were combined;
 the model decision was taken on 2026-12-16): the exit x and y and the last-plane x and y of the kernel arms. Geant4's
 WentzelVI takes about one multiple-scattering step through a slab, and its exit spread, with lateral displacement
@@ -142,7 +152,11 @@ python validation/g4fieldslab/analyze.py --combine WORK/out/*.json --output-dir 
 
 ## Result
 
-### Amendment 9 (current kernel)
+### Amendment 10 (current kernel)
+
+Pending: the rerun under amendment 10 has not run.
+
+### Amendment 9 (superseded kernel; device arms failed on B1)
 
 Amendment 9 analysis on the amendment-4 captures (2 x 100k Geant4 muons per case, 12 cases), kernels with the mixed
 scattering scheme under the WentzelVI law, boundary-aligned arcs and the range arc limit from the start material's
@@ -167,6 +181,9 @@ size moves muons across a plate's face and the chi2 on the 200k device sample fa
 NumPy sample gives raw p 1e-3). The next lowest, both passing the Bonferroni threshold (raw p 9e-6), are the B1
 stop z on the device (raw p 8e-5 and 3e-5) and the B2 last-plane angle in float32 (raw p 8e-5, width +0.8 %). The
 declared expected failures (exit and last-plane x and y) pass in every arm.
+
+The cause, a slice-mean error both kernels share, is under amendment 10. These records stay in
+`record_float64.json` and `record_float32.json` until the amendment-10 rerun replaces them.
 
 ### Amendment 4 (superseded kernel; failed)
 

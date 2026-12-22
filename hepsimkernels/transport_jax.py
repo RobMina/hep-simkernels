@@ -63,8 +63,36 @@ def p_after(p, loss):
     return jnp.sqrt(jnp.maximum((jnp.maximum(tk, 0.) + eloss.MMU) ** 2 - eloss.MMU ** 2, 0.))
 
 
+def charge_tables(mat, corrections):
+    """The range tables mean_loss_rule reads on the device for `mat`: (T, R) of transport.range_table, stacked
+    [mu-, mu+] (shape [2, k]) with the corrections (their charge-odd terms), one charge-even pair (shape [k]) without."""
+    if not corrections:
+        return T.range_table(mat, False)
+    a, b = T.range_table(mat, True, -1.0), T.range_table(mat, True, 1.0)
+    return np.stack([a[0], b[0]]), np.stack([a[1], b[1]])
+
+
+def mean_loss_rule(tk, step, dedx, rtab, charge=None):
+    """transport.mean_loss_rule on the device: dE/dx x step up to LIN_LOSS_LIMIT of the kinetic energy tk, otherwise
+    tk - T(R(tk) - step) from rtab (charge_tables; per charge: the lane's sign picks the table)."""
+    tg, rg = rtab
+    tg, rg = jnp.asarray(tg, tk.dtype), jnp.asarray(rg, tk.dtype)
+    if tg.ndim == 1:
+        r = jnp.interp(tk, tg, rg) - step
+        t_out = jnp.interp(jnp.maximum(r, 0.), rg, tg)
+    else:
+        if charge is None:
+            raise ValueError("mean_loss_rule: per-charge tables need the charge")
+        neg = jnp.broadcast_to(jnp.asarray(charge) < 0, tk.shape)
+        r = jnp.where(neg, jnp.interp(tk, tg[0], rg[0]), jnp.interp(tk, tg[1], rg[1])) - step
+        rp = jnp.maximum(r, 0.)
+        t_out = jnp.where(neg, jnp.interp(rp, rg[0], tg[0]), jnp.interp(rp, rg[1], tg[1]))
+    full = dedx * step
+    return jnp.where(full > T.LIN_LOSS_LIMIT * tk, tk - jnp.where(r > 0, t_out, 0.), full)
+
+
 @partial(dprec.jit, static_argnames=("sampler", "tcut"))
-def slab_loss(key, c, p, length, sampler=None, tcut=1e9, corr=None, charge=None):
+def slab_loss(key, c, p, length, sampler=None, tcut=1e9, corr=None, charge=None, rtab=None):
     """Ionisation part of transport.slab_loss (slicing, stopping and mean-tail rules) with fixed-shape lanes; c a
     Material or eloss_jax.MatConsts; key: one key, or one per lane (each lane's slices from its own key).
     sampler(key, c, p, step, tcut): the per-slice Urban sampler, eloss_jax.sample_loss by default (a faster execution
@@ -73,7 +101,10 @@ def slab_loss(key, c, p, length, sampler=None, tcut=1e9, corr=None, charge=None)
     rays above it (eloss_jax.delta_sum, stream fold_in(slice key, DELTA_FOLD)), as transport.slab_loss.
     corr (default None: off): a mucorr_jax plan of the material, the G4MuBetheBlochModel corrections of the mean and
     of the delta spectrum (transport.slab_loss corrections=); charge (None, scalar or per lane, units of e) for the
-    charge-odd terms. With corr the sampler is called with mean= (the corrected mean loss of the slice)."""
+    charge-odd terms. With corr the sampler is called with mean= (the corrected mean loss of the slice).
+    rtab (default None, the original rule; the field transport passes it): charge_tables of the material, each slice's
+    mean by Geant4's rule (mean_loss_rule; transport.slab_loss range_mean=True): the deltas above the cut at the
+    slice-start rate and the restricted Urban loss around the rest of that mean."""
     if not tcut > 0:
         raise ValueError("tcut must be positive [MeV]")
     cut = tcut < 1e9
@@ -97,12 +128,13 @@ def slab_loss(key, c, p, length, sampler=None, tcut=1e9, corr=None, charge=None)
         step = jnp.where(go, step, 0.)
         ki = _fold(key, i, p)
         dr = (ej.dedx_restricted(c, pg, tcut, corrections=corr, charge=charge) if cut else dd)
-        if corr is None:
+        mr = dr * step if rtab is None else mean_loss_rule(tk, step, dd, rtab, charge) - (dd - dr) * step
+        if corr is None and rtab is None:
             dl = _per_lane(lambda k, pp, ss: sampler(k, c, pp, ss, tcut if cut else 1e9), ki, pg, step)
         else:
             dl = _per_lane(lambda k, pp, ss, mm: sampler(k, c, pp, ss, tcut if cut else 1e9, mean=mm), ki, pg, step,
-                           dr * step)
-        dl = jnp.where(dl >= tk, dr * step, dl)
+                           mr)
+        dl = jnp.where(dl >= tk, mr, dl)
         if cut:
             dl = dl + _per_lane(lambda k, pp, ss: ej.delta_sum(k, c, pp, ss, tcut, corrections=corr),
                                 _fold(ki, DELTA_FOLD, p), pg, step)
@@ -290,7 +322,8 @@ class StepTransport:
     ambient: the material of the path not in the world (default air, None = vacuum). delta_cut, tail, displacement and
     msc_width: as transport.step_transport's (default: transport.DELTA_CUT, the tail and the displacement on, the
     mixed scheme), with the same arc limit near the end of the range (transport.RANGE_STEP, from the range in the
-    material where the arc starts: transport.start_range). run() then needs the charge of every track. One segment
+    material where the arc starts: transport.start_range) and Geant4's mean rule for each slice of the loss
+    (slab_loss rtab, transport.slab_loss range_mean). run() then needs the charge of every track. One segment
     per arc (its chord's direction, its path length); arcs end on material boundaries (transport.BOUNDARY_ARCS), with
     at most two cut passes per arc (NumPy: transport.BOUNDARY_ITER; a material in three or more stretches on one chord
     can be cut differently), and a cut or range-shortened chord that holds one material takes its column from its
@@ -387,6 +420,7 @@ class StepTransport:
         self.corrections = T.CORRECTIONS if corrections is None else bool(corrections)
         self.plans = [MC.plan(m) if self.corrections else None for m in self.mats]
         self.consts = [ej.consts(m) for m in self.mats]
+        self.rtabs = [charge_tables(m, self.corrections) for m in self.mats] if field is not None else None
         self.x0 = [float(eloss.radiation_length_mm(m)) for m in self.mats]
         self.tables = (range_tables(self.mats, self.corrections) if self.mats
                        else (np.zeros((0, 2)), np.zeros((0, 2))))
@@ -666,7 +700,7 @@ class StepTransport:
                     near = hit & (rl > T.RANGE_NEAR * tk0)
                     li = jnp.where(near, 0., lh)
                     loss = slab_loss(jax.random.fold_in(kj, 0), self.consts[j], pc, li, self.sampler, self.cuts[j],
-                                     corr=self.plans[j], charge=q)
+                                     corr=self.plans[j], charge=q, rtab=self.rtabs[j])
                     if self.radiative:
                         loss = RJ.after_ionisation(jax.random.fold_in(kj, RAD_FOLD), rads[j], pc, li, loss)
                     g = jnp.where(near, jax.random.normal(jax.random.fold_in(kj, 2), pc.shape), 0.)

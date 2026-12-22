@@ -996,6 +996,70 @@ def test_device_slab_loss_near_the_end_of_the_range(charge):
         assert got.std() == pytest.approx(ref.std(), rel=0.06), P
 
 
+def _integrated_loss(mat, P, L, q, ns=2000):
+    """Mean kinetic-energy loss [MeV] over L [mm]: the full mean dE/dx (corrections, charge q) integrated along the
+    slowing muon (midpoint rule, ns slices)."""
+    T0 = np.sqrt(P * P + eloss.MMU ** 2) - eloss.MMU
+    tk, dx = T0, L / ns
+
+    def dedx(t):
+        return eloss.dedx_restricted(mat, np.array([np.sqrt(t * (t + 2 * eloss.MMU))]), 1e9, corrections=True,
+                                     charge=q)[0]
+    for _ in range(ns):
+        tk -= dx * dedx(tk - 0.5 * dx * dedx(tk))
+    return T0 - tk
+
+
+def test_mean_loss_rule():
+    """Geant4's mean rule: dE/dx x step up to LIN_LOSS_LIMIT of T, the range table of the muon's charge beyond (the
+    whole T past the range); a 10 mm iron slice at 200 MeV/c then loses the integrated dE/dx, which dE/dx x step
+    misses by ~0.5 %; the charge-odd terms give mu- the longer range at low energy."""
+    for q in (-1.0, 1.0):
+        P = np.array([200.0, 2000.0, 60.0])
+        tk = np.sqrt(P ** 2 + eloss.MMU ** 2) - eloss.MMU
+        dd = eloss.dedx_restricted(FE, P, 1e9, corrections=True, charge=q)
+        got = T.mean_loss_rule(FE, P, np.array([10.0, 1.0, 500.0]), dd, True, q)
+        assert got[0] == pytest.approx(_integrated_loss(FE, 200.0, 10.0, q), rel=2e-4)
+        assert abs(dd[0] * 10.0 / got[0] - 1) > 3e-3                 # what the rule corrects
+        assert dd[1] * 1.0 < T.LIN_LOSS_LIMIT * tk[1] and got[1] == dd[1] * 1.0
+        assert got[2] == tk[2]                                       # 500 mm of iron is past a 60 MeV/c range
+    r = {q: np.interp(5.0, *T.range_table(FE, True, q)) for q in (-1.0, None, 1.0)}
+    assert r[-1.0] > r[None] > r[1.0]
+    assert T.range_table(FE, False, -1.0) is T.range_table(FE, False)  # no corrections: no charge-odd terms
+
+
+@pytest.mark.parametrize("mat,L,P", [(FE, 10.0, 150.0), (FE, 10.0, 200.0), (FE, 10.0, 500.0), (VT, 10.0, 200.0)])
+def test_slab_loss_keeps_the_mean_by_geant4s_rule(mat, L, P):
+    """slab_loss(range_mean=True), as the field transport calls it (the material's delta cut, the corrections, mu-):
+    the sampled mean within 4 sigma of the integrated dE/dx (dE/dx at the slice start misses it by -0.2 to -1 % at
+    150-200 MeV/c and +0.07 % at 500 MeV/c)."""
+    n = 100000
+    cut = {FE.name: 0.954641944798, VT.name: 0.281883387323}[mat.name]
+    got = T.slab_loss(np.random.default_rng(21), mat, np.full(n, P), np.full(n, L), radiative=False, tcut=cut,
+                      corrections=True, charge=-1.0, range_mean=True)
+    ref = _integrated_loss(mat, P, L, -1.0)
+    assert abs(got.mean() - ref) < 4 * got.std() / np.sqrt(n), (got.mean(), ref)
+
+
+def test_device_slab_loss_keeps_the_mean_by_geant4s_rule():
+    """The device slab loss with the field transport's per-charge tables (charge_tables, rtab): each lane's mean
+    within 4 sigma of the integrated dE/dx of its own charge (lanes of both signs in one call), in iron at 150 and
+    200 MeV/c."""
+    pytest.importorskip("jax")
+    import jax
+    from hepsimkernels import eloss_jax as EJX, mucorr_jax as MC, transport_jax as TJ
+    n = 80000
+    q = np.where(np.arange(n) % 2 == 0, -1.0, 1.0)
+    rtab = TJ.charge_tables(FE, True)
+    for P in (150.0, 200.0):
+        got = np.asarray(TJ.slab_loss(jax.random.PRNGKey(22), EJX.consts(FE), np.full(n, P), np.full(n, 10.0),
+                                      tcut=0.954641944798, corr=MC.plan(FE), charge=q, rtab=rtab), float)
+        for s in (-1.0, 1.0):
+            g = got[q == s]
+            ref = _integrated_loss(FE, P, 10.0, s)
+            assert abs(g.mean() - ref) < 4 * g.std() / np.sqrt(len(g)), (P, s, g.mean(), ref)
+
+
 def test_new_nist_materials():
     for name, rho, I in (("G4_Fe", 7.874, 286.0), ("G4_STAINLESS-STEEL", 8.00, 282.977),
                          ("G4_PLASTIC_SC_VINYLTOLUENE", 1.032, 64.7)):
