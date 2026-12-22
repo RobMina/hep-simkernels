@@ -297,8 +297,8 @@ def _slab_body(key, tab, mc, I, n, dt, L, tcut, kcut, dsmax, positron, msc, anni
 
     def body(st):
         # numbers of interaction lengths left (nlb photon + delta, nla annihilation, nlh hard Coulomb majorants), kept
-        # from step to step as Geant4 does; -1 asks for a new draw. A state without them draws every step.
-        keep_nl = "nlb" in st
+        # from step to step as Geant4 does; -1 asks for a new draw. A state without all three draws every step.
+        keep_nl = all(k in st for k in ("nlb", "nla", "nlh"))
 
         def left_or_draw(name, k):
             e = expo(k)
@@ -378,7 +378,10 @@ def _slab_body(key, tab, mc, I, n, dt, L, tcut, kcut, dsmax, positron, msc, anni
             # an msc step ends inside the safety sphere (t <= safety) and never at a face; in float32 the sampled
             # path can round to t = safety at normal incidence, which the face query would read as an exit
             out1 = (g1 <= q1) & ~ms
-            geo = jnp.where(out1, g1, q1)
+            # with a boundary hook, an msc step whose face query still finds the face within it (rounding) leaves at
+            # the face with its angle: a lane left on or just past a hook's face may never see it again
+            em = ms & (g1 <= q1) if boundary is not None else jnp.zeros(n, bool)
+            geo = jnp.where(out1 | em, g1, q1)
             if field:
                 pv, dpost = _helix(x, d, pm, q, B, geo)
             else:
@@ -392,9 +395,9 @@ def _slab_body(key, tab, mc, I, n, dt, L, tcut, kcut, dsmax, positron, msc, anni
             ttr = GJ.true_length(geo, plan, gst.lam1, par1, rT)
             step = jnp.where(out1, jnp.where(gst.mode == EG.MODE_SINGLE, geo, ttr), plan)
             sc = ~out1 & GJ.scatters(step, rT)
-            xn = pv + VJ.cap_displacement(GJ.to_frame(dpost, res.displacement), jnp.where(sc, psafe, 0.0))
+            xn = pv + VJ.cap_displacement(GJ.to_frame(dpost, res.displacement), jnp.where(sc & ~em, psafe, 0.0))
             dn = jnp.where(sc[:, None], GJ.to_frame(dpost, ndir), dpost)
-            left = out1
+            left = out1 | em
             if boundary is None:
                 # eslab: an msc step that rounds onto (or past) a face or ends within FACE_TOL of it leaves there
                 # with its angle when it points outward (the face query cannot see a face at s = 0)
@@ -771,8 +774,8 @@ def lane_step_photons(key, lt, mi, st, B=None, positron=False, msc=True, annihil
 
     Optional keyword-only boundary(x, d, p, q, B, smax) replaces the step's axial face query with the earliest
     complete material exit in [0, smax], or inf; a lane on a face pointing out of the material gets 0 (an msc step
-    can end on a face when its path rounds to the safety). safety(x) replaces the planar isotropic safety (the msc step
-    limit, the GS skin and trapping test, and the displacement cap); both hooks
+    whose path rounds onto the face it reports leaves there with its angle). safety(x) replaces the planar isotropic
+    safety (the msc step limit, the GS skin and trapping test, and the displacement cap); both hooks
     must be supplied together. Hooks are deterministic, vectorized and JAX-traceable. B is None for straight
     legs, p is the leg momentum and q is +/-1. Inactive/completed legs receive zero proposed paths.
     """

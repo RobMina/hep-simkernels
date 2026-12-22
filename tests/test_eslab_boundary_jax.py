@@ -304,6 +304,24 @@ def test_msc_step_to_the_safety_keeps_its_angle_and_leaves(mean_loss, field, dty
     np.testing.assert_allclose(np.asarray(second["x"][:, 2], float), 20.0, rtol=1e-6)
 
 
+@pytest.mark.pr_params("float32")
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_msc_step_to_a_hook_face_keeps_its_angle_and_leaves(mean_loss, dtype):
+    """The same msc step to the safety with boundary and safety hooks and a field: the step whose face query finds
+    the hook's face within it (float32 rounding) leaves there with its angle; in float64 it leaves on the next step."""
+    st, B = _state(direction="z", dtype=dtype), _field(True, dtype=dtype)
+    lt = _tables(sigma1=1e-9, lna=np.log(1e-9), gs_lnl0=0.0)
+    hooks = dict(boundary=_wall_boundary(jnp.full(N, 1e6, dtype), jnp.ones(N, dtype)),
+                 safety=lambda x: jnp.clip(jnp.minimum(x[:, 2], 20 - x[:, 2]), 0.0, None))
+    first, _ = _step(lt, st, B=B, **hooks)
+    np.testing.assert_allclose(np.asarray(first["path"] - st["path"], float), 10.0, rtol=1e-6)
+    d = np.asarray(first["d"], float)
+    assert (np.hypot(d[:, 0], d[:, 1]) > 1e-5).all()
+    second, _ = _step(lt, first, B=B, **hooks)
+    assert np.asarray(second["exited"]).all() and not np.asarray(second["stopped"]).any()
+    np.testing.assert_allclose(np.asarray(second["x"][:, 2], float), 20.0, rtol=1e-6)
+
+
 @pytest.mark.pr_params("True-True")
 @pytest.mark.parametrize("field", [False, True])
 @pytest.mark.parametrize("msc", [False, True])
