@@ -129,9 +129,9 @@ Diagnostics (not records) found no device rule that moves the B1 depth, and the 
 arm's 199877 muons: both kernels stop 0.06-0.10 % deeper than Geant4 there, with a path 0.16-0.24 % longer than
 Geant4's track length. The kernel dE/dx equals Geant4's, but `slab_loss` took each slice's mean as dE/dx at the slice
 start times a slice of at least 5 % of the kinetic energy, which misses the integrated dE/dx (10 mm of iron: -0.5 % at
-200 MeV/c, +0.07 % at 500 MeV/c). The field transport now takes each slice's mean by Geant4's rule
+200 MeV/c, +0.07 % at 500 MeV/c). The field transport now takes each slice's mean by Geant4's continuous-loss rule
 (`transport.mean_loss_rule`): dE/dx times the slice up to 1 % of the kinetic energy, the range table of the muon's
-charge beyond. With 1 % slices instead, the NumPy arm passed every B1 and B3 test. The straight transport is
+charge beyond (applied to the full mean loss; Geant4 applies it to the restricted part, with the same total). With 1 % slices instead, the NumPy arm passed every B1 and B3 test. The straight transport is
 unchanged. No earlier record is reused.
 
 Expected failures (stated 2026-12-17, after the analysis stage was submitted and before its records were combined;
@@ -154,13 +154,49 @@ python validation/g4fieldslab/analyze.py --combine WORK/out/*.json --output-dir 
 
 ### Amendment 10 (current kernel)
 
-Pending: the rerun under amendment 10 has not run.
+Amendment 10 analysis on the amendment-4 captures (2 x 100k Geant4 muons per case, 12 cases), kernels as under
+amendment 9 with each slice of the field transport's loss taking Geant4's continuous-loss rule (`record_float64.json`,
+`record_float32.json`, summary statistics; no earlier record reused; kernels at 391e96d, the commits after it change
+no output for a muon's charge). **Every arm passes:**
+
+| Arm | Tests | Failing (Bonferroni p < 1e-3) | Bonferroni min p | Verdict |
+|---|---|---|---|---|
+| null (Geant4 B vs A) | 114 | 0 | 1 | pass |
+| NumPy float64 | 114 | 0 | 0.90 | pass |
+| device float64 | 114 | 0 | 0.017 | pass |
+| device float32 | 114 | 0 | 0.0010 | pass |
+| parity (`field=None`, `corrections=False` vs main), NumPy and device, both floats | 16 sets each | bit-identical | | pass |
+| vacuum vs `ehelix.propagate` (uniform, tms3) | q99 8e-12 mm (NumPy), 1.5e-11 mm (device float64), 0.072 mm (device float32) | | | pass |
+| device vs NumPy, every case | stopped fraction, mean stop depth, mean deflection | | | pass |
+
+Lowest raw p per case and arm (the Bonferroni threshold is raw p 8.8e-6):
+
+| Case | NumPy | device float64 | device float32 |
+|---|---|---|---|
+| A1 | 0.029 (exit p) | 1.5e-4 (exit p) | 0.0035 (exit p) |
+| A2 | 0.024 (sign) | 0.068 (exit angle y) | 0.013 (exit p) |
+| A3 | 0.093 (exit p) | 0.057 (exit p) | 0.094 (exit y) |
+| A4 | 0.026 (exit x) | 0.37 (exit x) | 0.094 (exit x) |
+| B1 | 0.0079 (last angle x) | 0.16 (front or side) | 0.015 (last y) |
+| B2 | 0.016 (last angle x) | 0.0097 (last angle x) | 9.0e-6 (last angle x) |
+| B3 | 0.22 (layers) | 0.20 (last angle x) | 0.26 (last angle y) |
+| B4 | 0.30 (layers) | 0.45 (last angle y) | 0.13 (stop z) |
+| B5 | 0.088 (sign) | 0.0067 (sign) | 0.0015 (sign) |
+| B6 | 0.059 (last angle y) | 0.081 (last angle y) | 0.29 (last angle x) |
+| C1 | 0.022 (last y) | 0.0044 (layers) | 0.019 (layers) |
+| C2 | 0.0087 (layers) | 0.049 (layers) | 0.19 (layers) |
+
+B1 now agrees: the kernel stop z is within 0.13 mm of Geant4's 800.9 mm in every arm (it was +0.8 mm on the
+device under amendment 9). The lowest test is the B2 last-plane angle in float32, just above the threshold: the
+device mean is 0.0016 to 0.0018 rad above Geant4's in both floats and its width +0.8 % in float32 (+0.6 % in
+float64, where the test passes at raw p 0.0097); under amendment 9 the same test gave raw p 1e-4 and 8e-5. In the
+stack cases the device stops muons 0.2 to 3 mm (up to 0.05 %) shallower than Geant4, inside the tests' resolution.
 
 ### Amendment 9 (superseded kernel; device arms failed on B1)
 
 Amendment 9 analysis on the amendment-4 captures (2 x 100k Geant4 muons per case, 12 cases), kernels with the mixed
 scattering scheme under the WentzelVI law, boundary-aligned arcs and the range arc limit from the start material's
-range (amendments 5, 6 and 9; the transport's defaults) (`record_float64.json`, `record_float32.json`, summary
+range (amendments 5, 6 and 9) (`record_amend9_float64.json`, `record_amend9_float32.json`, summary
 statistics; no earlier record reused). Amendments 5 to 8 produced no complete record. **The null and NumPy arms pass;
 both device arms fail on one test, the layers reached in B1:**
 
@@ -182,8 +218,8 @@ NumPy sample gives raw p 1e-3). The next lowest, both passing the Bonferroni thr
 stop z on the device (raw p 8e-5 and 3e-5) and the B2 last-plane angle in float32 (raw p 8e-5, width +0.8 %). The
 declared expected failures (exit and last-plane x and y) pass in every arm.
 
-The cause, a slice-mean error both kernels share, is under amendment 10. These records stay in
-`record_float64.json` and `record_float32.json` until the amendment-10 rerun replaces them.
+The cause, a slice-mean error both kernels share, is corrected by amendment 10. These records are kept as
+`record_amend9_float64.json` and `record_amend9_float32.json`.
 
 ### Amendment 4 (superseded kernel; failed)
 
