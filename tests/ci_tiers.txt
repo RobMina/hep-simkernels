@@ -12,12 +12,14 @@
 #
 # Every PR job must finish within 15 minutes with a cold JAX compilation cache; the entries are the longest tests of a
 # cold run. An entry whose test file is collected but that matches no test is an error (a renamed test).
+# Each comment describes its block as it was added; the last block (December 2026) moved more tests of the earlier
+# blocks to the nightly, and where a comment below says a test stays per PR, that block's entries take precedence.
 #
-# nightly: float32 subprocess checks (the float64 device checks of the same module stay per PR); extra energies,
+# nightly: float32 subprocess checks (the float64 device checks of the same module stayed per PR); extra energies,
 # materials or dtypes of a check whose default case stays per PR; the longest checks of optional levers (grid versus
 # dense steps, interpreted kernels, batch independence, reproducibility); the slabcompare tool runs; the
 # variance-reduction photonuclear switch and family weights; the longest estep checks (the vacuum-gap closure
-# variants, two geometry checks and the side-face pull-back; the closure with air, e- and e+, stays per PR); and the
+# variants, two geometry checks and the side-face pull-back; the closure with air, e- and e+, stayed per PR); and the
 # field transport's checks of its non-default scattering schemes (Lynch-Dahl tail and displacement switch, the
 # msc_width options) and of the mixed scheme's independence of the arc split (its law and the default transport stay
 # per PR).
@@ -122,10 +124,13 @@ floor tests/test_variance_reduction_jax.py::test_split_samples_match_the_referen
 # class II tables and samplers (their fixture builds the NumPy class II tables of three materials, about 3 minutes cold
 # on the slowest runners), the box-parameter checks, and the files of the combination search, cosmic muons, decays,
 # masked lanes, EM shower, toroidal field, kernel gradients, helix helpers, box lattice, mucorr consumers and Urban
-# fluctuations; the NumPy GS step checks (test_emsc_gs; their device twins stay in both jobs); and the field
+# fluctuations; the NumPy GS step checks (test_emsc_gs; their device twins stayed in both jobs); and the field
 # transport's device-vs-NumPy stack distributions and low-momentum slab loss (75 s of a 15-minute current job with
 # main's estep checks; the floor job had the room). Tests whose behaviour depends most on the JAX version (the
-# compilation cache, the Pallas pulse kernel) stay in both jobs.
+# compilation cache, the Pallas pulse kernel) stay in both jobs. The last block later moved to the nightly: every
+# box-parameter check, the GS class II tables and samplers, the default gamma-conversion and ebrem cases, four of
+# the five GS device twins, the field transport's device-vs-NumPy distributions, the estep closure with air and
+# the float64 device parity and distribution checks of csg_nested and step_transport.
 current tests/test_combos.py::*
 current tests/test_cosmicmu.py::*
 current tests/test_decays_jax.py::*
@@ -165,7 +170,11 @@ nightly tests/test_slabcompare.py::test_loss_pair_same_case_twice
 nightly tests/test_slabcompare.py::test_positron_case_and_pdg_check
 
 # Moved out of pull-request CI for time (cold-cache durations of both jobs, December 2026): the slowest tests and
-# the module fixtures they build, so each job's pytest stays near 7-8 minutes with a cold compilation cache.
+# the module fixtures they build, so each job's pytest stays near 7-8 minutes with a cold compilation cache on the
+# slowest runner model. These areas now have no per-PR test (all run nightly): the e+/e- slab photon records
+# (test_eslab_photons_jax), the box-parameter gradients (test_csg_box_params), the forced variance-reduction
+# schemes' per-PR stand-ins (their full @slow tests stay opt-in), the option-4 conversion distributions and the
+# csg_nested device parity.
 nightly tests/test_csg_box_params.py::*
 nightly tests/test_csg_nested.py::test_device_parity
 nightly tests/test_csg_nested.py::test_nd_nest_step_transport
