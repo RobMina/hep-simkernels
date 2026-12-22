@@ -572,11 +572,15 @@ LIN_LOSS_LIMIT = 0.01   # Geant4's linLossLimit: a slice losing more of T on dE/
 
 
 def mean_loss_rule(mat, p, step, dedx, corrections=False, charge=None):
-    """Mean energy loss [MeV] over `step` [mm] by Geant4's rule (G4VEnergyLossProcess::AlongStepDoIt): dE/dx x step
-    (dedx [MeV/mm] at the step's start, the full mean) while that is at most LIN_LOSS_LIMIT of the kinetic energy T,
-    otherwise T - T(R(T) - step) from the CSDA table (range_table) of the muon's charge, the whole T when the step
-    reaches the range. dE/dx x step alone misses how dE/dx changes along the step: too little loss below minimum
-    ionisation, where it rises as the muon slows, too much above."""
+    """Mean energy loss [MeV] over `step` [mm] by the continuous-loss rule of G4VEnergyLossProcess::AlongStepDoIt:
+    dE/dx x step (dedx [MeV/mm] at the step's start, the full mean) while that is at most LIN_LOSS_LIMIT of the kinetic
+    energy T, otherwise T - T(R(T) - step) from the CSDA table (range_table) of the muon's charge, the whole T when
+    the step reaches the range. Geant4 applies the switch and the range inversion to the restricted loss and range
+    and adds the deltas separately; here they apply to the full mean (slab_loss takes the deltas above the cut out at
+    the slice-start rate), which gives the same total and differs in the split only at second order. dE/dx x step
+    alone misses how dE/dx changes along the step: too little loss below minimum ionisation, where it rises as the
+    muon slows, too much above. A charge of 0 takes the charge-even table (step_transport accepts only nonzero
+    charges)."""
     p = np.asarray(p, float)
     step = np.asarray(step, float) * np.ones_like(p)
     tk = np.sqrt(p ** 2 + eloss.MMU ** 2) - eloss.MMU
@@ -609,10 +613,10 @@ def slab_loss(rng, mat, p, length, radiative=True, tcut=1e9, corrections=False, 
     e) for their charge-odd terms (None: left out).
 
     range_mean (default False, the original rule; the field transport turns it on): each slice's mean loss by
-    Geant4's rule (mean_loss_rule: from the range table of the muon's charge when dE/dx x slice exceeds
-    LIN_LOSS_LIMIT of T), the delta rays above the cut at the slice-start rate and the restricted Urban loss around
-    the rest of that mean (eloss.sample_loss mean=), so the slice's total mean is the rule's. Without it each slice's mean is
-    dE/dx at the slice start x the slice.
+    Geant4's continuous-loss rule on the full mean (mean_loss_rule: from the range table of the muon's charge when
+    dE/dx x slice exceeds LIN_LOSS_LIMIT of T), the delta rays above the cut at the slice-start rate and the
+    restricted Urban loss around the rest of that mean (eloss.sample_loss mean=), so the slice's total mean is the
+    rule's. Without it each slice's mean is dE/dx at the slice start x the slice.
 
     Each slice loses at most ~SLICE_FRAC of the current kinetic energy (mean); fluctuations are sampled per slice.
     Range-out follows the mean range (CSDA), not a single fluctuation: if a slice's sampled loss would exceed the
@@ -647,7 +651,7 @@ def slab_loss(rng, mat, p, length, radiative=True, tcut=1e9, corrections=False, 
         step = np.minimum(left[go], np.maximum(step, SLICE_FRAC * tk / dedx))
         last = np.flatnonzero(go)
         step = np.where(left[go] <= step * 1.0001, left[go], step)
-        if range_mean:                                    # Geant4's mean; the deltas above the cut keep theirs
+        if range_mean:                                    # the rule's mean; the deltas above the cut keep theirs
             mean_r = (mean_loss_rule(mat, pg, step, dedx, corrections, None if q is None else q[go])
                       - (dedx - dedx_r) * step)
             dl = eloss.sample_loss(rng, mat, pg, step, tcut if cut else 1e9, mean=mean_r)
@@ -965,8 +969,11 @@ def step_transport(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400,
     material boundary near the end of the range is resolved.
     corrections (both paths; None = CORRECTIONS, on): the G4MuBetheBlochModel corrections of muIoni (shell, Barkas,
     Bloch, Mott, the Kokoulin radiative correction; mucorr) in every material's dE/dx, delta spectrum, range table and
-    the air / ambient loss; in a field with each track's charge (charge-odd Barkas and Mott terms), the range tables
-    charge-even. False gives the loss model before the corrections (the same output for a seed).
+    the air / ambient loss, also in the straight transport (field=None), whose default output therefore differs from
+    the transport before the corrections; in a field with each track's charge (charge-odd Barkas and Mott terms),
+    including the range table of each slice's mean (mean_loss_rule), while the arc range limit and the range-out stop
+    point use the charge-even table. False gives the loss model before the corrections (the same output for a seed
+    as before them).
 
     Returns segments (track [s], start [s, 3], direction [s, 3], length [s], |p| at start [s], path offset [s]) in
     order per track, and per track: path length travelled, |p| at the end, stopped (ranged out inside the box); with
@@ -1164,6 +1171,8 @@ def _charges(charge, n):
         raise ValueError(f"charge must be scalar or shape ({n},)") from None
     if not np.all(np.isfinite(q)):
         raise ValueError("charge must be finite")
+    if np.any(q == 0):
+        raise ValueError("charge must be nonzero (units of e)")
     return q
 
 

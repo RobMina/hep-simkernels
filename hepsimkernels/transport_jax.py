@@ -74,7 +74,8 @@ def charge_tables(mat, corrections):
 
 def mean_loss_rule(tk, step, dedx, rtab, charge=None):
     """transport.mean_loss_rule on the device: dE/dx x step up to LIN_LOSS_LIMIT of the kinetic energy tk, otherwise
-    tk - T(R(tk) - step) from rtab (charge_tables; per charge: the lane's sign picks the table)."""
+    tk - T(R(tk) - step) from rtab (charge_tables; per charge: the lane's sign picks the table, mu- for a negative
+    charge, mu+ otherwise; StepTransport.run accepts only nonzero charges)."""
     tg, rg = rtab
     tg, rg = jnp.asarray(tg, tk.dtype), jnp.asarray(rg, tk.dtype)
     if tg.ndim == 1:
@@ -103,7 +104,7 @@ def slab_loss(key, c, p, length, sampler=None, tcut=1e9, corr=None, charge=None,
     of the delta spectrum (transport.slab_loss corrections=); charge (None, scalar or per lane, units of e) for the
     charge-odd terms. With corr the sampler is called with mean= (the corrected mean loss of the slice).
     rtab (default None, the original rule; the field transport passes it): charge_tables of the material, each slice's
-    mean by Geant4's rule (mean_loss_rule; transport.slab_loss range_mean=True): the deltas above the cut at the
+    mean by Geant4's continuous-loss rule on the full mean (mean_loss_rule; transport.slab_loss range_mean=True): the deltas above the cut at the
     slice-start rate and the restricted Urban loss around the rest of that mean."""
     if not tcut > 0:
         raise ValueError("tcut must be positive [MeV]")

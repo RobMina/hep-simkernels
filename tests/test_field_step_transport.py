@@ -141,6 +141,10 @@ def test_field_none_is_the_straight_transport():
             T.step_transport(np.random.default_rng(3), column_of(ps), mats, o, d, p, lo, hi, **kw)
     with pytest.raises(ValueError, match="charge"):
         T.step_transport(np.random.default_rng(3), column_of(ps), mats, o, d, p, lo, hi, field=[0, 1.0, 0])
+    for q in (0.0, np.where(np.arange(len(p)) == 3, 0.0, -1.0)):       # a muon's charge is nonzero
+        with pytest.raises(ValueError, match="nonzero"):
+            T.step_transport(np.random.default_rng(3), column_of(ps), mats, o, d, p, lo, hi, field=[0, 1.0, 0],
+                             charge=q)
 
 
 def test_log_mean():
@@ -1029,16 +1033,18 @@ def test_mean_loss_rule():
     assert T.range_table(FE, False, -1.0) is T.range_table(FE, False)  # no corrections: no charge-odd terms
 
 
-@pytest.mark.parametrize("mat,L,P", [(FE, 10.0, 150.0), (FE, 10.0, 200.0), (FE, 10.0, 500.0), (VT, 10.0, 200.0)])
-def test_slab_loss_keeps_the_mean_by_geant4s_rule(mat, L, P):
-    """slab_loss(range_mean=True), as the field transport calls it (the material's delta cut, the corrections, mu-):
-    the sampled mean within 4 sigma of the integrated dE/dx (dE/dx at the slice start misses it by -0.2 to -1 % at
-    150-200 MeV/c and +0.07 % at 500 MeV/c)."""
+@pytest.mark.parametrize("mat,L,P,q", [(FE, 10.0, 150.0, -1.0), (FE, 10.0, 200.0, -1.0), (FE, 10.0, 500.0, -1.0),
+                                       (VT, 10.0, 200.0, -1.0), (FE, 10.0, 150.0, 1.0), (FE, 10.0, 200.0, 1.0)])
+def test_slab_loss_keeps_the_mean_by_geant4s_rule(mat, L, P, q):
+    """slab_loss(range_mean=True), as the field transport calls it (the material's delta cut, the corrections, the
+    muon's charge): the sampled mean within 4 sigma of the integrated dE/dx (dE/dx at the slice start misses it by
+    -0.2 to -1 % at 150-200 MeV/c and +0.07 % at 500 MeV/c; only the iron cases at 150-200 MeV/c resolve that, the
+    others check that the rule does no harm there)."""
     n = 100000
     cut = {FE.name: 0.954641944798, VT.name: 0.281883387323}[mat.name]
     got = T.slab_loss(np.random.default_rng(21), mat, np.full(n, P), np.full(n, L), radiative=False, tcut=cut,
-                      corrections=True, charge=-1.0, range_mean=True)
-    ref = _integrated_loss(mat, P, L, -1.0)
+                      corrections=True, charge=q, range_mean=True)
+    ref = _integrated_loss(mat, P, L, q)
     assert abs(got.mean() - ref) < 4 * got.std() / np.sqrt(n), (got.mean(), ref)
 
 
@@ -1060,6 +1066,116 @@ def test_device_slab_loss_keeps_the_mean_by_geant4s_rule():
             ref = _integrated_loss(FE, P, 10.0, s)
             assert abs(g.mean() - ref) < 4 * g.std() / np.sqrt(len(g)), (P, s, g.mean(), ref)
 
+
+
+def _range_loss_exact(mat, P, L, q):
+    """tk - T(R(tk) - L) from the CSDA table of charge q (range_table, corrections): the mean loss over L that
+    composing the rule's range-table slices gives (the inverse of a piecewise-linear table on the same nodes)."""
+    tg, rg = T.range_table(mat, True, q)
+    tk = np.sqrt(np.asarray(P, float) ** 2 + eloss.MMU ** 2) - eloss.MMU
+    return tk - np.interp(np.interp(tk, tg, rg) - L, rg, tg)
+
+
+def test_mean_loss_rule_switches_at_the_limit():
+    """The rule's switch sits at LIN_LOSS_LIMIT of T on the dE/dx it is given: just under it the mean is dE/dx x step
+    exactly, just over it the range-table inversion of the muon's charge (computed here from range_table)."""
+    P = np.geomspace(80.0, 3000.0, 9)
+    tk = np.sqrt(P ** 2 + eloss.MMU ** 2) - eloss.MMU
+    for q in (-1.0, 1.0):
+        dd = eloss.dedx_restricted(FE, P, 1e9, corrections=True, charge=q)
+        s0 = T.LIN_LOSS_LIMIT * tk / dd
+        under = T.mean_loss_rule(FE, P, s0 * (1 - 1e-6), dd, True, q)
+        np.testing.assert_array_equal(under, dd * (s0 * (1 - 1e-6)))
+        over = T.mean_loss_rule(FE, P, s0 * (1 + 1e-6), dd, True, q)
+        np.testing.assert_allclose(over, _range_loss_exact(FE, P, s0 * (1 + 1e-6), q), rtol=1e-12)
+
+
+def test_slab_loss_composes_the_rule(monkeypatch):
+    """slab_loss(range_mean=True) with the fluctuations replaced by the mean and no delta cut: the loss over the slab
+    is the range-table loss of the muon's charge (tk - T(R(tk) - L)) to 1e-4, where dE/dx at each slice's start
+    misses it by -0.5 to -1 % (iron, 150-200 MeV/c)."""
+    mp_mean = (lambda rng, mat, pp, ln, tc, mass=eloss.MMU, corrections=False, charge=None, mean=None:
+               eloss.dedx_restricted(mat, pp, tc, mass, corrections, charge) * ln if mean is None else mean)
+    monkeypatch.setattr(eloss, "sample_loss", mp_mean)
+    for P, L in ((150.0, 10.0), (200.0, 20.0)):
+        for q in (-1.0, 1.0):
+            got = T.slab_loss(np.random.default_rng(0), FE, np.full(4, P), np.full(4, L), radiative=False,
+                              corrections=True, charge=q, range_mean=True)
+            old = T.slab_loss(np.random.default_rng(0), FE, np.full(4, P), np.full(4, L), radiative=False,
+                              corrections=True, charge=q)
+            want = _range_loss_exact(FE, P, L, q)
+            np.testing.assert_allclose(got, want, rtol=1e-4)
+            assert np.all(np.abs(old / want - 1) > 1e-3), old / want - 1        # what the rule corrects
+
+
+def _device_rule_check(single):
+    """transport_jax.mean_loss_rule and the device slab_loss (rtab) against NumPy in the current device float, both
+    charges in one call: the rule over 60-3000 MeV/c at 0.3-30 x the switch's step and past the range, with the
+    per-charge and the charge-even tables; the slab loss with a mean-only sampler and no cut against the range-table
+    loss of each lane's charge."""
+    import jax
+    import jax.numpy as jnp
+    from hepsimkernels import eloss_jax as EJX, mucorr_jax as MC, precision as dprec, transport_jax as TJ
+    assert dprec.SINGLE == single
+    f = dprec.FLOAT
+    rtol, srtol = (2e-4, 1e-3) if single else (1e-9, 1e-4)
+    P = np.repeat(np.geomspace(60.0, 3000.0, 13), 6)
+    q = np.where(np.arange(len(P)) % 2 == 0, -1.0, 1.0)
+    tk = np.sqrt(P ** 2 + eloss.MMU ** 2) - eloss.MMU
+    for corr in (True, False):
+        dd = np.where(q < 0, eloss.dedx_restricted(FE, P, 1e9, corrections=corr, charge=-1.0),
+                      eloss.dedx_restricted(FE, P, 1e9, corrections=corr, charge=1.0))
+        frac = np.tile([0.3, 0.9, 1.1, 3.0, 30.0, np.nan], 13)
+        step = np.where(np.isnan(frac), 1e5, np.nan_to_num(frac) * T.LIN_LOSS_LIMIT * tk / dd)
+        ref = T.mean_loss_rule(FE, P, step, dd, corr, q if corr else None)
+        got = np.asarray(TJ.mean_loss_rule(jnp.asarray(tk, f), jnp.asarray(step, f), jnp.asarray(dd, f),
+                                           TJ.charge_tables(FE, corr), jnp.asarray(q, f)), float)
+        np.testing.assert_allclose(got, ref, rtol=rtol)
+        np.testing.assert_array_equal(np.isnan(frac), ref == tk)                 # past the range: the whole T
+    with pytest.raises(ValueError, match="charge"):
+        TJ.mean_loss_rule(jnp.asarray(tk, f), jnp.asarray(step, f), jnp.asarray(dd, f), TJ.charge_tables(FE, True))
+    mean_only = lambda k, cc, pp, ss, tc, mean=None: EJX.dedx_restricted(cc, pp, tc) * ss if mean is None else mean
+    for P0, L in ((150.0, 10.0), (200.0, 20.0)):
+        qs = np.array([-1.0, 1.0, -1.0, 1.0])
+        got = np.asarray(TJ.slab_loss(jax.random.PRNGKey(0), EJX.consts(FE), jnp.full(4, P0, f), jnp.full(4, L, f),
+                                      sampler=mean_only, corr=MC.plan(FE), charge=jnp.asarray(qs, f),
+                                      rtab=TJ.charge_tables(FE, True)), float)
+        want = np.array([_range_loss_exact(FE, P0, L, s) for s in qs])
+        np.testing.assert_allclose(got, want, rtol=srtol)
+
+
+DEVICE_RULE_CHECK = r'''
+import sys
+sys.path.insert(0, sys.argv[1])
+from hepsimkernels import precision as dprec
+from test_field_step_transport import _device_rule_check
+_device_rule_check(dprec.SINGLE)
+print("ok")
+'''
+
+
+def test_device_mean_loss_rule_in_both_floats():
+    """_device_rule_check in this process's device float and, in a subprocess, the other one."""
+    pytest.importorskip("jax")
+    from hepsimkernels import precision as dprec
+    _device_rule_check(dprec.SINGLE)
+    other = "float64" if dprec.SINGLE else "float32"
+    env = dict(os.environ, HEPSIMK_DEVICE_FLOAT=other, PYTHONPATH=os.pathsep.join([str(ROOT), str(ROOT / "tests")]))
+    out = subprocess.run([sys.executable, "-c", DEVICE_RULE_CHECK, str(ROOT / "tests")], env=env,
+                         capture_output=True, text=True, timeout=600)
+    assert out.returncode == 0 and out.stdout.strip().endswith("ok"), out.stderr[-3000:]
+
+
+def test_sample_loss_mean_argument():
+    """eloss.sample_loss(mean=): the default mean passed explicitly gives the same draws; mean and corrections
+    together (scalar or per lane) are refused."""
+    p, L = np.geomspace(100.0, 3000.0, 500), np.full(500, 5.0)
+    a = eloss.sample_loss(np.random.default_rng(8), FE, p, L, 1.0)
+    b = eloss.sample_loss(np.random.default_rng(8), FE, p, L, 1.0, mean=eloss.dedx_restricted(FE, p, 1.0) * L)
+    np.testing.assert_array_equal(a, b)
+    for corr in (True, np.arange(500) % 2 == 0):
+        with pytest.raises(ValueError, match="corrections or mean"):
+            eloss.sample_loss(np.random.default_rng(8), FE, p, L, 1.0, corrections=corr, mean=b)
 
 def test_new_nist_materials():
     for name, rho, I in (("G4_Fe", 7.874, 286.0), ("G4_STAINLESS-STEEL", 8.00, 282.977),

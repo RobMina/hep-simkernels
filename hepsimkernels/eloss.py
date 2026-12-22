@@ -101,7 +101,7 @@ def sample_loss(rng, mat, p, length, tcut, mass=MMU, corrections=False, charge=N
     tkin, beta2, bg2, gam, tmax = kinematics(p, mass)
     cut = np.minimum(tcut, tmax)
     if mean is not None:
-        if corrections:
+        if np.any(np.asarray(corrections, bool)):
             raise ValueError("sample_loss: pass corrections or mean, not both")
         mean = np.asarray(mean, float) * np.ones_like(p)
     else:

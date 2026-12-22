@@ -1,6 +1,6 @@
 #!/bin/bash
 # Geant4 stage: build fieldslab in the hep-simlib Geant4 11.3.2 image and run every shard of commands.txt, one per core.
-#   sbatch -A <account> -p standard -c <cores> --mem <mem> -t <time> -o <log> \
+#   sbatch -A <account> -p <partition> -c <cores> --mem <mem> -t <time> -o <log> \
 #     run_g4.sbatch WORK SIMKERNELS G4_SIF SCALE RUN [ANA_SIF]
 # RUN: the run directory under WORK (pilot: SCALE 0.05). With ANA_SIF (the pilot) the analysis also runs on cases A1, B3
 # and C1 of this run in every arm at 10k kernel muons, to time it and to try the analysis before the campaign.
@@ -8,7 +8,7 @@ set -euo pipefail
 W=$(readlink -f ${1:?work}); K=$(readlink -f ${2:?hep-simkernels}); G4=${3:?geant4 image}; SCALE=${4:?scale}
 R=$W/${5:?run}; ANA=${6:-}
 NC=${SLURM_CPUS_PER_TASK:-1}
-module load apptainer
+command -v apptainer >/dev/null || module load apptainer
 mkdir -p $R
 echo "hep-simkernels $(git -C $K log -1 --format=%h 2>/dev/null || echo copy), cores $NC"; date
 if [ ! -x $W/build/fieldslab ]; then

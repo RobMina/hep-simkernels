@@ -3,13 +3,13 @@
 # float64, 2 in float32 (the device arm takes as long on one core as on four). The task after the last case runs the
 # deterministic checks: parity of field=None against main (MAIN, a hep-simkernels tree at main) and the vacuum check,
 # in both device floats.
-#   sbatch -A <account> -p standard -c 1 --mem 8G -t <time> --array=0-<3 x cases> -o <log> \
+#   sbatch -A <account> -p <partition> -c 1 --mem 8G -t <time> --array=0-<3 x cases> -o <log> \
 #     run_analysis.sbatch WORK SIMKERNELS ANA_SIF MAIN RUN
 # then: analyze.py --combine WORK/out/*.json --output-dir <dir>   -> record_float64.json, record_float32.json
 set -euo pipefail
 W=$(readlink -f ${1:?work}); K=$(readlink -f ${2:?hep-simkernels}); ANA=${3:?analysis image}
 M=$(readlink -f ${4:?main tree}); R=$W/${5:?run}
-module load apptainer
+command -v apptainer >/dev/null || module load apptainer
 mkdir -p $W/out
 B="apptainer exec --cleanenv -B $W -B $K -B $M $ANA env PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 JAX_PLATFORMS=cpu"
 E="$B PYTHONPATH=$K"
