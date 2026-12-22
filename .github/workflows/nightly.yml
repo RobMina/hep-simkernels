@@ -21,7 +21,9 @@ jobs:
   pytest:
     name: nightly (${{ matrix.name }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # Every case of the tests moved out of pull-request CI runs here: the JAX jobs take 40-60 min on the slower runner
+    # models, so the limit leaves room for runner variance.
+    timeout-minutes: 90
     continue-on-error: ${{ matrix.canary || false }}
     strategy:
       fail-fast: false
@@ -62,4 +64,4 @@ jobs:
           python -m pip check
           python -c "import importlib.metadata as m; print('hep-simlib', m.distribution('hep-simlib').read_text('direct_url.json'))"
       - name: Test (with the nightly tier)
-        run: python -m pytest -q -p no:cacheprovider -n 4 --dist worksteal --runnightly --durations=25
+        run: python -m pytest -q -p no:cacheprovider -n 4 --dist worksteal --runnightly --durations=100
