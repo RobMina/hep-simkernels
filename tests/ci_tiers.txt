@@ -78,7 +78,6 @@ floor tests/test_csg.py::test_device_bucket_equals_every_lane
 floor tests/test_csg.py::test_placed_device_parity
 floor tests/test_csg_nested.py::test_chords_against_brute_force
 floor tests/test_csg_nested.py::test_device_parity
-floor tests/test_csg_nested.py::test_nd_nest_step_transport
 floor tests/test_csg_nested.py::test_next_boundary
 floor tests/test_device_kernels.py::test_std_sort_matches_libstdcxx[float64]
 floor tests/test_ebrem_rel_jax.py::test_float32_trace_has_no_float64_and_stays_on_device
@@ -96,17 +95,12 @@ floor tests/test_eslab.py::test_start_depth_default_is_identical_and_inside_star
 floor tests/test_eslab_boundary_jax.py::test_exit_suppresses_endpoint_interactions[annih-oblique-True]
 floor tests/test_eslab_boundary_jax.py::test_null_hooks_and_far_boundary_preserve_exact_state_and_records[float32-True-True]
 floor tests/test_eslab_boundary_jax.py::test_state_only_finite_hooks_match_recorded_msc_exit[oblique-True-True]
-floor tests/test_eslab_jax.py::test_boundary_starts_exit_outward_and_transport_inward[True-chunk1-float64]
-floor tests/test_eslab_jax.py::test_energy_balance_faces_and_dtype[True-True]
-floor tests/test_eslab_jax.py::test_lane_step_with_mixed_layer_types_equals_one_slab_call_per_type[False-field2-float64]
-floor tests/test_eslab_photons_jax.py::test_brems_records_match_state_only_steps[False-False-True-float32]
 floor tests/test_field_step_transport.py::test_device_mean_loss_rule_in_both_floats
 floor tests/test_field_transport_jax.py::test_thin_layer_loss_and_width
 floor tests/test_gammasec_option4.py::test_angles_recoil_and_sharing_follow_the_5d_pdf[50.0-False-True]
 floor tests/test_gammasec_option4.py::test_energy_sharing_follows_the_bethe_heitler_dcs[1000.0-13]
 floor tests/test_gammasec_option4_jax.py::test_conversion_distribution[0-3.0]
 floor tests/test_gammasec_option4_jax.py::test_photon_direction_is_followed
-floor tests/test_mucorr.py::test_device_twins_both_dtypes
 floor tests/test_munuclear_jax.py::test_below_threshold_and_switches
 floor tests/test_musecondaries_jax.py::test_one_minus_cos_matches_cos_in_float64
 floor tests/test_musecondaries_jax.py::test_pair_distribution[0-4000.0]
@@ -155,28 +149,17 @@ floor tests/test_variance_reduction_jax.py::test_split_samples_match_the_referen
 # compilation cache, the Pallas pulse kernel) stay in both jobs.
 current tests/test_combos.py::*
 current tests/test_cosmicmu.py::*
-current tests/test_csg_box_params.py::*
 current tests/test_decays_jax.py::*
 current tests/test_device_masked.py::*
 current tests/test_emsc_gs.py::*
-current tests/test_emsc_jax.py::test_samplers_match_the_reference
-current tests/test_emsc_jax.py::test_tables_match_the_reference
 current tests/test_emshower_jax.py::*
-current tests/test_field_step_transport.py::test_device_has_the_numpy_distributions
 current tests/test_field_step_transport.py::test_device_slab_loss_near_the_end_of_the_range
-current tests/test_field_step_transport.py::test_device_slab_loss_keeps_the_mean_by_geant4s_rule
 current tests/test_field_toroidal.py::*
 current tests/test_gradients.py::*
 current tests/test_helix_helpers.py::*
 current tests/test_lattice.py::*
 current tests/test_mucorr_consumers.py::*
 current tests/test_ufluct.py::*
-nightly tests/test_csg_box_params.py::*float32]
-nightly tests/test_csg_box_params.py::test_column_gradients_equal_finite_differences
-pr tests/test_csg_box_params.py::test_column_gradients_equal_finite_differences[Argon-half-0-float64]
-nightly tests/test_csg_box_params.py::test_boundary_distance_gradients_equal_finite_differences
-pr tests/test_csg_box_params.py::test_boundary_distance_gradients_equal_finite_differences[Argon-half-0-float64]
-nightly tests/test_csg_box_params.py::test_rotated_gradients_equal_finite_differences[Slab-*]
 nightly tests/test_ebrem_rel_jax.py::test_jax_sampler_matches_numpy[W-10GeV-f32]
 nightly tests/test_ebrem_rel_jax.py::test_jax_sampler_matches_numpy[W-1TeV-f32]
 nightly tests/test_ebrem_rel_jax.py::test_jax_sampler_matches_numpy[lAr-5GeV-f32]
@@ -186,7 +169,6 @@ nightly tests/test_eloss_jax.py::test_unrolled_sampler_same_draws
 nightly tests/test_emsc.py::test_hard_rate_at_u_cut_is_sigma1_over_c1
 nightly tests/test_emsc_jax.py::test_float32_lanes
 nightly tests/test_eslab_jax.py::test_electron_options_are_inert_for_muons
-nightly tests/test_eslab_photons_jax.py::test_annihilation_is_not_a_brems_record
 nightly tests/test_gammasec_option4.py::test_angles_recoil_and_sharing_follow_the_5d_pdf[1000.0-False-True]
 nightly tests/test_gammasec_option4.py::test_angles_recoil_and_sharing_follow_the_5d_pdf[1000.0-True-True]
 nightly tests/test_gammasec_option4.py::test_angles_recoil_and_sharing_follow_the_5d_pdf[50.0-True-True]
@@ -202,3 +184,32 @@ pr tests/test_munuclear.py::test_heldout_geant4_summaries[*-26-*]
 pr tests/test_munuclear.py::test_heldout_geant4_summaries[*-82-*]
 nightly tests/test_slabcompare.py::test_loss_pair_same_case_twice
 nightly tests/test_slabcompare.py::test_positron_case_and_pdg_check
+
+# Moved out of pull-request CI for time (cold-cache durations of both jobs, December 2026): the slowest tests and
+# the module fixtures they build, so each job's pytest stays near 7-8 minutes with a cold compilation cache.
+nightly tests/test_csg_box_params.py::*
+nightly tests/test_csg_nested.py::test_nd_nest_step_transport
+nightly tests/test_emsc_gs.py::test_half_step_mean_cosine_is_exp_of_path_over_lambda1
+nightly tests/test_emsc_gs.py::test_slab_lateral_spread_follows_the_msc_depth_relation
+nightly tests/test_emsc_gs_jax.py::test_closed_forms_and_tables_match_numpy
+nightly tests/test_emsc_gs_jax.py::test_sample_msc_matches_numpy
+nightly tests/test_emsc_jax.py::test_samplers_match_the_reference
+nightly tests/test_emsc_jax.py::test_tables_match_the_reference
+nightly tests/test_emsc_jax.py::test_vi_closed_forms_match_numpy
+nightly tests/test_emsc_jax.py::test_vi_effective_energy_branches_match_numpy
+nightly tests/test_eslab_boundary_jax.py::test_lateral_safety_prevents_planar_range_trapping
+nightly tests/test_eslab_jax.py::test_boundary_starts_exit_outward_and_transport_inward
+nightly tests/test_eslab_jax.py::test_energy_balance_faces_and_dtype
+nightly tests/test_eslab_jax.py::test_lane_step_with_mixed_layer_types_equals_one_slab_call_per_type
+nightly tests/test_eslab_jax.py::test_slab_leaves_at_first_face_before_curling_back
+nightly tests/test_eslab_jax.py::test_tables_equal_the_numpy_models_at_the_nodes
+nightly tests/test_eslab_photons_jax.py::*
+nightly tests/test_estep.py::test_electron_slab_mixed_lengths_match_separate_calls
+nightly tests/test_estep.py::test_energy_closes_with_air_low_energies_and_air_stops
+nightly tests/test_estep.py::test_paused_restarts_reproduce_one_crossing
+nightly tests/test_field_step_transport.py::test_dedx_corrections_in_the_transport
+nightly tests/test_field_step_transport.py::test_device_has_the_numpy_distributions
+nightly tests/test_field_step_transport.py::test_device_slab_loss_keeps_the_mean_by_geant4s_rule
+nightly tests/test_field_step_transport.py::test_field_arcs_end_on_material_boundaries
+nightly tests/test_field_step_transport.py::test_range_step_limit
+nightly tests/test_mucorr.py::test_device_twins_both_dtypes
