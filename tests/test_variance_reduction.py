@@ -129,7 +129,7 @@ def test_schemes_give_the_expected_secondaries(scheme, n):
 
 
 def test_forced_scheme_quick():
-    """Per PR: 60 muons through one forced layer, every process forced (the expectations of all schemes: slow)."""
+    """Nightly: 60 muons through one forced layer, every process forced (the expectations of all schemes: slow)."""
     assert _check_schemes("forced", 60, LAYERS[:1]) == set(V.PROCESSES)
 
 
@@ -169,7 +169,7 @@ def test_decay_streams_add_up_to_the_analog_decay_rate():
 
 
 def test_forced_decay_stream_quick():
-    """Per PR: the forced-decay stream decays every muon within the window, copied, at the stream weight. The decay is
+    """Nightly: the forced-decay stream decays every muon within the window, copied, at the stream weight. The decay is
     drawn anywhere in the window (50 ns of proper time), so the path must hold the whole window: 60 m of air at 300 MeV
     is ~54 ns (a shorter path lets the muon leave undecayed, which is correct, not a failure)."""
     rng = np.random.default_rng(8)

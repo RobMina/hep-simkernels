@@ -30,7 +30,6 @@ def _assert_bytes_equal(a, b):
         assert av.tobytes() == bv.tobytes(), name
 
 
-@pytest.mark.pr_params("False-False-True-float32")
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("positron", [False, True])
 @pytest.mark.parametrize("msc,field", [(False, False), (True, False), (False, True), (True, True)])

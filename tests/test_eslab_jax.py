@@ -110,7 +110,6 @@ def test_tables_equal_the_numpy_models_at_the_nodes(positron):
     assert np.all(np.diff(tab.brem_x, axis=1) >= 0) and tab.brem_x.min() >= 0 and tab.brem_x.max() <= 1
 
 
-@pytest.mark.pr_params("True-True")
 @pytest.mark.parametrize("msc", [False, True])
 @pytest.mark.parametrize("positron", [False, True])
 def test_energy_balance_faces_and_dtype(positron, msc):
@@ -234,7 +233,6 @@ def test_plane_crossings_over_many_revolutions(dtype):
     assert np.isinf(s[[1, 3]]).all()
 
 
-@pytest.mark.pr_params("float64")
 @pytest.mark.parametrize("dtype", [np.float64, np.float32])
 def test_slab_leaves_at_first_face_before_curling_back(dtype):
     from hepsimkernels import ehelix
@@ -253,7 +251,6 @@ def test_slab_leaves_at_first_face_before_curling_back(dtype):
     assert not np.asarray(r.n_photons + r.n_deltas).any()
 
 
-@pytest.mark.pr_params("True-chunk1-float64")   # the per-PR check of lane compaction (chunk)
 @pytest.mark.parametrize("dtype", [np.float64, np.float32])
 @pytest.mark.parametrize("msc,chunk", [(False, None), (True, np.int64(1))])
 def test_boundary_starts_exit_outward_and_transport_inward(dtype, msc, chunk):
@@ -273,7 +270,6 @@ def test_boundary_starts_exit_outward_and_transport_inward(dtype, msc, chunk):
         assert ((r.position[:, 2] >= -1e-6) & (r.position[:, 2] <= 1.0 + 1e-6)).all()
 
 
-@pytest.mark.pr_params("False-field2-float64")
 @pytest.mark.parametrize("dtype", [np.float64, np.float32])
 @pytest.mark.parametrize("msc,field", [(True, None), (True, [0.4, 0.0, 1.0]), (False, [0.0, 1.0, 0.0])])
 def test_lane_step_with_mixed_layer_types_equals_one_slab_call_per_type(dtype, msc, field):
