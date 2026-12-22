@@ -22,6 +22,7 @@ NumPy (the reference) and, where it runs on a device, in JAX with float32 and fl
 | `gammasec`, `gammasec_jax` (`model="option4"`) | photon conversion with the full 5D final state (pair energies, lepton angles, nuclear or atomic-electron recoil), EM option 4 | G4BetheHeitler5DModel (on the G4PairProductionRelModel cross sections) |
 | `photoelectric`, `photoelectric_jax` | photoelectric absorption: cross section per atom, shell, photoelectron (Sauter-Gavrila), local binding deposit (fluorescence off); EPICS2017 data from `$G4LEDATA/epics2017/phot` | G4LivermorePhotoElectricModel, G4SauterGavrilaAngularDistribution |
 | `eslab`, `eslab_jax`, `slab_jax` | electron propagation through slabs (and a Pallas GPU kernel of the slab stepper); e+- loss over a known length without transport inside (`electron_length_loss`, NumPy and device) | the processes above, stepped |
+| `estep` | field-off e+- stepping over a world of convex pieces: each step a slab of the piece's material along the current direction (`eslab.electron_slab` with per-track thickness and msc), straight air gaps with mean loss, per-piece deposits, secondaries and polylines (NumPy; no device twin yet) | the `eslab` processes, stepped |
 | `world`, `transport`, `crossings`, `geometry.annulus_jax` | GDML geometry as convex pieces, straight-line ray tracing, sliced slab loss and correlated multiple scattering, a thin material step with per-lane masses (`material_step`: Urban loss, cumulative Highland kick, linear stop fraction), annular foils | - |
 | `transport` (`step_transport`), `transport_jax`, `world_jax` | material-only stepping transport through a world of convex pieces: straggled slab loss, CSDA range-out with range straggling, Highland kinks at each step's x/X0 centroid, polyline segments per track; device twin with fixed-shape batches and an x-z grid broadphase for worlds of thousands of pieces | - (loss and scattering from the models above) |
 | `kinked` | kinked straight-line transport through the material of any column callable: segments split to at most about a given x/X0, per-material straggled loss, one correlated (angle, displacement) kink per segment from the material's own lever-arm moments, optional single-scattering tail, space-angle cap (NumPy reference) | - (loss and scattering from the models above) |
@@ -76,7 +77,7 @@ cryostat):
 hep-simlib is not on PyPI, so install it first, at the commit the table below gives, then this package:
 
 ```bash
-pip install 'hep-simlib @ git+https://github.com/RobMina/hep-simlib.git@b5868350f789f49dfc174110e72d55a40758de67'
+pip install 'hep-simlib @ git+https://github.com/RobMina/hep-simlib.git@f6336ca7517cac6431373055fe3433d0506d1113'
 pip install 'hep-simkernels[jax] @ git+https://github.com/RobMina/hep-simkernels.git@<commit>'
 ```
 
@@ -97,7 +98,8 @@ before a project moves its pins.
 
 | hep-simkernels `main` | needs hep-simlib | CI tests with | hep-simlib API used |
 |---|---|---|---|
-| `0f5cbf5` (0.1.0) to now | hep-simlib 0.1.0 (`b586835`) | `b586835` (required jobs); hep-simlib `main` in `simlib-main` (not required) | `library.store` (checked load and save, sidecar manifests), `library.axes.Axis`, `library.registry` (`Registry`, `default_cache`, `release_tag`); `capture.tables` in `validation/g4slab` only |
+| `0f5cbf5` (0.1.0) up to #69 | hep-simlib 0.1.0 (`b586835`) | `b586835` (required jobs); hep-simlib `main` in `simlib-main` (not required) | `library.store` (checked load and save, sidecar manifests), `library.axes.Axis`, `library.registry` (`Registry`, `default_cache`, `release_tag`); `capture.tables` in `validation/g4slab` only |
+| from #69 to now | hep-simlib 0.1.0 (`b586835`); `f6336ca` or later for concurrent library fetches (pytest-xdist workers or jobs sharing one cache: hep-simlib#25) | `f6336ca` (required jobs, the commit mu2e-fastsim pins); hep-simlib `main` in `simlib-main` (not required) | `library.store` (checked load and save, sidecar manifests), `library.axes.Axis`, `library.registry` (`Registry`, `default_cache`, `release_tag`); `capture.tables` in `validation/g4slab` only |
 
 ## Settings
 

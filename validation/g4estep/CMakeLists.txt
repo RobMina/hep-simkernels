@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.16)
+project(hepsimkernels_g4estep CXX)
+find_package(Geant4 REQUIRED)
+add_executable(g4estep estep.cc)
+target_compile_features(g4estep PRIVATE cxx_std_17)
+target_link_libraries(g4estep PRIVATE ${Geant4_LIBRARIES})
+target_include_directories(g4estep PRIVATE ${Geant4_INCLUDE_DIRS})
