@@ -296,17 +296,27 @@ def _slab_body(key, tab, mc, I, n, dt, L, tcut, kcut, dsmax, positron, msc, anni
         return -jnp.log(jax.random.uniform(k, (n,), dt, minval=dprec.tiny_of(dt)))
 
     def body(st):
+        # numbers of interaction lengths left (nlb photon + delta, nla annihilation, nlh hard Coulomb majorants), kept
+        # from step to step as Geant4 does; -1 asks for a new draw. A state without all three draws every step.
+        keep_nl = all(k in st for k in ("nlb", "nla", "nlh"))
+
+        def left_or_draw(name, k):
+            e = expo(k)
+            return jnp.where(st[name] >= 0, st[name], e) if keep_nl else e
+
         live = ~st["stopped"] & ~st["exited"]
         ks = jax.random.split(jax.random.fold_in(key, st["it"]), 24)
         T = jnp.where(live, st["T"], 1.0)
         sb, sd = I(tab.sig_b, T), I(tab.sig_d, T)
         sig = sb + sd
-        free = jnp.where(sig > 0, expo(ks[0]) / jnp.where(sig > 0, sig, 1.0), jnp.inf)
+        nb = left_or_draw("nlb", ks[0])
+        free = jnp.where(sig > 0, nb / jnp.where(sig > 0, sig, 1.0), jnp.inf)
         dedx = I(tab.dedx, T)
         rem = jnp.maximum(eslab.STEP_FRACTION * T / jnp.where(dedx > 0, dedx, jnp.inf), eslab.FINAL_RANGE) - st["pend"]
         if anni:
             sa_max = I(tab.sig_a, eslab.SIGMA_MAX_FRACTION * T)
-            free_a = jnp.where(sa_max > 0, expo(ks[1]) / jnp.where(sa_max > 0, sa_max, 1.0), jnp.inf)
+            na = left_or_draw("nla", ks[1])
+            free_a = jnp.where(sa_max > 0, na / jnp.where(sa_max > 0, sa_max, 1.0), jnp.inf)
         else:
             free_a = jnp.full(n, jnp.inf, dt)
         x, d = st["x"], st["d"]
@@ -317,7 +327,8 @@ def _slab_body(key, tab, mc, I, n, dt, L, tcut, kcut, dsmax, positron, msc, anni
             rT = I(tab.rng, T)
             kv = VJ.kin(tab, T, tcut, positron)
             sh = jnp.where(vi, VJ.coulomb_xsec(kv)[0][-1], 0.0)
-            free_h = jnp.where(sh > 0, expo(ks[2]) / jnp.where(sh > 0, sh, 1.0), jnp.inf)
+            nh = left_or_draw("nlh", ks[2])
+            free_h = jnp.where(sh > 0, nh / jnp.where(sh > 0, sh, 1.0), jnp.inf)
             phys = jnp.minimum(jnp.minimum(free, rem), jnp.minimum(free_a, free_h))
             vst = VJ.step_limit(tab, T, tcut, positron, phys, rT, safe)
             # GS (pre-step T <= MSC_ENERGY_LIMIT): Geant4's fUseSafetyPlus step (emsc_gs)
@@ -350,7 +361,9 @@ def _slab_body(key, tab, mc, I, n, dt, L, tcut, kcut, dsmax, positron, msc, anni
             tr = gsl & (gst.mode == EG.MODE_TRAPPED)
             s1h = gsl & gst.single
             res = GJ.sample_msc(ks[4], tab, I, T, plan, rT, ms, ms | tr)
-            zz = jnp.where(ms, res.zpath, jnp.where(tr, GJ.geom_length(tab, I, T, plan, rT, gst.lam1), plan))
+            zgeo, par1 = GJ.geom_length(tab, I, T, plan, rT, gst.lam1, return_par=True)
+            zz = jnp.where(ms, res.zpath, jnp.where(tr, zgeo, plan))
+            par1 = jnp.where(tr, par1, -1.0)
             us = GJ.sample_single(ks[5], tab, I, T, s1h)
             ez = jnp.zeros_like(d).at[:, 2].set(1.0)
             ndir = jnp.where(s1h[:, None], _rotate_u(ez, us, 2 * jnp.pi * jax.random.uniform(ks[16], (n,), dt)),
@@ -362,8 +375,13 @@ def _slab_body(key, tab, mc, I, n, dt, L, tcut, kcut, dsmax, positron, msc, anni
                 g1 = hface(x, d, q1)
             else:
                 g1 = to_face(x[:, 2], d[:, 2])
-            out1 = g1 <= q1
-            geo = jnp.where(out1, g1, q1)
+            # an msc step ends inside the safety sphere (t <= safety) and never at a face; in float32 the sampled
+            # path can round to t = safety at normal incidence, which the face query would read as an exit
+            out1 = (g1 <= q1) & ~ms
+            # with a boundary hook, an msc step whose face query still finds the face within it (rounding) leaves at
+            # the face with its angle: a lane left on or just past a hook's face may never see it again
+            em = ms & (g1 <= q1) if boundary is not None else jnp.zeros(n, bool)
+            geo = jnp.where(out1 | em, g1, q1)
             if field:
                 pv, dpost = _helix(x, d, pm, q, B, geo)
             else:
@@ -372,11 +390,23 @@ def _slab_body(key, tab, mc, I, n, dt, L, tcut, kcut, dsmax, positron, msc, anni
                 psafe = jnp.clip(jnp.minimum(pv[:, 2], L - pv[:, 2]), 0.0, None)
             else:
                 psafe = jnp.maximum(safety(pv), 0.0)
-            psafe = jnp.where(out1, 0.0, psafe)
-            xn = pv + VJ.cap_displacement(GJ.to_frame(dpost, res.displacement), psafe)
-            dn = jnp.where(out1[:, None], dpost, GJ.to_frame(dpost, ndir))
-            step = jnp.where(out1, jnp.where(zz > 0, plan * geo / jnp.where(zz > 0, zz, 1.0), geo), plan)
-            left = out1
+            # GS true length: the planned step, or on a face ComputeTrueStepLength (single scattering: the distance);
+            # no scattering on a face, on a tiny step or on the last step (AlongStepDoIt)
+            ttr = GJ.true_length(geo, plan, gst.lam1, par1, rT)
+            step = jnp.where(out1, jnp.where(gst.mode == EG.MODE_SINGLE, geo, ttr), plan)
+            sc = ~out1 & GJ.scatters(step, rT)
+            xn = pv + VJ.cap_displacement(GJ.to_frame(dpost, res.displacement), jnp.where(sc & ~em, psafe, 0.0))
+            dn = jnp.where(sc[:, None], GJ.to_frame(dpost, ndir), dpost)
+            left = out1 | em
+            if boundary is None:
+                # eslab: an msc step that rounds onto (or past) a face or ends within FACE_TOL of it leaves there
+                # with its angle when it points outward (the face query cannot see a face at s = 0)
+                zc = xn[:, 2]
+                hi = ms & (zc >= L - eslab.FACE_TOL) & (dn[:, 2] > 0)
+                lo = ms & (zc <= eslab.FACE_TOL) & (dn[:, 2] < 0)
+                zc = jnp.where(hi, L, jnp.where(lo, 0.0, jnp.where(ms, jnp.clip(zc, 0.0, L), zc)))
+                xn = xn.at[:, 2].set(zc.astype(xn.dtype))
+                left = out1 | hi | lo
             apply = jnp.ones(n, bool)
         elif field:
             g = hface(x, d, plan) if boundary is None else material_face(x, d, plan, live)
@@ -396,7 +426,7 @@ def _slab_body(key, tab, mc, I, n, dt, L, tcut, kcut, dsmax, positron, msc, anni
             onv = live & vi
             vst = VJ.true_length(tab, vst, geo, phys, tcut, positron)
             dv, disp = VJ.sample_scattering(ks[20], tab, vst, dpost, tcut, positron, onv)
-            xv = pv + VJ.cap_displacement(disp, psafe)
+            xv = pv + VJ.cap_displacement(disp, jnp.where(out1, 0.0, psafe))
             xn = jnp.where(vi[:, None], xv, xn)
             dn = jnp.where(vi[:, None], dv, dn)
             step = jnp.where(vi, vst["t"], step)
@@ -486,6 +516,13 @@ def _slab_body(key, tab, mc, I, n, dt, L, tcut, kcut, dsmax, positron, msc, anni
         stopped = stopped | low
         next_state = dict(T=Tn, d=dn, x=xn, path=path, pend=pend, cont=cont, stopped=stopped, exited=exited, annih=annih,
                           nph=nph, eph=eph, nde=nde, ede=ede, nan=nan, ean=ean, it=st["it"] + 1)
+        if keep_nl:
+            # used up at the pre-step cross sections; drawn again (-1) after the process's point, accepted or thinned
+            next_state["nlb"] = jnp.where(live, jnp.where(hit, -1.0, jnp.maximum(nb - step * sig, 0.0)), st["nlb"])
+            next_state["nla"] = (jnp.where(live, jnp.where(ah, -1.0, jnp.maximum(na - step * sa_max, 0.0)), st["nla"])
+                                 if anni else st["nla"])
+            next_state["nlh"] = (jnp.where(live & vi, jnp.where(hh, -1.0, jnp.maximum(nh - step * sh, 0.0)), st["nlh"])
+                                 if msc else st["nlh"])
         if return_photons:
             zero = jnp.zeros((n,), dt)
             zero3 = jnp.zeros((n, 3), dt)
@@ -515,7 +552,7 @@ def _run(key, tab, mc, T0, d0, L, tcut, kcut, dsmax, positron, msc, annihilation
         st0 = dict(T=jnp.asarray(T0, dt), d=jnp.asarray(d0, dt), x=jnp.zeros((n, 3), dt), path=f32z, pend=f32z,
                    cont=f32z, stopped=T0 <= eslab.T_STOP, exited=jnp.zeros(n, bool), annih=jnp.zeros(n, bool),
                    nph=jnp.zeros(n, jnp.int32), eph=f32z, nde=jnp.zeros(n, jnp.int32), ede=f32z,
-                   nan=jnp.zeros(n, jnp.int32), ean=f32z, it=jnp.int32(0))
+                   nan=jnp.zeros(n, jnp.int32), ean=f32z, it=jnp.int32(0), nlb=f32z - 1, nla=f32z - 1, nlh=f32z - 1)
         if x0 is not None:
             st0["x"] = jnp.asarray(x0, dt)
         z, dz = st0["x"][:, 2], st0["d"][:, 2]
@@ -691,7 +728,9 @@ def _interp_lanes(tab, lnt0, dlnt, T):
 
 def lane_state(T, d, z0, length, positron=False, annihilation=True):
     """Slab loop state for lanes starting at depth z0 in direction d (local frame) with kinetic energy T, as
-    electron_slab starts them (below T_STOP: stopped; on a face pointing outward: exited). Device arrays."""
+    electron_slab starts them (below T_STOP: stopped; on a face pointing outward: exited). Device arrays. nlb, nla
+    and nlh are the numbers of interaction lengths left of the photon + delta, annihilation and hard Coulomb
+    processes (-1: draw at the next step); a state without them draws every step."""
     dt = dprec.float_of(T)
     T = jnp.asarray(T, dt)
     n = T.shape[0]
@@ -705,7 +744,8 @@ def lane_state(T, d, z0, length, positron=False, annihilation=True):
                 stopped=stopped, exited=~stopped & (((z == 0) & (dz < 0)) | ((z == length) & (dz > 0))),
                 annih=jnp.zeros(n, bool), nph=jnp.zeros(n, jnp.int32), eph=zero, nde=jnp.zeros(n, jnp.int32), ede=zero,
                 nan=jnp.where(stopped, 2, 0).astype(jnp.int32) if anni else jnp.zeros(n, jnp.int32),
-                ean=jnp.where(stopped, 2 * ME, 0.0).astype(dt) if anni else zero, it=jnp.int32(0))
+                ean=jnp.where(stopped, 2 * ME, 0.0).astype(dt) if anni else zero, it=jnp.int32(0),
+                nlb=zero - 1, nla=zero - 1, nlh=zero - 1)
 
 
 def lane_step(key, lt, mi, st, B=None, positron=False, msc=True, annihilation=True, mott=None, unroll=False,
@@ -732,8 +772,10 @@ def lane_step_photons(key, lt, mi, st, B=None, positron=False, msc=True, annihil
     valid mask. Finished lanes and non-emitting steps have invalid, zero records (direction is also zero).
     This does not record annihilation photons or delta cascades, propagate a shower, or report flux at an exit.
 
-    Optional keyword-only boundary(x, d, p, q, B, smax) replaces every leg's axial query with the earliest
-    complete material exit in [0, smax], or inf. safety(x) replaces planar MSC trapping distance; both hooks
+    Optional keyword-only boundary(x, d, p, q, B, smax) replaces the step's axial face query with the earliest
+    complete material exit in [0, smax], or inf; a lane on a face pointing out of the material gets 0 (an msc step
+    whose path rounds onto the face it reports leaves there with its angle). safety(x) replaces the planar isotropic
+    safety (the msc step limit, the GS skin and trapping test, and the displacement cap); both hooks
     must be supplied together. Hooks are deterministic, vectorized and JAX-traceable. B is None for straight
     legs, p is the leg momentum and q is +/-1. Inactive/completed legs receive zero proposed paths.
     """

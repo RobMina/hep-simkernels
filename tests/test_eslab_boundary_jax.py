@@ -181,7 +181,7 @@ def test_exit_suppresses_endpoint_interactions(mean_loss, field, direction, inte
                             safety=lambda x: jnp.zeros(x.shape[0], x.dtype))
         _, straight = _advance(st["x"], st["d"], p, q, B, jnp.ones(N))
         np.testing.assert_allclose(control["path"] - st["path"], 1.0, atol=1e-12)
-        assert np.max(np.abs(np.asarray(control["d"] - straight))) > 1e-3
+        assert (np.max(np.abs(np.asarray(control["d"] - straight)), axis=1) > 1e-6).all()   # every lane turned
     else:
         control, cp = _step(lt, st, B=B, positron=True)
         assert np.asarray(control[{"brems": "nph", "delta": "nde", "annih": "nan"}[interaction]]).all()
@@ -255,6 +255,71 @@ def test_msc_steps_stay_inside_the_lateral_safety(mean_loss, field):
     ex = np.asarray(st["exited"])
     assert ex.any()
     np.testing.assert_allclose(np.asarray(st["x"][ex, 0]), wall, atol=1e-9)
+
+
+def test_interaction_lengths_left_carry_over_steps(mean_loss):
+    """The numbers of interaction lengths left are kept in the state: used up at sigma * step, -1 (a new draw) after
+    the interaction point, and the next step's free path is the rest of the old one; a state without them draws
+    every step."""
+    sig = 0.02
+    st = _state(direction="x")
+    lt = _tables(sig_b=sig)
+    nb = np.asarray(_expo(_keys(st)[0]))                 # lane_state asks for a new draw (-1): the step's own key
+    one, _ = _step(lt, st)
+    s1 = np.asarray(one["path"] - st["path"])
+    hit = nb / sig <= PLAN
+    np.testing.assert_allclose(s1, np.where(hit, nb / sig, PLAN), rtol=1e-12)
+    np.testing.assert_allclose(np.asarray(one["nlb"]), np.where(hit, -1.0, nb - sig * PLAN), rtol=1e-12, atol=1e-15)
+    two, _ = _step(lt, one)
+    s2 = np.asarray(two["path"] - one["path"])
+    kept = np.asarray(one["nlb"]) >= 0
+    assert kept.any()
+    nl1, nl2 = np.asarray(one["nlb"])[kept], np.asarray(two["nlb"])[kept]
+    at = nl2 < 0
+    np.testing.assert_allclose(s2[kept][at], nl1[at] / sig, rtol=1e-12)
+    np.testing.assert_allclose(nl2[~at], nl1[~at] - sig * s2[kept][~at], rtol=1e-12, atol=1e-15)
+    assert (s2[kept][~at] < nl1[~at] / sig).all()
+    old = {k: v for k, v in st.items() if k not in ("nlb", "nla", "nlh")}
+    res, _ = _step(lt, old)
+    assert "nlb" not in res
+    np.testing.assert_allclose(np.asarray(res["path"]), np.asarray(one["path"]), rtol=1e-12)
+
+
+@pytest.mark.pr_params("True-float32")
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("field", [False, True])
+def test_msc_step_to_the_safety_keeps_its_angle_and_leaves(mean_loss, field, dtype):
+    """An msc step planned to the safety at normal incidence (t = 10 mm from mid-slab, lambda_1 = 1e9 mm: angles of
+    about 1e-4) ends at the face at most. Its sampled path rounds to t in float32 and ends on the face, where the lane
+    leaves with its angle; in float64 it ends 4e-8 mm short and leaves on the next step. With a field the face query
+    cannot see a face at s = 0, so a lane left on the face would never leave."""
+    st, B = _state(direction="z", dtype=dtype), _field(field, dtype=dtype)
+    lt = _tables(sigma1=1e-9, lna=np.log(1e-9), gs_lnl0=0.0)
+    first, _ = _step(lt, st, B=B)
+    np.testing.assert_allclose(np.asarray(first["path"] - st["path"], float), 10.0, rtol=1e-6)
+    d = np.asarray(first["d"], float)
+    assert (np.hypot(d[:, 0], d[:, 1]) > 1e-5).all()       # every lane keeps its angle
+    second, _ = _step(lt, first, B=B)
+    assert np.asarray(second["exited"]).all() and not np.asarray(second["stopped"]).any()
+    np.testing.assert_allclose(np.asarray(second["x"][:, 2], float), 20.0, rtol=1e-6)
+
+
+@pytest.mark.pr_params("float32")
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_msc_step_to_a_hook_face_keeps_its_angle_and_leaves(mean_loss, dtype):
+    """The same msc step to the safety with boundary and safety hooks and a field: the step whose face query finds
+    the hook's face within it (float32 rounding) leaves there with its angle; in float64 it leaves on the next step."""
+    st, B = _state(direction="z", dtype=dtype), _field(True, dtype=dtype)
+    lt = _tables(sigma1=1e-9, lna=np.log(1e-9), gs_lnl0=0.0)
+    hooks = dict(boundary=_wall_boundary(jnp.full(N, 1e6, dtype), jnp.ones(N, dtype)),
+                 safety=lambda x: jnp.clip(jnp.minimum(x[:, 2], 20 - x[:, 2]), 0.0, None))
+    first, _ = _step(lt, st, B=B, **hooks)
+    np.testing.assert_allclose(np.asarray(first["path"] - st["path"], float), 10.0, rtol=1e-6)
+    d = np.asarray(first["d"], float)
+    assert (np.hypot(d[:, 0], d[:, 1]) > 1e-5).all()
+    second, _ = _step(lt, first, B=B, **hooks)
+    assert np.asarray(second["exited"]).all() and not np.asarray(second["stopped"]).any()
+    np.testing.assert_allclose(np.asarray(second["x"][:, 2], float), 20.0, rtol=1e-6)
 
 
 @pytest.mark.pr_params("True-True")

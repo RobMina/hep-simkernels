@@ -81,9 +81,16 @@ def test_tracks_below_both_cuts_range_out():
 
 
 def test_msc_off_moves_only_by_recoil():
-    r = _run("G4_Al", 105.0, 1.0, 2000, 11)
+    # About 45% of the tracks make no photon or delta and stay on the axis, so the median of the displacement sits
+    # where its distribution rises steeply (the 45% and 55% quantiles are 1e-7 and 3e-4 mm): n = 2000 made it swing
+    # between 2e-5 and 1.1e-4 with the seed. n = 20000 holds it near its 7e-5 value.
+    n = 20_000
+    r = _run("G4_Al", 105.0, 1.0, n, 11)
     assert np.median(r.path) == pytest.approx(1.0, rel=1e-5) and (r.path >= 1.0 - 1e-12).all() and not r.reflected.any()
-    assert np.median(np.hypot(r.position[:, 0], r.position[:, 1])) < 1e-4
+    rr = np.hypot(r.position[:, 0], r.position[:, 1])
+    assert np.median(rr) < 1e-4
+    quiet = (np.bincount(r.photons.track, minlength=n) + np.bincount(r.deltas.track, minlength=n)) == 0
+    assert quiet.sum() > n // 3 and (rr[quiet] == 0).all()
 
 
 @pytest.mark.slow
@@ -94,6 +101,18 @@ def test_msc_scatters_and_lengthens_path():
     assert r.path[tr].mean() > 3.5 * 1.01
     assert 0.1 < r.stopped.mean() < 0.3 and r.reflected.mean() < 0.02
     assert np.median(np.hypot(r.position[tr, 0], r.position[tr, 1])) > 0.1
+
+
+def test_msc_does_not_change_the_photon_and_delta_yields():
+    """The free path to the next photon or delta is kept from step to step (interaction lengths left), so the many
+    short msc and single-scattering steps near the faces of a thin slab do not lose interactions: msc on and off give
+    the same yield (redrawing it every step lost a third of them in 10 um of Al)."""
+    n, k = 50_000, []
+    for msc in (True, False):
+        r = _run("G4_Al", 95.0, 0.01, n, 3, msc=msc)
+        k.append(r.photons.energy.size + r.deltas.energy.size)
+    assert k[1] > 300
+    assert abs(k[0] / k[1] - 1) < 0.2          # about 2.4 sigma of the ratio
 
 
 def test_positron_annihilation_in_flight_rate():
