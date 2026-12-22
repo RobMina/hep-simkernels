@@ -91,14 +91,21 @@ def _add_excitation(rng, ax, ex, eav, loss, sig2):
     return eav, loss, sig2
 
 
-def sample_loss(rng, mat, p, length, tcut, mass=MMU, corrections=False, charge=None):
+def sample_loss(rng, mat, p, length, tcut, mass=MMU, corrections=False, charge=None, mean=None):
     """Sampled restricted energy loss [MeV] over `length` [mm] (arrays), Geant4 Urban fluctuation model (corrections,
-    charge: as dedx_restricted, for the mean)."""
+    charge: as dedx_restricted, for the mean). mean: optional mean loss [MeV] replacing dE/dx(p) x length (e.g. the
+    range-table mean of a long step, transport.mean_loss_rule; the width still uses p, length, tcut), as
+    eloss_jax.sample_loss; pass corrections or mean, not both."""
     p = np.asarray(p, float)
     length = np.asarray(length, float) * np.ones_like(p)
     tkin, beta2, bg2, gam, tmax = kinematics(p, mass)
     cut = np.minimum(tcut, tmax)
-    mean = dedx_restricted(mat, p, tcut, mass, corrections, charge) * length
+    if mean is not None:
+        if np.any(np.asarray(corrections, bool)):
+            raise ValueError("sample_loss: pass corrections or mean, not both")
+        mean = np.asarray(mean, float) * np.ones_like(p)
+    else:
+        mean = dedx_restricted(mat, p, tcut, mass, corrections, charge) * length
     return fluctuate(rng, mat, mean, length, cut, tmax, beta2, gam)
 
 

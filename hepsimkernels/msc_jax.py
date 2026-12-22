@@ -11,6 +11,7 @@ transport_jax already has the cumulative Highland increment (highland_var_increm
   * kink_dir: the direction turn of transport_jax.kick without the displacement;
   * nuclear_tail: the single-scattering tail with a nuclear form factor (transport.single_scatter_tail) with
     per-lane keys and a device loop over the largest count;
+  * wentzel_tail: the single scatters of the mixed scheme under Geant4's WentzelVI law (transport.wentzel_tail);
   * thin_layer: a thin layer crossed in one go: sliced Urban loss and one Highland kick at the geometric-mean
     momentum.
 
@@ -128,6 +129,47 @@ def nuclear_tail(keys, chi, thmin, thn, theta_max=T.THETA_TAIL_MAX, dtype=None):
         return out + jnp.where(keep[:, None], th[:, None] * jnp.stack([jnp.cos(ph), jnp.sin(ph)], 1), 0.0)
 
     return lax.fori_loop(0, maxcount, body, jnp.zeros((len(chi), 2), jnp.result_type(chi)))
+
+
+def wentzel_tail(keys, chin, thmin, z, ffp2, p, mtarget, theta_max=T.THETA_TAIL_MAX, dtype=None):
+    """transport.wentzel_tail on the device: projected angles [B, 2] of the nuclear single scatters above thmin.
+
+    keys [B]: one key per lane (the count from fold_in(key, 0), proposal i from fold_in(key, i + 1)); chin [B, E] the
+    nuclear chi_c^2 per element; thmin, p [B]; z, mtarget [E]; ffp2 [B, E] formfactA. Poisson(sum chin (1/thmin^2 -
+    1/theta_max^2)) proposals from 1/theta^3, each on element e with probability chin_e / sum chin and kept with
+    transport.wentzel_weight; uniform azimuth; the loop runs to the largest count. dtype: of the uniforms (default the
+    dtype of chin)."""
+    dtype = jnp.result_type(chin) if dtype is None else dtype
+    if chin.shape[1] == 0:                                     # no elements (vacuum): no scatters, nothing to trace
+        return jnp.zeros((chin.shape[0], 2), jnp.result_type(chin))
+    ft = jnp.result_type(chin)
+    chin, thmin, ffp2, p = (jnp.asarray(v, ft) for v in (chin, thmin, ffp2, p))   # NumPy inputs indexed by a
+    z, mtarget = jnp.asarray(z, ft), jnp.asarray(mtarget, ft)                    # traced element index below
+    tot = chin.sum(axis=1)
+    a = 1 / jnp.maximum(thmin, 1e-12) ** 2
+    b = 1 / theta_max ** 2
+    lam = jnp.maximum(tot * (a - b), 0.0)
+    nk = _fold(keys, 0)
+    count = jax.vmap(lambda k, l: jax.random.poisson(k, l))(nk, lam)
+    maxcount = count.max(initial=0)
+    cw = jnp.cumsum(chin, axis=1)
+    ne = chin.shape[1]
+    rows = jnp.arange(chin.shape[0])
+    fb = 0.5 * p * p / (p * p + eloss.MMU ** 2)
+
+    def body(i, out):
+        u = jax.vmap(lambda k: jax.random.uniform(jax.random.fold_in(k, i + 1), (4,), dtype))(keys)
+        th = 1 / jnp.sqrt(a - u[:, 0] * (a - b))
+        e = jnp.minimum((u[:, 1:2] * cw[:, -1:] > cw).sum(axis=1), ne - 1)
+        z1 = 1 - jnp.cos(th)
+        ze = z[e]
+        g = ((1 - z1 * fb + T.WVI_FACTB1 * ze * jnp.sqrt(z1 * fb) * (2 - z1)) / (1 + ffp2[rows, e] * z1) ** 2
+             / (1 + z1 * p / mtarget[e]))
+        keep = (i < count) & (u[:, 2] < jnp.minimum(g, 1.0))
+        ph = 2 * np.pi * u[:, 3]
+        return out + jnp.where(keep[:, None], th[:, None] * jnp.stack([jnp.cos(ph), jnp.sin(ph)], 1), 0.0)
+
+    return lax.fori_loop(0, maxcount, body, jnp.zeros((len(tot), 2), jnp.result_type(chin)))
 
 
 def _orthonormal(u):

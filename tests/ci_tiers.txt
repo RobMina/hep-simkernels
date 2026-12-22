@@ -15,9 +15,12 @@
 #
 # nightly: float32 subprocess checks (the float64 device checks of the same module stay per PR); extra energies,
 # materials or dtypes of a check whose default case stays per PR; the longest checks of optional levers (grid versus
-# dense steps, interpreted kernels, batch independence, reproducibility); the slabcompare tool runs; and the
+# dense steps, interpreted kernels, batch independence, reproducibility); the slabcompare tool runs; the
 # variance-reduction photonuclear switch and family weights; the longest estep checks (the vacuum-gap closure
-# variants, two geometry checks and the side-face pull-back; the closure with air, e- and e+, stays per PR).
+# variants, two geometry checks and the side-face pull-back; the closure with air, e- and e+, stays per PR); and the
+# field transport's checks of its non-default scattering schemes (Lynch-Dahl tail and displacement switch, the
+# msc_width options) and of the mixed scheme's independence of the arc split (its law and the default transport stay
+# per PR).
 nightly tests/test_cosmicmu.py::test_float32_device
 nightly tests/test_csg.py::test_device_float32
 nightly tests/test_csg_nested.py::test_device_float32
@@ -33,6 +36,13 @@ nightly tests/test_estep.py::test_oblique_track_does_not_jump_a_thin_neighbour
 nightly tests/test_estep.py::test_positron_energy_closes_with_annihilation_apart
 nightly tests/test_estep.py::test_stepped_slab_matches_one_slab_crossing
 nightly tests/test_estep.py::test_step_drifting_out_through_a_side_face_is_pulled_back_into_the_thin_neighbour
+nightly tests/test_field_step_transport.py::test_device_field_float32
+nightly tests/test_field_step_transport.py::test_device_field_is_reproducible_and_fails_closed
+nightly tests/test_field_step_transport.py::test_device_range_step_limit_from_the_start_material
+nightly tests/test_field_step_transport.py::test_lateral_displacement_switch
+nightly tests/test_field_step_transport.py::test_mixed_scheme_is_independent_of_the_split
+nightly tests/test_field_step_transport.py::test_msc_width_option
+nightly tests/test_field_step_transport.py::test_single_scattering_tail
 nightly tests/test_field_transport_jax.py::test_device_float32
 nightly tests/test_gammasec_option4.py::test_angles_recoil_and_sharing_follow_the_5d_pdf[1000.0-False-False]
 nightly tests/test_gammasec_option4.py::test_angles_recoil_and_sharing_follow_the_5d_pdf[200.0-False-True]
@@ -90,6 +100,7 @@ floor tests/test_eslab_jax.py::test_boundary_starts_exit_outward_and_transport_i
 floor tests/test_eslab_jax.py::test_energy_balance_faces_and_dtype[True-True]
 floor tests/test_eslab_jax.py::test_lane_step_with_mixed_layer_types_equals_one_slab_call_per_type[False-field2-float64]
 floor tests/test_eslab_photons_jax.py::test_brems_records_match_state_only_steps[False-False-True-float32]
+floor tests/test_field_step_transport.py::test_device_mean_loss_rule_in_both_floats
 floor tests/test_field_transport_jax.py::test_thin_layer_loss_and_width
 floor tests/test_gammasec_option4.py::test_angles_recoil_and_sharing_follow_the_5d_pdf[50.0-False-True]
 floor tests/test_gammasec_option4.py::test_energy_sharing_follows_the_bethe_heitler_dcs[1000.0-13]
@@ -138,8 +149,10 @@ floor tests/test_variance_reduction_jax.py::test_split_samples_match_the_referen
 # class II tables and samplers (their fixture builds the NumPy class II tables of three materials, about 3 minutes cold
 # on the slowest runners), the box-parameter checks, and the files of the combination search, cosmic muons, decays,
 # masked lanes, EM shower, toroidal field, kernel gradients, helix helpers, box lattice, mucorr consumers and Urban
-# fluctuations; and the NumPy GS step checks (test_emsc_gs; their device twins stay in both jobs). Tests whose
-# behaviour depends most on the JAX version (the compilation cache, the Pallas pulse kernel) stay in both jobs.
+# fluctuations; the NumPy GS step checks (test_emsc_gs; their device twins stay in both jobs); and the field
+# transport's device-vs-NumPy stack distributions and low-momentum slab loss (75 s of a 15-minute current job with
+# main's estep checks; the floor job had the room). Tests whose behaviour depends most on the JAX version (the
+# compilation cache, the Pallas pulse kernel) stay in both jobs.
 current tests/test_combos.py::*
 current tests/test_cosmicmu.py::*
 current tests/test_csg_box_params.py::*
@@ -149,6 +162,9 @@ current tests/test_emsc_gs.py::*
 current tests/test_emsc_jax.py::test_samplers_match_the_reference
 current tests/test_emsc_jax.py::test_tables_match_the_reference
 current tests/test_emshower_jax.py::*
+current tests/test_field_step_transport.py::test_device_has_the_numpy_distributions
+current tests/test_field_step_transport.py::test_device_slab_loss_near_the_end_of_the_range
+current tests/test_field_step_transport.py::test_device_slab_loss_keeps_the_mean_by_geant4s_rule
 current tests/test_field_toroidal.py::*
 current tests/test_gradients.py::*
 current tests/test_helix_helpers.py::*
