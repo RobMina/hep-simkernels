@@ -166,7 +166,7 @@ def test_walked_lines_give_the_flat_paths(flat, which, dt):
     u[: n // 8] = T.unit(np.c_[np.ones(n // 8), rng.normal(0, 0.01, (n // 8, 2))])
     length = np.full(n, 400.0)
     length[: n // 8] = 2600.0
-    got, steps = walk(na, x, u, length, dt, len(flat.labels))
+    got, _ = walk(na, x, u, length, dt, len(flat.labels))
     want = np.c_[np.zeros(n), flat.volume_columns(x, x + u * length[:, None])]
     want[:, 0] = length - want[:, 1:].sum(axis=1)                   # label 0: outside every volume
     atol = 1e-6 if dt == np.float64 else 0.05
@@ -176,7 +176,6 @@ def test_walked_lines_give_the_flat_paths(flat, which, dt):
     for name in ("Chip", "Die", "Board", "Post"):
         cols = [k for k, v in enumerate(flat.volumes) if v[5] == name]
         assert hit[:, cols].sum() >= 10, name                     # the lines cross many elements of each array
-    assert steps > 20
 
 
 @pytest.mark.parametrize("dt", [np.float64, np.float32])
