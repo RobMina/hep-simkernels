@@ -72,6 +72,11 @@ cryostat):
   `transport_jax.StepTransport(None, mats, lo, hi, navigator=...)`, or place it inside a large pieces world as
   `navigator`'s exact model (`csg.nested_exact_builder`, device `csg_jax.NestedExactDevice`).
 
+Both read lengths in mm and placements written inline. A GDML in cm or m, or with placements by reference to defined
+positions and rotations, reads after `gdml.in_mm` (`ET.ElementTree(gdml.in_mm(root)).write(path)`). `csg` reads
+materials given as composites by atom count, a density without unit (g/cm3) and no MEE (Geant4's I from the
+elements), as `gdml.gdml_materials` does.
+
 ## Install and requirements
 
 hep-simlib is not on PyPI, so install it first, at the commit the table below gives, then this package:
