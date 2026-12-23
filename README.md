@@ -75,6 +75,11 @@ lane on the CSG path. `lattice.nested_arrays(nest, names)` replaces each named a
 with the flat nest's labels and boundaries (steps also stop at the faces of the lattice cells), so a lane pays for one
 element per array.
 
+Both read lengths in mm and placements written inline. A GDML in cm or m, or with placements by reference to defined
+positions and rotations, reads after `gdml.in_mm` (`ET.ElementTree(gdml.in_mm(root)).write(path)`). `csg` reads
+materials given as composites by atom count, a density without unit (g/cm3) and no MEE (Geant4's I from the
+elements), as `gdml.gdml_materials` does.
+
 ## Install and requirements
 
 hep-simlib is not on PyPI, so install it first, at the commit the table below gives, then this package:

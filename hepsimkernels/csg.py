@@ -11,7 +11,8 @@ Supported solids: tubes (with phi sectors), constant-radius cones, boxes, unscal
 (subtraction, intersection, union, with placed first and second constituents); tori as envelopes only. Lengths are
 mm; angles deg/degree or rad/radian, and an angle needs its unit written out (Geant4 reads a missing unit as rad,
 other hepsimkernels readers as deg, so a missing one is refused). Placements by reference, scaled placements,
-assemblies and file placements under an envelope are refused; outside the envelopes they are not read. Material
+assemblies and file placements under an envelope are refused; outside the envelopes they are not read. A GDML in cm
+or m, or with placements by reference, reads after gdml.in_mm (lengths to mm, placements inline). Material
 siblings are assumed disjoint and read_gdml rejects nested material daughters; a face shared by two siblings belongs
 to both (a chord lying exactly in it is counted in each). Void materials are matched by case-insensitive substring
 (``void``; pass exact names for a geometry where a substring would catch a real material).
@@ -90,11 +91,13 @@ class GDMLMaterial(Material):
 
 def gdml_material(ref, nodes):
     """GDMLMaterial of the GDML material ``ref``; ``nodes`` maps every name of the <materials> block to its element.
-    Compositions are flattened to elements by mass fraction (nested materials allowed); Z and A come from the
-    isotopes (abundance-weighted A) or the element's <atom>. A material given by Z and <atom> is one element, keyed
-    by the material's name. State, temperature and pressure as Geant4 reads them (a state left out: gas up to 10
-    mg/cm3, else solid; T in K, P in pascal or atmosphere), and the density-effect parameters Geant4 then gives the
-    material (g4ionis.parameters with the MEE)."""
+    Compositions are flattened to elements by mass fraction (nested materials allowed; a composite's atom counts
+    weighted by the elements' A); Z and A come from the isotopes (abundance-weighted A) or the element's <atom>. A
+    material given by Z and <atom> is one element, keyed by the material's name. Density in g/cm3 when <D> has no
+    unit (GDML's default). State, temperature and pressure as Geant4 reads them (a state left out: gas up to 10
+    mg/cm3, else solid; T in K, P in pascal or atmosphere), and the mean excitation energy and density-effect
+    parameters Geant4 then gives the material (g4ionis.parameters: the MEE if there is one, else Geant4's I from the
+    elements)."""
     def atom(e):
         a = e.find('atom')
         if a is not None:
@@ -117,6 +120,13 @@ def gdml_material(ref, nodes):
             key = _strip(name)
             elements[key] = atom(e)
             fractions[key] = fractions.get(key, 0) + weight
+        elif e.findall('composite'):
+            w = [(c.get('ref'), float(c.get('n')) * atom(nodes[c.get('ref')])[1]) for c in e.findall('composite')]
+            total = sum(x for _, x in w)
+            if not total > 0:
+                raise ValueError(f'unsupported GDML composition: {name}')
+            for r, x in w:
+                composition(r, weight * x / total)
         else:
             fs = e.findall('fraction')
             if not fs or not np.isclose(sum(float(f.get('n')) for f in fs), 1):
@@ -126,11 +136,14 @@ def gdml_material(ref, nodes):
 
     e = nodes[ref]
     composition(ref, 1.0)
+    from .gdml import _UNIT_D
     d, mee = e.find('D'), e.find('MEE')
-    if d is None or mee is None or d.get('unit') != 'g/cm3' or mee.get('unit') != 'eV':
+    if d is None or d.get('unit', 'g/cm3') not in _UNIT_D or (mee is not None and mee.get('unit', 'eV') != 'eV'):
         raise ValueError(f'missing/unsupported GDML density or MEE: {ref}')
-    rho, excitation = float(d.get('value')), float(mee.get('value'))
-    values = [rho, excitation, *fractions.values(), *np.asarray(list(elements.values())).ravel()]
+    rho = float(d.get('value')) * _UNIT_D[d.get('unit', 'g/cm3')]
+    excitation = None if mee is None else float(mee.get('value'))
+    values = [rho, *([] if excitation is None else [excitation]), *fractions.values(),
+              *np.asarray(list(elements.values())).ravel()]
     if not np.all(np.isfinite(values)) or min(values) <= 0:
         raise ValueError(f'invalid GDML material: {ref}')
     from . import g4ionis
@@ -141,7 +154,7 @@ def gdml_material(ref, nodes):
     t, p = e.find('T'), e.find('P')
     temp = float(t.get('value')) * _UNIT_T[t.get('unit', 'K')] if t is not None else g4ionis.NTP_TEMPERATURE
     pres = float(p.get('value')) * _UNIT_P_ATM[p.get('unit', 'pascal')] if p is not None else 1.0
-    _, stern = g4ionis.parameters(_strip(ref), rho, fractions, excitation, state, elements, temp, pres)
+    excitation, stern = g4ionis.parameters(_strip(ref), rho, fractions, excitation, state, elements, temp, pres)
     return GDMLMaterial(_strip(ref), rho, excitation, fractions, sternheimer=stern,
                         state='gas' if state == 'gas' else 'solid', elements=elements)
 
