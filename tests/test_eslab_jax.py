@@ -270,6 +270,11 @@ def test_boundary_starts_exit_outward_and_transport_inward(dtype, msc, chunk):
         assert ((r.position[:, 2] >= -1e-6) & (r.position[:, 2] <= 1.0 + 1e-6)).all()
 
 
+# True-field1-float32 stays slow: one W lane creeps to the face in safety-limited msc steps of 3e-6 to 3e-5 mm, near
+# float32's z resolution, so the two compiled graphs round into different tiny steps and draw different angles (exit
+# direction 9 mrad apart, same counts, energy and path); the same loop with a traced step bound matches lane_step
+@pytest.mark.pr_params("True-None-float64", "True-field1-float64", "False-field2-float64", "True-None-float32",
+                       "False-field2-float32")
 @pytest.mark.parametrize("dtype", [np.float64, np.float32])
 @pytest.mark.parametrize("msc,field", [(True, None), (True, [0.4, 0.0, 1.0]), (False, [0.0, 1.0, 0.0])])
 def test_lane_step_with_mixed_layer_types_equals_one_slab_call_per_type(dtype, msc, field):
