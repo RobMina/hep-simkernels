@@ -320,17 +320,18 @@ def nested_arrays(nested, arrays, xp=np, tol=1e-6):
     return _arrays(nested, arrays, xp, tol)
 
 
-def _arrays(nested, arrays, xp, tol):
-    """nested_arrays on one nest (recursing into the element cells)."""
+def _arrays(nested, arrays, xp, tol, cell=False):
+    """nested_arrays on one nest, recursing into the element cells (cell=True: the nest of one element, its volume 0,
+    which is not an array element there)."""
     vols, parent = nested.volumes, np.asarray(nested.parent)
     V = len(vols)
     under = np.zeros(V, bool)                    # below an array element (its arrays are built in its cell)
-    top = []
+    element = np.zeros(V, bool)
     for i, v in enumerate(vols):
         p = parent[i]
-        under[i] = p >= 0 and (under[p] or vols[p][5] in arrays)
-        if v[5] in arrays and not under[i]:
-            top.append(i)
+        under[i] = p >= 0 and (under[p] or element[p])
+        element[i] = v[5] in arrays and not under[i] and not (cell and i == 0)
+    top = list(np.flatnonzero(element))
     if xp is np:
         wrap = lambda nest: nest
     else:
@@ -403,7 +404,7 @@ def _arrays(nested, arrays, xp, tol):
         cell_vols = [(vols[j][0], Rh.T @ np.asarray(vols[j][1], float),
                       Rh.T @ (np.asarray(vols[j][2], float) - th) - ce,
                       vols[j][3], loc.get(int(parent[j]), -1) if j != e0 else -1, vols[j][5]) for j in sub]
-        cell = _arrays(NestedNavigator([], cell_vols, nested.materials), arrays, xp, tol)
+        cell = _arrays(NestedNavigator([], cell_vols, nested.materials), arrays, xp, tol, cell=True)
         H, C, L = len(ins["hosts"]), int(np.prod(shape)), len(sub) + 1
         table = np.zeros((H, C, L), np.int64)
         host_of = -np.ones(len(keep) + 1, np.int64)

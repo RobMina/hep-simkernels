@@ -206,18 +206,20 @@ def test_in_a_box_lattice(flat, which):
     np.testing.assert_array_equal(lab, flat.locate(x))
 
 
-@pytest.mark.parametrize("kw,match", [
-    (dict(chip_shift=(0, 2, 5, (0, 0.5, 0))), "regular grid"),
-    (dict(drop_chip=(1, 4, 7)), "fill"),
-    (dict(pin=True), "overlaps Pin"),
-    (dict(die_shift=(0, 1, 3, (0, 1, 0))), "not identical"),
-    (dict(chip_y=(-90.0, 0.0, 90.0)), "leaves its mother"),
-    (dict(tile_rot=(90, 0, 0)), "different rotations"),
+@pytest.mark.parametrize("kw,arrays,match", [
+    (dict(chip_shift=(0, 2, 5, (0, 0.5, 0))), "chips", "regular grid"),
+    (dict(drop_chip=(1, 4, 7)), "chips", "fill"),
+    (dict(chip_shift=(0, 2, 5, (0, 0.5, 0))), "tiles", "Tile elements in Plane are not identical"),
+    (dict(pin=True), "tiles", "Chip lattice box overlaps Pin in Tile"),
+    (dict(die_shift=(0, 1, 3, (0, 1, 0))), "chips", "Chip elements in Tile are not identical"),
+    (dict(chip_y=(-90.0, 0.0, 90.0)), "tiles", "leaves its mother Tile"),
+    (dict(tile_rot=(90, 0, 0)), "tiles", "different rotations"),
 ])
-def test_refusals(tmp_path, kw, match):
+def test_refusals(tmp_path, kw, arrays, match):
+    """Each broken rule is refused (with tiles arrayed, a tile that differs is refused before its chips are read)."""
     bad = read(tmp_path / "bad.gdml", nest(**kw))
     with pytest.raises(ValueError, match=match):
-        nested_arrays(bad, ARRAYS["tiles"])
+        nested_arrays(bad, ARRAYS[arrays])
 
 
 def test_unknown_name(flat):
