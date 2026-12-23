@@ -219,3 +219,7 @@ nightly tests/test_step_transport.py::test_device_track_keys_are_checked
 nightly tests/test_step_transport.py::test_device_transport_has_the_numpy_distributions
 nightly tests/test_variance_reduction.py::test_forced_decay_stream_quick
 nightly tests/test_variance_reduction.py::test_forced_scheme_quick
+#
+# floor: the straight transport's mean-rule option in both device floats (a subprocess in the other float), as the
+# field transport's test_device_mean_loss_rule_in_both_floats.
+floor tests/test_step_transport.py::test_straight_range_mean_takes_the_range_table_loss

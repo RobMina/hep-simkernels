@@ -1,0 +1,77 @@
+{
+ "comment": "Declared on 2026-12-23, before any Geant4 capture or kernel comparison of this campaign exists. The records carry this file's sha256; an amendment is recorded here, dated, before the run it affects. Lengths in mm, momenta in MeV/c, angles in rad.",
+ "subject": "Geant4's continuous-loss mean rule per slice of slab_loss (transport.mean_loss_rule, LIN_LOSS_LIMIT 1 %; validation/g4fieldslab amendment 10, there in the field transport only) on the straight-line transport as an option (step_transport / StepTransport range_mean=True; default off). This campaign decides whether the option is validated against Geant4. Switching the straight transport's default is a separate decision, taken after the downstream workflows that use it are checked.",
+ "reference": "Geant4 11.3.2, QGSP_BERT (EM option 0) with multiple-scattering lateral displacement for muons and hadrons (G4EmParameters::SetMuHadLateralDisplacement(true), fieldslab.cc muhad_disp=1; validation/g4fieldslab amendment 1) at its default production cuts, fieldslab.cc on the cases of this folder's campaign.json (cases B1 and B3 of validation/g4fieldslab without the field): muons at normal incidence, every secondary killed at birth (the primary's loss is unchanged; delta rays are not followed), no magnetic field (fieldslab.cc field=none: no field manager), a 1 mm step limit in the iron plates (G4UserLimits with G4StepLimiterPhysics, fieldslab.cc max_step_mm=1; validation/g4fieldslab amendment 4). Two independent halves A and B per case.",
+ "kernels": {
+  "definition": "transport.step_transport with field=None (float64; the straight-line transport) and transport_jax.StepTransport with field=None in the device float of the arm: step = campaign.json kernel_step_mm (500), max_iter 400, radiative on, the G4MuBetheBlochModel dE/dx corrections on (corrections=None, the default), the column of the case's z layers covering the box [front, z_end] (air, iron, vinyltoluene, air; validation/g4fieldslab analyze.ZLayers with segments up to kernel_step_mm) with the registered G4_Fe, G4_PLASTIC_SC_VINYLTOLUENE and G4_AIR; range_mean as the arm says. The state at the last plane is read from the straight segments as validation/g4fieldslab criteria.json kernel_last_plane with zero field (the segment's direction).",
+  "arms": {
+   "numpy_rule": "transport.step_transport, range_mean=True",
+   "numpy_default": "transport.step_transport, range_mean unset (the current default, off)",
+   "device_rule_float64": "transport_jax.StepTransport in float64, range_mean=True",
+   "device_rule_float32": "transport_jax.StepTransport in float32, range_mean=True"
+  },
+  "events": {
+   "per_arm": 200000,
+   "note": "at most the Geant4 A+B count after the sample rule"
+  },
+  "seeds": "fixed per arm and case in straight.py"
+ },
+ "sample_rule": "Geant4 primaries that end inside the box with kinetic energy above zero (end_type 4: decay in flight; the kernels have no decay) are removed from the Geant4 samples before every test; their count per case is recorded",
+ "bins": 40,
+ "tests": {
+  "chi2": "two-sample chi2 on 40 equal-probability bins of the reference (half A for the null, A+B for a kernel arm; edges moved off values the reference takes); a chi2 is a test only when the reference has at least 400 entries (10 x bins) and the two samples fill at least 2 bins",
+  "z": "two-sample binomial z test of a fraction; a fraction over all primaries",
+  "observables": {
+   "frac_stopped": "z: ranged out inside the box (Geant4 end_type 0), over all primaries",
+   "frac_back": "z: left through the back face z = z_end (end_type 1), over all primaries",
+   "frac_front_or_side": "z: left through the front face or a side face (end_type 2 or 3), over all primaries",
+   "stop_z": "chi2: z of the stop point of the stopped primaries",
+   "exit_p": "chi2: |p| of the back exits",
+   "exit_x": "chi2: x on the back face (bend plane)",
+   "exit_y": "chi2: y on the back face (non-bend plane)",
+   "exit_thx": "chi2: atan2(p_x, p_z) of the back exits (bend-plane deflection)",
+   "exit_thy": "chi2: atan2(p_y, p_z) of the back exits (non-bend angle)",
+   "layers": "chi2, stack only: layers crossed = 1 + the index of the deepest scintillator layer entered (0 if none), over all primaries",
+   "last_x": "chi2, stack only: x where the primary first entered its deepest scintillator layer (the last plane), over the primaries with layers >= 1",
+   "last_y": "chi2, stack only: y at the last plane",
+   "last_thx": "chi2, stack only: atan2(p_x, p_z) at the last plane",
+   "last_thy": "chi2, stack only: atan2(p_y, p_z) at the last plane"
+  },
+  "loss_observables": [
+   "frac_stopped",
+   "frac_back",
+   "frac_front_or_side",
+   "stop_z",
+   "layers",
+   "exit_p"
+  ],
+  "scattering_observables": [
+   "exit_x",
+   "exit_y",
+   "exit_thx",
+   "exit_thy",
+   "last_x",
+   "last_y",
+   "last_thx",
+   "last_thy"
+  ],
+  "why_split": "The rule changes the mean energy loss; the observables that follow from it are where and whether the muon stops and what it keeps (loss_observables). The straight transport's scattering (Highland on each step's x/X0, one kink per step at its x/X0 centroid) is not changed by the rule and was never matched to Geant4's single-scattering model; its tests (scattering_observables) are recorded for every arm with no pass line."
+ },
+ "pass": {
+  "null": "Geant4 B vs Geant4 A over every test of both cases: Bonferroni-corrected minimum p >= 0.001, or the campaign is void",
+  "rule_arms": "numpy_rule, device_rule_float64 and device_rule_float32, each: Bonferroni-corrected minimum p over the loss_observables tests of both cases >= 0.001 (Bonferroni over the number of those tests)",
+  "numpy_default": "every test recorded with the same statistics, no pass line: the comparison that shows what the rule changes",
+  "option_validated": "the null passes, every rule arm passes, and the deterministic checks pass"
+ },
+ "deterministic_checks": {
+  "parity": {
+   "kernel": "validation/g4fieldslab parity.py: the field=None track sets (corrections=False) of transport.step_transport and transport_jax.StepTransport with range_mean unset, in each device float, against main 1187a58",
+   "pass": "sha256 of every output identical to main's"
+  }
+ },
+ "descriptive": {
+  "range": "per arm and case: stopped fraction, mean stop z, mean and RMS / mean of the iron thickness before the stop point, and the rule-minus-default shift of the mean iron to the stop (numpy_rule - numpy_default, with its statistical error); no pass line",
+  "timing": "Geant4 CPU ms per muon per case; kernel muons per second per arm on the host of the record; no pass line"
+ },
+ "amendments": []
+}

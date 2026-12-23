@@ -612,9 +612,10 @@ def slab_loss(rng, mat, p, length, radiative=True, tcut=1e9, corrections=False, 
     of the mean dE/dx and the delta spectrum (eloss corrections=, mucorr); charge (None, scalar or per lane, units of
     e) for their charge-odd terms (None: left out).
 
-    range_mean (default False, the original rule; the field transport turns it on): each slice's mean loss by
-    Geant4's continuous-loss rule on the full mean (mean_loss_rule: from the range table of the muon's charge when
-    dE/dx x slice exceeds LIN_LOSS_LIMIT of T), the delta rays above the cut at the slice-start rate and the
+    range_mean (default False, the original rule; the field transport turns it on, the straight one on request):
+    each slice's mean loss by Geant4's continuous-loss rule on the full mean (mean_loss_rule: from the range table of
+    the muon's charge, the charge-even one when charge is None, when dE/dx x slice exceeds LIN_LOSS_LIMIT of T),
+    the delta rays above the cut at the slice-start rate and the
     restricted Urban loss around the rest of that mean (eloss.sample_loss mean=), so the slice's total mean is the
     rule's. Without it each slice's mean is dE/dx at the slice start x the slice.
 
@@ -942,7 +943,7 @@ def tail_constants(mat):
 
 def step_transport(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400, radiative=True, field=None,
                    charge=None, substep=SUBSTEP, ambient=materials.AIR, return_end=False, delta_cut=None, tail=None,
-                   displacement=None, corrections=None, msc_width=None):
+                   displacement=None, corrections=None, msc_width=None, range_mean=None):
     """Transport of tracks from o along d with |p| p through the material of `column` until they leave the box
     [lo, hi] or range out; straight lines (field=None) or helices in a magnetic field.
 
@@ -974,6 +975,10 @@ def step_transport(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400,
     including the range table of each slice's mean (mean_loss_rule), while the arc range limit and the range-out stop
     point use the charge-even table. False gives the loss model before the corrections (the same output for a seed
     as before them).
+    range_mean (None = on in a field, off on straight lines): each slice of slab_loss takes its mean loss by Geant4's
+    continuous-loss rule (mean_loss_rule; slab_loss range_mean). The field transport always uses it (False is an
+    error there); on straight lines (field=None) True turns it on, with the charge-even range table of the
+    corrections setting, and the default keeps the straight transport's output for a seed unchanged.
 
     Returns segments (track [s], start [s, 3], direction [s, 3], length [s], |p| at start [s], path offset [s]) in
     order per track, and per track: path length travelled, |p| at the end, stopped (ranged out inside the box); with
@@ -985,10 +990,14 @@ def step_transport(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400,
                 or tail is not None or displacement is not None or msc_width is not None):
             raise ValueError("step_transport: charge, substep, ambient, delta_cut, tail, displacement and msc_width "
                              "apply only with a field")
-        out = _step_transport_straight(rng, column, mats, o, d, p, lo, hi, step, max_iter, radiative, corr)
+        out = _step_transport_straight(rng, column, mats, o, d, p, lo, hi, step, max_iter, radiative, corr,
+                                       bool(range_mean))
         if return_end:
             out = out + _segment_ends(out[0], len(o), o, d)
         return out
+    if range_mean is not None and not range_mean:
+        raise ValueError("step_transport: the field transport always takes each slice's mean by Geant4's rule "
+                         "(range_mean)")
     return _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, radiative, field, charge,
                                  substep, ambient, return_end, delta_cuts(delta_cut, mats),
                                  True if tail is None else bool(tail),
@@ -1008,7 +1017,7 @@ def _segment_ends(seg, n, o, d):
 
 
 def _step_transport_straight(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400, radiative=True,
-                             corrections=False):
+                             corrections=False, range_mean=False):
     """Material-only transport of tracks from o along d with |p| p until they leave the box [lo, hi] or range out.
 
     column(o, d, t) -> {name: (L, int s ds, int s^2 ds)} gives the material of each segment o + s d, s in [0, t]
@@ -1019,7 +1028,8 @@ def _step_transport_straight(rng, column, mats, o, d, p, lo, hi, step=500.0, max
     interval per step). Highland scattering of the step's material (cumulative x/X0 for the log term,
     highland_var_increment, at sqrt(p_in p_out)) is applied at its x/X0 centroid: angle plus the displacement spread
     about the centroid, then the rest of the step is crossed on the turned line. Air (path not in `column`) gives the
-    mean loss at the starting |p| and no scattering.
+    mean loss at the starting |p| and no scattering. range_mean: slab_loss's (Geant4's mean rule per slice, on the
+    charge-even range table).
 
     Returns segments (track [s], start [s, 3], direction [s, 3], length [s], |p| at start [s], path offset [s]) in
     order per track, and per track: path length travelled, |p| at the end, stopped (ranged out inside the box)."""
@@ -1056,7 +1066,8 @@ def _step_transport_straight(rng, column, mats, o, d, p, lo, hi, step=500.0, max
             q = a[hit]
             tk0 = np.sqrt(pc[q] ** 2 + eloss.MMU ** 2) - eloss.MMU
             mat = mats[m]
-            loss = slab_loss(rng, mat, pc[q], ln[hit], radiative=radiative, corrections=corrections)
+            loss = slab_loss(rng, mat, pc[q], ln[hit], radiative=radiative, corrections=corrections,
+                             range_mean=range_mean)
             rl = range_loss(mat, pc[q], ln[hit], corrections=corrections)
             near = np.flatnonzero(rl > RANGE_NEAR * tk0)
             g = np.zeros(len(q))
