@@ -160,7 +160,6 @@ def test_slab_matches_numpy_in_distribution(mat, p, L):
     assert np.all(np.abs(qd / qr - 1) < 0.02)
 
 
-@pytest.mark.pr_params("mat0-100000.0-200.0")
 @pytest.mark.parametrize("mat, p, L", [(M.COPPER, 100_000.0, 200.0), (M.CONCRETE_MARS, 20_000.0, 2000.0),
                                        (M.MILD_STEEL, 300_000.0, 500.0)])
 def test_slab_with_radiative_matches_numpy_default(mat, p, L):
@@ -218,7 +217,7 @@ def _path_case(n, J, seed):
     return S.raw(_keys(n, seed)), p, L, c, f1, f2, mean
 
 
-@pytest.mark.slow   # path_loss composition; the per-PR tier keeps slab-level parity (xla, reference, radiative)
+@pytest.mark.slow   # path_loss composition; slab-level parity: xla and reference per PR, radiative nightly
 def test_path_xla_matches_segment_by_segment():
     k, p, L, c, f1, f2, mean = _path_case(64, 4, 21)   # J=4: f1 in {0,1}, f2 in {0,1,2}, one mean-loss segment
     out = np.asarray(S.path_loss(k, p, L, c, f1, f2, mean, impl="xla"))

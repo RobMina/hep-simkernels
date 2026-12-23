@@ -160,7 +160,6 @@ def test_forced_msc_exit_uses_the_whole_step_and_flushes_pending(mean_loss, fiel
     _no_records(photons)
 
 
-@pytest.mark.pr_params("annih-oblique-True")
 @pytest.mark.parametrize("field", [False, True])
 @pytest.mark.parametrize("direction", ["x", "oblique"])
 @pytest.mark.parametrize("interaction", ["brems", "delta", "single", "annih"])
@@ -217,7 +216,6 @@ def test_stopping_precedes_boundary_exit(monkeypatch, field, direction):
     _no_records(photons)
 
 
-@pytest.mark.pr_params("False")
 @pytest.mark.parametrize("field", [False, True])
 def test_lateral_safety_prevents_planar_range_trapping(mean_loss, field):
     """Range 0.2 mm: with the planar safety (10 mm) the track is trapped and steps by the step function alone; with
@@ -347,7 +345,6 @@ def test_inactive_rows_receive_zero_proposals_and_remain_inert(mean_loss, field,
     _no_records(photons)
 
 
-@pytest.mark.pr_params("float32-True-True")
 @pytest.mark.parametrize("field", [False, True])
 @pytest.mark.parametrize("msc", [False, True])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -445,7 +442,6 @@ def _state_close(a, b):
             np.testing.assert_array_equal(av, bv, err_msg=name)
 
 
-@pytest.mark.pr_params("oblique-True-True")
 @pytest.mark.parametrize("field", [False, True])
 @pytest.mark.parametrize("positron", [False, True])
 @pytest.mark.parametrize("direction", ["x", "oblique"])
