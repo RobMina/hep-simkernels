@@ -142,13 +142,13 @@ def test_materials_from_composites_without_mee(files):
     nav = csg.NestedNavigator.from_gdml(files[0], ("Hall",))
     lar, water, steel = nav.materials["LAr"], nav.materials["Water"], nav.materials["Steel"]
     assert lar.rho == 1.4 and lar.fractions == {"argon": 1.0}
-    assert lar.excitation == g4ionis.mean_excitation_eV({"argon": 1.0}, {"argon": (18.0, 39.948)}, name="LAr")
-    assert lar.excitation == pytest.approx(188.0, abs=0.5)               # Geant4's argon I
+    assert lar.I_eV == g4ionis.mean_excitation_eV({"argon": 1.0}, {"argon": (18.0, 39.948)}, name="LAr")
+    assert lar.I_eV == pytest.approx(188.0, abs=0.5)               # Geant4's argon I
     h = 2 * 1.00794 / (2 * 1.00794 + 15.9994)
     assert water.fractions == pytest.approx({"hydrogen": h, "oxygen": 1 - h}, rel=1e-12)
-    assert steel.excitation == 286.0
+    assert steel.I_eV == 286.0
     ref = gdml.gdml_materials(files[0])[0]["LAr"]          # (water: gdml_materials takes its table's A for H and O)
-    assert lar.rho == ref.rho and lar.excitation == pytest.approx(ref.excitation, rel=1e-12)
+    assert lar.rho == ref.rho and lar.I_eV == pytest.approx(ref.I_eV, rel=1e-12)
     assert ref.fractions == {"Ar": 1.0}
     np.testing.assert_allclose(lar.sternheimer, ref.sternheimer, rtol=1e-9)
 
