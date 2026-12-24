@@ -56,4 +56,30 @@ python validation/g4straightslab/straight.py --combine WORK/out/*.json --output 
 
 ## Result
 
-Not run yet.
+`record.json`, at 05ee881 (the option and the campaign as declared, amendments 1 and 2). The null arm passes (min p
+0.16 and 0.18 per case) and parity holds in both device floats, so the campaign stands. **The rule arms fail the pass
+line**, so the option is not validated and the straight default stays off:
+
+| Arm | Bonferroni min p (loss) | worst | S1 stop z chi2/39 | S3 stop z chi2/39 |
+|---|---|---|---|---|
+| null | 1.0 | | 22 | 48 |
+| numpy_rule | 1e-130 | S3 stop z | 437 | 747 |
+| device_rule_float64 | 4e-120 | S3 stop z | 417 | 695 |
+| device_rule_float32 | 1e-115 | S3 stop z | 433 | 674 |
+| numpy_cut (no pass line) | 1e-183 | S3 stop z | 226 | 1001 |
+| numpy_default (no pass line) | 0 | S3 layers | 3550 | 5173 |
+
+Iron before the stop, mean in mm (rms/mean):
+
+| Case | Geant4 | numpy_rule | numpy_cut | numpy_default | device f64 | device f32 |
+|---|---|---|---|---|---|---|
+| S1 | 280.07 (0.0319) | 279.72 (0.0308) | 280.10 (0.0308) | 280.10 (0.0355) | 279.74 (0.0308) | 279.72 (0.0308) |
+| S3 | 1398.32 (0.0398) | 1394.24 (0.0401) | 1393.55 (0.0402) | 1393.53 (0.0482) | 1394.32 (0.0404) | 1394.38 (0.0402) |
+
+- The delta-ray cut fixes the range straggling: rms/mean within 4 % of Geant4's with it, 11 % and 21 % wide without.
+- The rule shifts the mean range by -0.37 +- 0.03 mm in S1 (away from Geant4, which the cut alone matches to 0.03 mm)
+  and by +0.69 +- 0.18 mm in S3 (toward Geant4, which every arm misses by 4-5 mm, 0.3 %).
+- The NumPy and device rule arms agree with each other in both floats; the failure is the model, not the port.
+- The scattering observables (no pass line) are far off in every arm: the mean |theta_x| at the last plane is 9 % (S1)
+  and 11 % (S3) above Geant4's with the straight transport's Highland kinks. Which of the remaining depth differences
+  come from the scattering (path length per unit depth) and which from the mean loss is not separated here.

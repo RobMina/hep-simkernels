@@ -344,7 +344,8 @@ class StepTransport:
     mucorr_jax.plan; in a field with each track's charge).
     range_mean (None = on in a field, off on straight lines): as transport.step_transport's; on straight lines True
     gives each slice of slab_loss Geant4's mean rule on the charge-even CSDA tables the transport already carries
-    (slab_loss rtab), and the default keeps the straight transport's draws and output unchanged.
+    (slab_loss rtab), and the default keeps the straight transport's draws and output unchanged. On straight lines the
+    rule is not validated (validation/g4straightslab).
     grid: the steps' column through an x-z grid of pieces (world_jax.column_grid, cost follows the pieces near each
     step) instead of every piece (world_jax.column); None: the grid above GRID_MIN pieces. The straight-line
     line_material always uses every piece.

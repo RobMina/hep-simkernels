@@ -979,7 +979,8 @@ def step_transport(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400,
     range_mean (None = on in a field, off on straight lines): each slice of slab_loss takes its mean loss by Geant4's
     continuous-loss rule (mean_loss_rule; slab_loss range_mean). The field transport always uses it (False is an
     error there); on straight lines (field=None) True turns it on, with the charge-even range table of the
-    corrections setting, and the default keeps the straight transport's output for a seed unchanged.
+    corrections setting, and the default keeps the straight transport's output for a seed unchanged. On straight lines
+    the rule is not validated: field-free Geant4 (validation/g4straightslab) fails with it as without it.
 
     Returns segments (track [s], start [s, 3], direction [s, 3], length [s], |p| at start [s], path offset [s]) in
     order per track, and per track: path length travelled, |p| at the end, stopped (ranged out inside the box); with
