@@ -54,27 +54,41 @@ def ranks(idx, valid, bound):
 
 
 def _at_ordered(acc, idx, vals, valid, op):
+    """The rows of each element folded in row order, without scatters: the valid rows sorted stably by element (row
+    order within an element), each element's run located by a binary search, then pass j adds (multiplies) the j-th
+    row of every element's run, the identity (-0.0 for add, 1.0 for multiply: exact for every value, -0.0 and NaN
+    included) where an element has fewer rows. Passes = the most rows on one element; each pass gathers one row per
+    element (O(k)), where a scatter per pass costs O(rows) and compiles, on CPU, to a dense select-reduce."""
+    from . import keysort
     r = idx.shape[0]
+    if r == 0:
+        return acc
     if valid is None:
         valid = jnp.ones(r, bool)
     k = acc.shape[0]
-    rank = ranks(idx, valid, k)
-    top = jnp.max(jnp.where(valid, rank, -1), initial=-1)
-    sel_shape = (r,) + (1,) * (vals.ndim - 1)
+    key = jnp.where(valid, idx, k).astype(jnp.int64)
+    o = keysort.stable_order(key, k)
+    ks = key[o]
+    e = jnp.arange(k, dtype=jnp.int64)
+    first = jnp.searchsorted(ks, e, side="left")
+    count = jnp.searchsorted(ks, e, side="right") - first
+    top = jnp.max(count, initial=0)
+    vs = jnp.asarray(vals)[o].astype(acc.dtype)
+    ident = jnp.asarray(-0.0 if op == "add" else 1.0, acc.dtype)
+    use_shape = (k,) + (1,) * (acc.ndim - 1)
 
-    def body(i, a):
-        sel = valid & (rank == i)
-        tgt = jnp.where(sel, idx, k)
-        if op == "add":
-            return a.at[tgt].add(jnp.where(sel.reshape(sel_shape), vals, 0), mode="drop")
-        return a.at[tgt].multiply(jnp.where(sel.reshape(sel_shape), vals, 1), mode="drop")
-    return jax.lax.fori_loop(0, top + 1, body, acc)
+    def body(j, a):
+        use = j < count
+        v = jnp.where(use.reshape(use_shape), vs[jnp.where(use, first + j, 0)], ident)
+        return a + v if op == "add" else a * v
+    return jax.lax.fori_loop(0, top, body, acc)
 
 
 def add_at_ordered(acc, idx, vals, valid=None):
-    """np.add.at(acc, idx, vals) bit for bit: acc [k, ...] float, idx [r] in 0..k - 1, vals [r, ...]; the rows that
-    land on one element are added in row order, one row per element per pass (passes = the most rows on one
-    element), so no two additions race and the sum is NumPy's sequential one. valid [r]: rows to use (default all)."""
+    """np.add.at(acc, idx, vals) bit for bit: acc [k, ...] float, idx [r] in 0..k - 1, vals [r, ...] (cast to acc's
+    dtype); the rows that land on one element are added in row order, one row per element per pass (passes = the
+    most rows on one element), so no two additions race and the sum is NumPy's sequential one. valid [r]: rows to
+    use (default all)."""
     return _at_ordered(acc, idx, vals, valid, "add")
 
 
