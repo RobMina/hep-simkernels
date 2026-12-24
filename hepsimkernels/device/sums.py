@@ -59,7 +59,8 @@ def _at_ordered(acc, idx, vals, valid, op):
     pass j adds (multiplies) the j-th row of every run that has one; one scatter of the touched elements' results ends
     it (distinct targets). Passes = the most rows on one element, each O(rows); untouched elements are never read
     back or changed. Before, each pass was a masked scatter over all rows, which XLA's CPU backend compiles to a dense
-    select-reduce."""
+    select-reduce. The pass count is traced (a while loop): many rows on one element mean many serial passes, as in
+    any exact sequential fold."""
     from . import keysort
     acc = jnp.asarray(acc)
     vals = jnp.asarray(vals)
@@ -68,8 +69,7 @@ def _at_ordered(acc, idx, vals, valid, op):
         raise ValueError(f"ordered sums: vals {vals.shape} must be [{r}] + acc's trailing shape {acc.shape[1:]}")
     if r == 0:
         return acc
-    if valid is None:
-        valid = jnp.ones(r, bool)
+    valid = jnp.ones(r, bool) if valid is None else jnp.asarray(valid).astype(bool)
     k = acc.shape[0]
     key = jnp.where(valid & (idx >= 0) & (idx < k), idx, k).astype(jnp.int64)
     o = keysort.stable_order(key, k)
@@ -89,7 +89,7 @@ def _at_ordered(acc, idx, vals, valid, op):
         v = vs[jnp.minimum(p + j, r - 1)]
         return jnp.where(use, a + v if op == "add" else a * v, a)
     out = jax.lax.fori_loop(0, top, body, a0)
-    return acc.at[elem].set(out, mode="drop")
+    return acc.at[elem].set(out, mode="drop", indices_are_sorted=True)            # runs ascend, padding k last
 
 
 def add_at_ordered(acc, idx, vals, valid=None):
@@ -97,7 +97,9 @@ def add_at_ordered(acc, idx, vals, valid=None):
     vals [r, ...] with acc's trailing shape (cast to acc's dtype: NumPy matches when vals already have it); the rows
     that land on one element are added in row order, one row per element per pass (passes = the most rows on one
     element), so no two additions race and the sum is NumPy's sequential one. valid [r]: rows to use (default
-    all)."""
+    all). Negative indices are dropped, not wrapped as in NumPy. Bit for bit with NumPy's IEEE arithmetic: a backend
+    that flushes subnormals (XLA's CPU client does) differs where a touched element's inputs or partial results are
+    subnormal; untouched elements keep their bits on any backend."""
     return _at_ordered(acc, idx, vals, valid, "add")
 
 
