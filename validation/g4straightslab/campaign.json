@@ -1,5 +1,5 @@
 {
- "comment": "Field-free Geant4 reference for the straight-line transport (step_transport field=None): cases B1 and B3 of validation/g4fieldslab (same stack, gun, physics list, lateral displacement and 1 mm step limit in iron) without a magnetic field (fieldslab.cc field=none). field_T and tms3_half_x_mm are unused (fieldslab.cc's command line takes them). kernel_step_mm: the straight transport's step, also the longest segment ZLayers spans (analyze.ZLayers reads kernel_substep_mm).",
+ "comment": "Field-free Geant4 reference for the straight-line transport (step_transport field=None): cases B1 and B3 of validation/g4fieldslab (same stack, gun, physics list, lateral displacement and 1 mm step limit in iron) without a magnetic field (fieldslab.cc field=none). field_T and tms3_half_x_mm are unused (fieldslab.cc's command line takes them). kernel_step_mm: the straight transport's step, also the longest segment ZLayers spans (analyze.ZLayers reads kernel_substep_mm). 25 mm is not above the shortest gap between two pieces of one material in the stack (air: 15 mm iron + 10 mm scintillator), so each material is one contiguous piece in every step and the transport's stop point (the material's entry in the step plus the remaining range) is exact; criteria.json amendment 1.",
  "physics_list": "QGSP_BERT",
  "muhad_lateral_displacement": true,
  "max_step_mm": 1.0,
@@ -36,8 +36,8 @@
   "scint_mm": 10.0,
   "air_mm": 25.0
  },
- "kernel_step_mm": 500.0,
- "kernel_substep_mm": 500.0,
+ "kernel_step_mm": 25.0,
+ "kernel_substep_mm": 25.0,
  "cases": [
   {
    "case": "S1",

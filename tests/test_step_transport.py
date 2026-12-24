@@ -487,14 +487,15 @@ def _np_mean_only(rng, mat, pp, ln, tc, mass=eloss.MMU, corrections=False, charg
 
 
 def _iron_plate():
-    """20 mm of iron from y = -1020 to -1000 [mm]: a vertical 200 MeV/c muon loses ~20 % of its kinetic energy there,
-    below transport.RANGE_NEAR, so every slice of the plate goes through slab_loss."""
-    return slab_world((_fe(), -1020.0, -1000.0)), {"G4_Fe": _fe()}
+    """15 mm of iron from y = -1015 to -1000 [mm]: a vertical 200 MeV/c muon loses ~15 % of its kinetic energy there,
+    well below transport.RANGE_NEAR (30 %), so every slice of the plate goes through slab_loss."""
+    return slab_world((_fe(), -1015.0, -1000.0)), {"G4_Fe": _fe()}
 
 
 def test_straight_range_mean_is_opt_in(monkeypatch):
     """step_transport passes range_mean to slab_loss on straight lines (default off: the draws and output of a seed
-    unchanged); a field refuses range_mean=False, as does StepTransport."""
+    unchanged); a field refuses range_mean=False, as does StepTransport. That the default output is main's, bit for
+    bit, in NumPy and both device floats, is the parity check of validation/g4straightslab."""
     ps, mats = _iron_plate()
     o, d, p = vertical(50, 200.0)
     seen = []
@@ -523,7 +524,7 @@ def test_straight_range_mean_is_opt_in(monkeypatch):
 
 def _straight_rule_check(single):
     """With mean-only loss samplers (no fluctuation draws, so both settings scatter alike track by track), the rule
-    takes more energy from a 200 MeV/c muon in 20 mm of iron than dE/dx at each slice's start (-0.5 to -1 % of the
+    takes more energy from a 200 MeV/c muon in 15 mm of iron than dE/dx at each slice's start (-0.5 to -1 % of the
     plate's loss, transport_jax / transport mean_loss_rule): per track on the NumPy and the device transport, and the
     device's mean shift equals the NumPy one."""
     from hepsimkernels import eloss_jax as EJX, precision as dprec

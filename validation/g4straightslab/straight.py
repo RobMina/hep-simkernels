@@ -129,14 +129,40 @@ def analyse(a, crit, sha) -> int:
     return 0
 
 
-def verdict(cases, arm, keys):
+ARMS = ("null", "numpy_rule", "numpy_default", "device_rule_float64", "device_rule_float32")
+PARITY_MAIN = "1187a58"     # criteria.json deterministic_checks.parity: field=None against main at this commit
+
+
+def verdict(cases, arm, keys, alpha):
     ps = [(t["p"], k, c["case"]) for c in cases.values() for k, t in c["arms"].get(arm, {}).items()
           if keys is None or k in keys]
     if not ps:
         return None
     p, k, case = min(ps)
     b = min(1.0, p * len(ps))
-    return {"n_tests": len(ps), "bonferroni_min_p": b, "worst": f"{case}/{k}", "pass": b >= 0.001}
+    return {"n_tests": len(ps), "bonferroni_min_p": b, "worst": f"{case}/{k}", "pass": b >= alpha}
+
+
+def check_complete(camp, cases, crit):
+    """Refuse a record set that is not the whole campaign: every case of campaign.json with the null and every kernel
+    arm, each kernel arm on min(criteria events, Geant4 A+B) muons (no pilot records)."""
+    if not camp:
+        raise SystemExit("no campaign in the records")
+    per_arm = int(crit["kernels"]["events"]["per_arm"])
+    missing = []
+    for c in camp["cases"]:
+        got = cases.get(c["case"], {"arms": {}, "summary": {}})
+        for arm in ARMS:
+            if arm not in got["arms"]:
+                missing.append(f"{c['case']}/{arm}")
+            elif arm != "null":
+                n, want = got["summary"][arm].get("n"), min(per_arm, got["summary"]["geant4"]["n"])
+                if n != want:
+                    raise SystemExit(f"{c['case']}/{arm}: {n} kernel muons, the criteria need {want}")
+    if set(cases) != {c["case"] for c in camp["cases"]}:
+        raise SystemExit(f"records hold cases {sorted(cases)}, the campaign {[c['case'] for c in camp['cases']]}")
+    if missing:
+        raise SystemExit("incomplete records: missing " + ", ".join(missing))
 
 
 def range_shift(cases):
@@ -151,45 +177,60 @@ def range_shift(cases):
         er = r["iron_to_stop_mm"]["rms_over_mean"] * mr / np.sqrt(r["stopped"])
         ed = d["iron_to_stop_mm"]["rms_over_mean"] * md / np.sqrt(d["stopped"])
         g = s["geant4"]["iron_to_stop_mm"]["mean"] if "iron_to_stop_mm" in s["geant4"] else None
-        out[name] = {"rule_minus_default_mm": mr - md, "error_mm": float(np.hypot(er, ed)),
+        # the two NumPy arms share a seed, so their samples are correlated: the quadrature sum overstates the error
+        out[name] = {"rule_minus_default_mm": mr - md, "error_mm_uncorrelated_bound": float(np.hypot(er, ed)),
                      "geant4_mm": g, "rule_mm": mr, "default_mm": md}
     return out
 
 
 def combine(paths, crit, sha, out: Path) -> int:
-    cases, timing, checks, meta = {}, {}, {}, {}
+    cases, timing, checks, meta, camp = {}, {}, {}, {}, None
     for f in paths:
         r = json.loads(Path(f).read_text())
         if "cases" in r and r.get("criteria_sha256") != sha:     # parity.py --compare records carry g4fieldslab's
             raise SystemExit(f"{f}: made under other criteria")
+        if "campaign" in r:
+            if camp is not None and r["campaign"] != camp:
+                raise SystemExit(f"{f}: another campaign")
+            camp = r["campaign"]
         for k, v in r.get("checks", {}).items():
+            if k in checks:
+                raise SystemExit(f"{f}: {k} in two records")
             checks[k] = v
         for name, c in r.get("cases", {}).items():
             have = cases.setdefault(name, {k: v for k, v in c.items() if k not in ("arms", "summary")}
-                                    | {"arms": {}, "summary": {}})
-            have["arms"].update(c["arms"])
-            have["summary"].update(c["summary"])
+                                    | {"arms": {}, "summary": {"geant4": c["summary"]["geant4"]}})
+            for arm, v in c["arms"].items():
+                if arm in have["arms"]:
+                    raise SystemExit(f"{f}: {name}/{arm} in two records")
+                have["arms"][arm] = v
+                if arm in c["summary"]:
+                    have["summary"][arm] = c["summary"][arm]
         timing.update(r.get("timing_s", {}))
         meta.update(r.get("meta", {}))
-    t = crit["tests"]
-    verdicts = {"null": verdict(cases, "null", None)}
+    check_complete(camp, cases, crit)
+    t, alpha = crit["tests"], float(crit["pass"]["alpha"])
+    verdicts = {"null": verdict(cases, "null", None, alpha)}
     for arm in RULE_ARMS:
-        verdicts[arm] = verdict(cases, arm, set(t["loss_observables"]))
-    reported = {f"{arm}/{part}": verdict(cases, arm, set(t[f"{part}_observables"]))
+        verdicts[arm] = verdict(cases, arm, set(t["loss_observables"]), alpha)
+    reported = {f"{arm}/{part}": verdict(cases, arm, set(t[f"{part}_observables"]), alpha)
                 for arm in (*RULE_ARMS, "numpy_default") for part in ("loss", "scattering")}
     reported = {k: v for k, v in reported.items() if v is not None}
     for v in reported.values():
         v.pop("pass")
-    par = {k: v for k, v in checks.items() if k.startswith("parity/")}
+    par = {k: dict(v) for k, v in checks.items() if k.startswith("parity/")}
+    for v in par.values():      # against main at the declared commit, the branch with corrections off
+        v["pass"] = bool(v["pass"] and str(v.get("main_rev", "")).startswith(PARITY_MAIN)
+                         and v.get("branch_corrections_off") is True)
     need = {"parity/numpy_float64", "parity/device_float64", "parity/device_float32"}
     det = {"parity": {"runs": par, "pass": need <= set(par) and all(v["pass"] for v in par.values())}}
-    complete = all(verdicts[a] is not None for a in verdicts) and set(cases) == {"S1", "S3"}
-    validated = complete and all(v["pass"] for v in verdicts.values()) and det["parity"]["pass"]
+    validated = all(v is not None and v["pass"] for v in verdicts.values()) and det["parity"]["pass"]
     rec = {"criteria_sha256": sha, "verdicts": verdicts, "reported_no_pass_line": reported,
-           "deterministic_checks": det, "range_shift": range_shift(cases), "complete": complete,
-           "option_validated": validated, "cases": cases, "timing_s": timing, "meta": meta}
+           "deterministic_checks": det, "range_shift": range_shift(cases), "complete": True,
+           "campaign_void": not verdicts["null"]["pass"], "option_validated": validated, "campaign": camp,
+           "cases": cases, "timing_s": timing, "meta": meta}
     out.write_text(json.dumps(rec, indent=1) + "\n")
-    print(json.dumps({k: rec[k] for k in ("verdicts", "reported_no_pass_line", "range_shift", "complete",
+    print(json.dumps({k: rec[k] for k in ("verdicts", "reported_no_pass_line", "range_shift", "campaign_void",
                                           "option_validated")}, indent=1))
     print("parity", det["parity"]["pass"])
     return 0

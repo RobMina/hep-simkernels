@@ -30,8 +30,13 @@ Declared in `criteria.json` before any capture or comparison of this campaign:
 - The scattering observables (exit and last-plane positions and angles) are recorded with no pass line. The rule does
   not change them, and the straight transport's Highland scattering (one kink per step) was never matched to Geant4.
 - `numpy_default` is recorded with the same tests and no pass line: it shows what the rule changes.
-- Parity: the field=None track sets of validation/g4fieldslab `parity.py` hash identically to main's, in both device
-  floats.
+- Parity: the field=None track sets of validation/g4fieldslab `parity.py` hash identically to main's (at the commit
+  `criteria.json` names), in both device floats.
+- The kernels step 25 mm (amendment 1). Each material is then one contiguous piece in every step, so the transport's
+  stop point (the material's entry in the step plus the remaining range) is exact. At the default 500 mm a step spans
+  up to 10 plates, and the stop point is placed as if the step's iron were one block. Stop z and layers would then
+  measure that placement, not the loss the rule changes.
+- `--combine` refuses a record set that lacks an arm, a case or the full event count, or that holds an arm twice.
 
 ## Running
 

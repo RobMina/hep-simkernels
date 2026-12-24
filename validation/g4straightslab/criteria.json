@@ -3,7 +3,7 @@
  "subject": "Geant4's continuous-loss mean rule per slice of slab_loss (transport.mean_loss_rule, LIN_LOSS_LIMIT 1 %; validation/g4fieldslab amendment 10, there in the field transport only) on the straight-line transport as an option (step_transport / StepTransport range_mean=True; default off). This campaign decides whether the option is validated against Geant4. Switching the straight transport's default is a separate decision, taken after the downstream workflows that use it are checked.",
  "reference": "Geant4 11.3.2, QGSP_BERT (EM option 0) with multiple-scattering lateral displacement for muons and hadrons (G4EmParameters::SetMuHadLateralDisplacement(true), fieldslab.cc muhad_disp=1; validation/g4fieldslab amendment 1) at its default production cuts, fieldslab.cc on the cases of this folder's campaign.json (cases B1 and B3 of validation/g4fieldslab without the field): muons at normal incidence, every secondary killed at birth (the primary's loss is unchanged; delta rays are not followed), no magnetic field (fieldslab.cc field=none: no field manager), a 1 mm step limit in the iron plates (G4UserLimits with G4StepLimiterPhysics, fieldslab.cc max_step_mm=1; validation/g4fieldslab amendment 4). Two independent halves A and B per case.",
  "kernels": {
-  "definition": "transport.step_transport with field=None (float64; the straight-line transport) and transport_jax.StepTransport with field=None in the device float of the arm: step = campaign.json kernel_step_mm (500), max_iter 400, radiative on, the G4MuBetheBlochModel dE/dx corrections on (corrections=None, the default), the column of the case's z layers covering the box [front, z_end] (air, iron, vinyltoluene, air; validation/g4fieldslab analyze.ZLayers with segments up to kernel_step_mm) with the registered G4_Fe, G4_PLASTIC_SC_VINYLTOLUENE and G4_AIR; range_mean as the arm says. The state at the last plane is read from the straight segments as validation/g4fieldslab criteria.json kernel_last_plane with zero field (the segment's direction).",
+  "definition": "transport.step_transport with field=None (float64; the straight-line transport) and transport_jax.StepTransport with field=None in the device float of the arm: step = campaign.json kernel_step_mm (25; amendment 1), max_iter 400, radiative on, the G4MuBetheBlochModel dE/dx corrections on (corrections=None, the default), the column of the case's z layers covering the box [front, z_end] (air, iron, vinyltoluene, air; validation/g4fieldslab analyze.ZLayers with segments up to kernel_step_mm) with the registered G4_Fe, G4_PLASTIC_SC_VINYLTOLUENE and G4_AIR; range_mean as the arm says. The state at the last plane is read from the straight segments as validation/g4fieldslab criteria.json kernel_last_plane with zero field (the segment's direction).",
   "arms": {
    "numpy_rule": "transport.step_transport, range_mean=True",
    "numpy_default": "transport.step_transport, range_mean unset (the current default, off)",
@@ -58,6 +58,7 @@
   "why_split": "The rule changes the mean energy loss; the observables that follow from it are where and whether the muon stops and what it keeps (loss_observables). The straight transport's scattering (Highland on each step's x/X0, one kink per step at its x/X0 centroid) is not changed by the rule and was never matched to Geant4's single-scattering model; its tests (scattering_observables) are recorded for every arm with no pass line."
  },
  "pass": {
+  "alpha": 0.001,
   "null": "Geant4 B vs Geant4 A over every test of both cases: Bonferroni-corrected minimum p >= 0.001, or the campaign is void",
   "rule_arms": "numpy_rule, device_rule_float64 and device_rule_float32, each: Bonferroni-corrected minimum p over the loss_observables tests of both cases >= 0.001 (Bonferroni over the number of those tests)",
   "numpy_default": "every test recorded with the same statistics, no pass line: the comparison that shows what the rule changes",
@@ -73,5 +74,14 @@
   "range": "per arm and case: stopped fraction, mean stop z, mean and RMS / mean of the iron thickness before the stop point, and the rule-minus-default shift of the mean iron to the stop (numpy_rule - numpy_default, with its statistical error); no pass line",
   "timing": "Geant4 CPU ms per muon per case; kernel muons per second per arm on the host of the record; no pass line"
  },
- "amendments": []
+ "amendments": [
+  {
+   "n": 1,
+   "date": "2026-12-23",
+   "before": "the campaign's kernel comparisons (the Geant4 capture of S1 and S3 was done; no record of this campaign was combined)",
+   "change": "kernel step (campaign.json kernel_step_mm and kernel_substep_mm) 500 mm -> 25 mm; pass.alpha states the 0.001 the pass lines already used",
+   "why": "At 500 mm a step spans up to 10 plates. The straight transport sums each material over the step and places a stop at the material's entry (its centroid in the step minus half its length) plus the remaining range, as if the step's iron were one block, so stop_z and layers measured that placement, not the energy loss the rule changes: up to about 175 mm in z (2 to 3 layers), for the rule and the default alike. An independent review of the campaign found it; a 2000-muon pilot of the NumPy arms, run to time the jobs, showed both NumPy arms at p ~ 0 on stop_z and layers with the null passing. At 25 mm every material is one contiguous piece in each step, so the placement is exact; the slices stay at SLICE_FRAC of the kinetic energy or the iron in the step, so the rule still acts on every slice.",
+   "pass_lines": "unchanged"
+  }
+ ]
 }
