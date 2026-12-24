@@ -50,7 +50,7 @@ def highland_theta0(p, x_over_x0, mass=eloss.MMU):
 def tail_threshold(chic2, theta0, k=None, iterations=30):
     """transport.tail_threshold on the device: k * theta0 when k is given, else the Newton solution (from u = 6, at
     least u = 2) of u^4 exp(-u^2/2) = 2 chi_c^2 / theta0^2, times theta0. The ratio guard is the dtype's tiny
-    (precision.tiny_of: 1e-300 in float64, as the NumPy reference)."""
+    (precision.tiny_of: 1e-300 in float64, as the NumPy reference); u = 2 where there is no crossing, as there."""
     th0 = jnp.maximum(theta0, 1e-12)
     if k is not None:
         return k * th0
@@ -59,9 +59,12 @@ def tail_threshold(chic2, theta0, k=None, iterations=30):
 
     def body(_, u):
         h = 4 * jnp.log(u) - 0.5 * u * u - lr
-        return jnp.maximum(u - h / (4 / u - u), 2.0)
+        d = 4 / u - u                                     # 0 at u = 2: no step there (double where: finite grads)
+        neg = d < 0
+        return jnp.maximum(u - jnp.where(neg, h / jnp.where(neg, d, -1.0), 0.0), 2.0)
 
-    return lax.fori_loop(0, iterations, body, jnp.full_like(r, 6.0)) * th0
+    u = lax.fori_loop(0, iterations, body, jnp.full_like(r, 6.0))
+    return jnp.where(lr >= T.TAIL_LHS_MAX, 2.0, u) * th0
 
 
 def poisson_small(lam, u, n):

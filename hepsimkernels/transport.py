@@ -517,21 +517,27 @@ def material_step(rng, mat, pvec, mass, length_mm, thickness_x0_before=0, tk_sto
     return after, fraction, stopped
 
 
+TAIL_LHS_MAX = 4 * np.log(2.0) - 2.0     # max of 4 ln u - u^2 / 2 (at u = 2): tail_threshold's no-crossing bound
+
+
 def tail_threshold(chic2, theta0, k=None):
     """Space angle [rad] above which single scatters are added to a Gaussian core of plane width theta0.
 
     k given: k * theta0. k None: the larger angle where the single-scattering density 2 chi_c^2 / theta^3 equals the
     Gaussian space-angle density theta / theta0^2 exp(-theta^2 / (2 theta0^2)), i.e. u^4 exp(-u^2/2) = 2 chi_c^2 /
-    theta0^2 with u = theta / theta0 (Newton from u = 6; at least u = 2, the maximum of the left side)."""
+    theta0^2 with u = theta / theta0 (Newton from u = 6; at least u = 2, the maximum of the left side). Where the
+    right side exceeds that maximum (2 chi_c^2 / theta0^2 > 16 e^-2, no crossing) u = 2."""
     th0 = np.maximum(np.asarray(theta0, float), 1e-12)
     if k is not None:
         return k * th0
     r = np.maximum(np.asarray(chic2, float) / th0 ** 2, 1e-300)
+    lr = np.log(2 * r)
     u = np.full(np.shape(r), 6.0)
     for _ in range(30):
-        h = 4 * np.log(u) - 0.5 * u * u - np.log(2 * r)
-        u = np.maximum(u - h / (4 / u - u), 2.0)
-    return u * th0
+        h = 4 * np.log(u) - 0.5 * u * u - lr
+        d = 4 / u - u                                     # 0 at u = 2: no step there (it would be h / 0)
+        u = np.maximum(u - np.divide(h, d, out=np.zeros_like(u), where=d < 0), 2.0)
+    return np.where(lr >= TAIL_LHS_MAX, 2.0, u) * th0
 
 
 def single_scatter_tail(rng, chic2, theta_min, theta_n=None, theta_max=THETA_TAIL_MAX):

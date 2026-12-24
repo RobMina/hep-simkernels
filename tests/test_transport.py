@@ -147,6 +147,18 @@ def test_tail_threshold_crossing_and_fixed_k():
     assert abs(u ** 4 * np.exp(-u * u / 2) - 2 * c[0] / th0[0] ** 2) < 1e-10 and u > 2
 
 
+def test_tail_threshold_without_crossing_is_two_widths():
+    """2 chi_c^2 / theta0^2 above 16 e^-2 (max of u^4 exp(-u^2/2), at u = 2): no crossing, u = 2 and finite (it was NaN:
+    the Newton step divided by the zero slope at u = 2). A 40 MeV electron's straw-wall chord gave such a group."""
+    th0 = np.array([1.7874e-3, 1e-3, 1e-3, 1e-3])
+    c = np.array([5.09e-6, 2e-6, 0.5 * 16 * np.exp(-2.0) * 1e-6 * 1.0001, 1e-8])
+    u = T.tail_threshold(c, th0) / th0
+    assert np.all(np.isfinite(u))
+    assert np.allclose(u[:3], 2.0) and u[3] > 2.0
+    with np.errstate(all="raise"):                         # no division by zero or invalid value on the way
+        T.tail_threshold(c, th0)
+
+
 def test_chic2_matches_lynch_dahl_aluminium():
     # Lynch-Dahl: chi_c^2 = 0.157 Z(Z+1)/A rho t / (p beta)^2; 1 cm Al at 1 GeV/c
     p = 1000.0
