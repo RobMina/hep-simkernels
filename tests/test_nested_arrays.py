@@ -2,7 +2,8 @@
 read flat by csg.NestedNavigator: the volume at points (every array element at its own centre included), the volume
 a step enters, and straight lines walked with next_boundary give each volume's own-region path. Host (NumPy) and
 device (JAX) in float64, device in float32; arrays of arrays (tiles holding chips), several mothers sharing one array
-(one of them rotated), an array at the nest's top level, and the build's refusals.
+(one of them rotated), elements of one mother in two rotations, an array at the nest's top level, and the
+build's refusals.
 """
 import numpy as np
 import pytest
@@ -18,7 +19,7 @@ TILE_Z = (-100.0, 100.0)
 PLANES = (((-500.0, 0.0, 0.0), None), ((500.0, 0.0, 0.0), (90, 0, 0)))   # the second plane turned about x
 
 
-def nest(chip_shift=None, drop_chip=None, pin=False, die_shift=None, chip_y=CHIP_Y, tile_rot=None):
+def nest(chip_shift=None, drop_chip=None, pin=False, die_shift=None, chip_y=CHIP_Y, tile_rot=None, flip=False):
     """(name, material, shape, position, rotation, mother) of the synthetic nest; the arguments break one rule."""
     out = [("Hall", "G4_Galactic", ("box", 4000, 4000, 4000), (0, 0, 0), None, None),
            ("Block", "LAr", ("box", 600, 400, 300), (0, 0, 0), None, "Hall"),
@@ -27,7 +28,7 @@ def nest(chip_shift=None, drop_chip=None, pin=False, die_shift=None, chip_y=CHIP
         out.append((f"Plane{p}", "LAr", ("box", 10, 300, 200), pos, rot, "Block"))
         for t, (ty, tz) in enumerate((y, z) for y in TILE_Y for z in TILE_Z):
             tile = f"Tile{p}_{t}"
-            r = tile_rot if (p, t) == (1, 3) else None
+            r = tile_rot if (p, t) == (1, 3) else (180, 0, 0) if flip and tz > 0 else None
             out += [(tile, "LAr", ("box", 10, 100, 100), (0, ty, tz), r, f"Plane{p}"),
                     (f"Board{p}_{t}", "G10", ("box", 4, 100, 100), (6, 0, 0), None, tile)]
             for c, (cy, cz) in enumerate((y, z) for y in chip_y for z in CHIP_Z):
@@ -212,13 +213,51 @@ def test_in_a_box_lattice(flat, which):
     (dict(pin=True), "tiles", "Chip lattice box overlaps Pin in Tile"),
     (dict(die_shift=(0, 1, 3, (0, 1, 0))), "chips", "Chip elements in Tile are not identical"),
     (dict(chip_y=(-90.0, 0.0, 90.0)), "tiles", "leaves its mother Tile"),
-    (dict(tile_rot=(90, 0, 0)), "tiles", "different rotations"),
+    # the turned tile is an array of its own and leaves a hole in the others' grid
+    (dict(tile_rot=(90, 0, 0)), "tiles", r"Tile elements in Plane: .*do not fill their \(1, 3, 2\) grid"),
 ])
 def test_refusals(tmp_path, kw, arrays, match):
     """Each broken rule is refused (with tiles arrayed, a tile that differs is refused before its chips are read)."""
     bad = read(tmp_path / "bad.gdml", nest(**kw))
     with pytest.raises(ValueError, match=match):
         nested_arrays(bad, ARRAYS[arrays])
+
+
+@pytest.fixture(scope="module")
+def flipped(tmp_path_factory):
+    """The nest with each plane's second column of tiles turned 180 degrees about x (the tiles face each other)."""
+    return read(tmp_path_factory.mktemp("flip") / "nest.gdml", nest(flip=True))
+
+
+@pytest.mark.parametrize("which,dt", [("host", np.float64), ("device", np.float64), ("device", np.float32)])
+def test_turned_elements_form_their_own_array(flipped, which, dt):
+    """Tiles of one mother in two rotations: two arrays (one column each), shared by both planes; the volume at
+    points, the first step and walked lines are the flat nest's."""
+    flat = flipped
+    na = build(flat, which)
+    tiles = [i for i in na.inserts if i["name"] == "Tile"]
+    assert [(i["hosts"], i["lattice"].shape) for i in tiles] == [(2, (1, 3, 1))] * 2
+    for name, off in (("Die", 0), ("Chip", (0, 12, 0)), ("Tile", 0), ("Board", 0)):
+        c, want = centres(flat, name, np.broadcast_to(off, 3))
+        np.testing.assert_array_equal(np.asarray(na.locate(c.astype(dt))), want, err_msg=name)
+    x, u = sample(flat, 20000, 5)
+    got = np.asarray(na.locate(x.astype(dt)))
+    bad = np.flatnonzero(got != flat.locate(x.astype(dt).astype(float)))
+    assert len(bad) == 0 if dt == np.float64 else len(bad) <= len(x) // 1000
+    if dt == np.float64:
+        lab, d = (np.asarray(v) for v in na.next_boundary(x, u, 500.0))
+        want_lab, want_d = flat.next_boundary(x, u, 500.0)
+        np.testing.assert_array_equal(lab, want_lab)
+        assert np.all(d > 0) and np.all(d <= want_d + 1e-9)
+    rng = np.random.default_rng(6)
+    n = 200
+    x = np.c_[rng.choice([-700.0, 300.0], n), rng.uniform(-380, 380, n), rng.uniform(-280, 280, n)]
+    u = T.unit(np.c_[np.ones(n), rng.normal(0, 0.3, (n, 2))])
+    length = np.full(n, 400.0)
+    got, _ = walk(na, x, u, length, dt, len(flat.labels))
+    want = np.c_[np.zeros(n), flat.volume_columns(x, x + u * length[:, None])]
+    want[:, 0] = length - want[:, 1:].sum(axis=1)
+    assert np.abs(got - want).max() <= (1e-6 if dt == np.float64 else 0.05)
 
 
 def test_unknown_name(flat):
