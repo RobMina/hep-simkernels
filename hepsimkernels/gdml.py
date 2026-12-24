@@ -92,23 +92,29 @@ _SOLID_LENGTHS = {
 }
 _CHILD_LENGTHS = {"zplane": ("z", "rmin", "rmax"), "rzpoint": ("r", "z"), "twoDimVertex": ("x", "y"),
                   "section": ("zPosition", "xOffset", "yOffset")}
+# angle attributes of GDML solids (in their aunit; Geant4 reads rad when aunit is absent)
+_SOLID_ANGLES = ("startphi", "deltaphi", "starttheta", "deltatheta", "alpha", "theta", "phi", "alpha1", "alpha2",
+                 "inst", "outst", "twistedangle", "PhiTwist", "Alph", "Theta", "Phi")
+_NUMBER = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?")
 
 
 def _number(e, attr, what):
-    try:
-        return float(e.get(attr))
-    except ValueError:
+    """e's attribute as a float: a plain decimal number only (no expressions, constants, nan, inf or underscores)."""
+    v = e.get(attr).strip()
+    if not _NUMBER.fullmatch(v):
         raise ValueError(f"{what}: {attr}={e.get(attr)!r} is not a number (GDML expressions, constants and variables "
-                         "are not evaluated)") from None
+                         "are not evaluated)")
+    return float(v)
 
 
 def _inline(e, defined, what):
-    """Replace e's position/rotation references (also a boolean's first*) by the defined elements, positions in mm."""
-    for tag in ("position", "rotation", "firstposition", "firstrotation"):
+    """Replace e's position/rotation/scale references (also a boolean's first*) by the defined elements, positions in
+    mm, rotations with their unit written out (rad where the GDML gives none, as Geant4 reads it)."""
+    for tag in ("position", "rotation", "scale", "firstposition", "firstrotation", "firstscale"):
         ref = e.find(tag + "ref")
         if ref is not None:
             d = defined.get(ref.get("ref"))
-            kind = "rotation" if tag.endswith("rotation") else "position"
+            kind = tag.removeprefix("first")
             if d is None or d.tag != kind:
                 raise ValueError(f"{what}: no defined {kind} {ref.get('ref')!r}")
             new = ET.Element(tag, {k: v for k, v in d.attrib.items() if k != "name"})
@@ -125,21 +131,28 @@ def _inline(e, defined, what):
                 if q.get(a) is not None:
                     q.set(a, repr(_number(q, a, what) * u))
             q.set("unit", "mm")
-        elif q.get("unit") is not None and q.get("unit") not in _AUNIT:
-            raise ValueError(f"{what}: unknown angle unit {q.get('unit')!r}")
+        elif tag.endswith("rotation"):
+            if q.get("unit") is not None and q.get("unit") not in _AUNIT:
+                raise ValueError(f"{what}: unknown angle unit {q.get('unit')!r}")
+            for a in "xyz":
+                if q.get(a) is not None:
+                    _number(q, a, what)
+            q.set("unit", q.get("unit", "rad"))
 
 
 def in_mm(root):
     """A copy of a parsed GDML (its root element) that hepsimkernels' readers take: every solid's lengths in mm (lunit
     "mm"), and every placement and boolean constituent placed inline (a positionref or rotationref replaced by the
-    defined position or rotation), positions in mm. Angles keep their units. The input is not changed. Write it with
-    ET.ElementTree(in_mm(root)).write(path) and read that with csg or the functions here.
+    defined position or rotation), positions in mm. Angles keep their units; an angle without one (a rotation without
+    unit, a solid's angles without aunit) gets "rad" written out, as Geant4 reads it (hepsimkernels' readers would
+    take deg or refuse). The input is not changed. Write it with ET.ElementTree(in_mm(root)).write(path) and read
+    that with csg or the functions here.
 
     Lengths are scaled from cm or m by the attributes each solid tag has (box x, y, z; tube rmin, rmax, z; zplanes,
     xtru vertices and sections; ...): a solid in another unit or of a tag not listed raises ValueError, and so do
-    values that are not plain numbers (GDML expressions and constants are not evaluated), unknown units and missing
-    defined positions or rotations. Scaled placements (scale, scaleref) are left as they are (the readers refuse
-    them)."""
+    values that are not plain numbers (GDML expressions and constants are not evaluated), unknown length or angle
+    units, missing defined positions, rotations or scales, and divisions or replicas in cm or m. A scaled placement's
+    scaleref is written inline as its scale (the readers refuse scaled placements)."""
     root = _copy.deepcopy(root)
     define = root.find("define")
     defined = {} if define is None else {d.get("name"): d for d in define}
@@ -149,24 +162,31 @@ def in_mm(root):
         u = _LUNIT.get(s.get("lunit", "mm"))
         if u is None:
             raise ValueError(f"{what}: unknown length unit {s.get('lunit')!r}")
+        if s.get("aunit") is not None and s.get("aunit") not in _AUNIT:
+            raise ValueError(f"{what}: unknown angle unit {s.get('aunit')!r}")
         if s.tag not in _SOLID_LENGTHS:
             if u != 1.0:
                 raise ValueError(f"{what}: a {s.tag} in {s.get('lunit')} is not converted to mm")
             continue
-        if u != 1.0:
-            for a in _SOLID_LENGTHS[s.tag]:
-                if s.get(a) is not None:
-                    s.set(a, repr(_number(s, a, what) * u))
-            for c in s:
-                for a in _CHILD_LENGTHS.get(c.tag, ()):
-                    if c.get(a) is not None:
-                        c.set(a, repr(_number(c, a, what) * u))
+        for a in _SOLID_LENGTHS[s.tag]:
+            if s.get(a) is not None:
+                s.set(a, repr(_number(s, a, what) * u))
+        for c in s:
+            for a in _CHILD_LENGTHS.get(c.tag, ()):
+                if c.get(a) is not None:
+                    c.set(a, repr(_number(c, a, what) * u))
         if s.get("lunit") is not None:
             s.set("lunit", "mm")
+        if s.get("aunit") is None and any(s.get(a) is not None for a in _SOLID_ANGLES):
+            s.set("aunit", "rad")
         _inline(s, defined, what)
     for v in [*root.iter("volume"), *root.iter("assembly")]:
         for pv in v.findall("physvol"):
             _inline(pv, defined, f"placement in {v.get('name')}")
+    for d in [*root.iter("divisionvol"), *root.iter("replicavol")]:
+        for e in d.iter():
+            if _LUNIT.get(e.get("unit"), 1.0) != 1.0:                   # a length unit other than mm
+                raise ValueError(f"a {d.tag} in {e.get('unit')} is not converted to mm")
     return root
 
 
@@ -626,7 +646,7 @@ def subtree_pieces(gdml_path, mothers=None, bbox=None, ngon=WD.NGON, exclude=Non
             n = _leaf(child, copy)
             pos, Rl = _position(pv.find("position")), _rotation(pv.find("rotation"))
             if child not in vols or pos is None or Rl is None or \
-                    any(pv.find(k) is not None for k in ("positionref", "rotationref", "scale")):
+                    any(pv.find(k) is not None for k in ("positionref", "rotationref", "scale", "scaleref")):
                 k = (n, "assembly" if child not in vols else "placement", "")
                 skipped[k] = skipped.get(k, 0) + 1
                 continue
