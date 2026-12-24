@@ -1,5 +1,5 @@
 #!/bin/bash
-# Comparison stage: one single-core array task per (case, arm): arm 0 the null and both NumPy arms (rule, default), 1
+# Comparison stage: one single-core array task per (case, arm): arm 0 the null and the NumPy arms (rule, cut, default), 1
 # the device rule arm in float64, 2 in float32. The task after the last case runs the parity check of field=None against
 # main (MAIN, a hep-simkernels tree at the main commit criteria.json names) in both device floats.
 #   sbatch -A <account> -p <partition> -c 1 --mem 8G -t <time> --array=0-<3 x cases> -o <log> \

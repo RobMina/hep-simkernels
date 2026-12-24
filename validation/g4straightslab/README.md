@@ -20,16 +20,22 @@ independent halves A and B.
 
 ## Criteria
 
-Declared in `criteria.json` before any capture or comparison of this campaign:
+Declared in `criteria.json` before any capture or comparison of this campaign, and amended twice (dated in the file,
+with what was seen) before the full comparison:
 
-- Arms: Geant4 B vs A (null); the NumPy transport with the rule (`numpy_rule`) and with the current default
-  (`numpy_default`); the device transport with the rule in float64 and float32. 200k kernel muons per arm and case.
+- Arms: Geant4 B vs A (null); the NumPy transport with the rule and Geant4's delta-ray cut (`numpy_rule`), with the
+  cut alone (`numpy_cut`) and with the current default, neither (`numpy_default`); the device transport with the rule
+  and the cut in float64 and float32. 200k kernel muons per arm and case.
 - Observables and tests are those of validation/g4fieldslab, without the bend-sign fraction.
 - Each rule arm passes when the Bonferroni-corrected minimum p over the loss observables of both cases is at least
   0.001. The loss observables are the stopped, back and side fractions, stop z, layers crossed and exit |p|.
 - The scattering observables (exit and last-plane positions and angles) are recorded with no pass line. The rule does
   not change them, and the straight transport's Highland scattering (one kink per step) was never matched to Geant4.
-- `numpy_default` is recorded with the same tests and no pass line: it shows what the rule changes.
+- `numpy_cut` and `numpy_default` are recorded with the same tests and no pass line: they show what the rule and the
+  cut change.
+- The rule arms take the delta-ray cut (amendment 2): `delta_cut` on straight lines, an option like `range_mean`,
+  default off. Without it the straight transport samples Urban fluctuations over the whole delta spectrum, and its
+  range straggling is wider than Geant4's whatever the rule does. The field transport has always used the cut.
 - Parity: the field=None track sets of validation/g4fieldslab `parity.py` hash identically to main's (at the commit
   `criteria.json` names), in both device floats.
 - The kernels step 25 mm (amendment 1). Each material is then one contiguous piece in every step, so the transport's

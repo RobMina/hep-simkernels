@@ -1,14 +1,14 @@
 """Compare the straight-line transport (step_transport / StepTransport, field=None) with the field-free Geant4 captures
 of this folder's campaign.json (validation/g4fieldslab fieldslab.cc, field=none), with and without Geant4's mean rule
-per slice (range_mean).
+per slice (range_mean) and Geant4's delta-ray cut (delta_cut, campaign.json kernel_delta_cut_MeV).
 
     python validation/g4straightslab/straight.py RUN_DIR --arms null,numpy --output rec_np.json
     HEPSIMK_DEVICE_FLOAT=float32 python validation/g4straightslab/straight.py RUN --arms device --output rec_d32.json
     python validation/g4straightslab/straight.py --combine WORK/out/*.json --output record.json
 
 Per case it reads the Geant4 halves A and B and builds the arms of criteria.json: Geant4 B vs A (null), the NumPy
-transport with the rule (numpy_rule) and with the current default (numpy_default), and the device transport with the
-rule in the float of HEPSIMK_DEVICE_FLOAT (device_rule_float64 / _float32), against Geant4 A+B, with the observables
+transport with the rule and the cut (numpy_rule), with the cut alone (numpy_cut) and with the current default, neither
+(numpy_default), and the device transport with the rule and the cut in the float of HEPSIMK_DEVICE_FLOAT (device_rule_float64 / _float32), against Geant4 A+B, with the observables
 and tests of validation/g4fieldslab (analyze.compare) except the bend-sign fraction, which has no meaning without a
 field. --combine merges the partial records and the parity checks (validation/g4fieldslab parity.py --compare) into one
 record and gives the verdicts of criteria.json.
@@ -32,10 +32,10 @@ import campaign as C  # noqa: E402
 
 ZERO_FIELD = np.zeros(3)          # observe() reads the last plane from the segments; with B = 0 its direction is theirs
 RULE_ARMS = ("numpy_rule", "device_rule_float64", "device_rule_float32")
-SEEDS = {"numpy_rule": 7919, "numpy_default": 7919, "device_rule_float64": 104729, "device_rule_float32": 104779}
+SEEDS = {"numpy_rule": 7919, "numpy_cut": 7919, "numpy_default": 7919, "device_rule_float64": 104729, "device_rule_float32": 104779}
 
 
-def numpy_arm(camp, case, n, seed, rule, chunk=10000):
+def numpy_arm(camp, case, n, seed, rule, cut, chunk=10000):
     from hepsimkernels import transport as T
     zl = A.ZLayers(camp, case)
     lo, hi = C.box(camp, case)
@@ -46,7 +46,8 @@ def numpy_arm(camp, case, n, seed, rule, chunk=10000):
         o, d, p = A.gun(camp, case, min(chunk, n - s))
         seg, dist, pc, stopped, end, dend = T.step_transport(rng, zl.column, mats, o, d, p, lo, hi,
                                                              step=float(camp["kernel_step_mm"]), return_end=True,
-                                                             range_mean=True if rule else None)
+                                                             range_mean=True if rule else None,
+                                                             delta_cut=A.kernel_cuts(camp) if cut else None)
         parts.append(A.observe(camp, case, zl, ZERO_FIELD, seg, pc, stopped, end, dend))
     return A.cat_obs(parts)
 
@@ -56,7 +57,7 @@ def device_arm(camp, case, n, seed, batch=4096, per_chunk=4):
     zl = A.ZLayers(camp, case)
     lo, hi = C.box(camp, case)
     st = TJ.StepTransport(None, A.kernel_mats(zl), lo, hi, step=float(camp["kernel_step_mm"]), batch_size=batch,
-                          navigator=zl, range_mean=True)
+                          navigator=zl, range_mean=True, delta_cut=A.kernel_cuts(camp))
     parts, chunk = [], batch * per_chunk
     for s in range(0, n, chunk):
         o, d, p = A.gun(camp, case, min(chunk, n - s))
@@ -107,8 +108,9 @@ def analyse(a, crit, sha) -> int:
             c["arms"]["null"] = compare(ha, hb, nbins)
         kernels = []
         if "numpy" in arms:
-            kernels += [("numpy_rule", lambda n: numpy_arm(camp, case, n, SEEDS["numpy_rule"] + ci, True)),
-                        ("numpy_default", lambda n: numpy_arm(camp, case, n, SEEDS["numpy_default"] + ci, False))]
+            kernels += [(arm, lambda n, arm=arm, r=r, k=k: numpy_arm(camp, case, n, SEEDS[arm] + ci, r, k))
+                        for arm, r, k in (("numpy_rule", True, True), ("numpy_cut", False, True),
+                                          ("numpy_default", False, False))]
         if "device" in arms:
             arm = f"device_rule_{dt_name}"
             kernels.append((arm, lambda n, arm=arm: device_arm(camp, case, n, SEEDS[arm] + ci)))
@@ -129,7 +131,7 @@ def analyse(a, crit, sha) -> int:
     return 0
 
 
-ARMS = ("null", "numpy_rule", "numpy_default", "device_rule_float64", "device_rule_float32")
+ARMS = ("null", "numpy_rule", "numpy_cut", "numpy_default", "device_rule_float64", "device_rule_float32")
 PARITY_MAIN = "1187a58"     # criteria.json deterministic_checks.parity: field=None against main at this commit
 
 
@@ -166,20 +168,23 @@ def check_complete(camp, cases, crit):
 
 
 def range_shift(cases):
-    """numpy_rule - numpy_default: mean iron to the stop [mm], with its statistical error."""
+    """Mean iron to the stop [mm] of the NumPy arms and Geant4, and the shifts the options make: the rule
+    (numpy_rule - numpy_cut) and the cut (numpy_cut - numpy_default), each with its statistical error. The NumPy arms
+    share a seed, so their samples are correlated: the quadrature sum bounds the error from above."""
     out = {}
     for name, c in cases.items():
         s = c["summary"]
-        if "numpy_rule" not in s or "numpy_default" not in s or "iron_to_stop_mm" not in s["numpy_rule"]:
+        arms = ("numpy_rule", "numpy_cut", "numpy_default")
+        if not all(a in s and "iron_to_stop_mm" in s[a] for a in arms):
             continue
-        r, d = s["numpy_rule"], s["numpy_default"]
-        mr, md = r["iron_to_stop_mm"]["mean"], d["iron_to_stop_mm"]["mean"]
-        er = r["iron_to_stop_mm"]["rms_over_mean"] * mr / np.sqrt(r["stopped"])
-        ed = d["iron_to_stop_mm"]["rms_over_mean"] * md / np.sqrt(d["stopped"])
+        m = {a: s[a]["iron_to_stop_mm"]["mean"] for a in arms}
+        e = {a: s[a]["iron_to_stop_mm"]["rms_over_mean"] * m[a] / np.sqrt(s[a]["stopped"]) for a in arms}
         g = s["geant4"]["iron_to_stop_mm"]["mean"] if "iron_to_stop_mm" in s["geant4"] else None
-        # the two NumPy arms share a seed, so their samples are correlated: the quadrature sum overstates the error
-        out[name] = {"rule_minus_default_mm": mr - md, "error_mm_uncorrelated_bound": float(np.hypot(er, ed)),
-                     "geant4_mm": g, "rule_mm": mr, "default_mm": md}
+        out[name] = {"geant4_mm": g, **{f"{a}_mm": m[a] for a in arms},
+                     "rule_shift_mm": m["numpy_rule"] - m["numpy_cut"],
+                     "rule_shift_error_bound_mm": float(np.hypot(e["numpy_rule"], e["numpy_cut"])),
+                     "cut_shift_mm": m["numpy_cut"] - m["numpy_default"],
+                     "cut_shift_error_bound_mm": float(np.hypot(e["numpy_cut"], e["numpy_default"]))}
     return out
 
 
@@ -214,7 +219,7 @@ def combine(paths, crit, sha, out: Path) -> int:
     for arm in RULE_ARMS:
         verdicts[arm] = verdict(cases, arm, set(t["loss_observables"]), alpha)
     reported = {f"{arm}/{part}": verdict(cases, arm, set(t[f"{part}_observables"]), alpha)
-                for arm in (*RULE_ARMS, "numpy_default") for part in ("loss", "scattering")}
+                for arm in (*RULE_ARMS, "numpy_cut", "numpy_default") for part in ("loss", "scattering")}
     reported = {k: v for k, v in reported.items() if v is not None}
     for v in reported.values():
         v.pop("pass")

@@ -1,14 +1,15 @@
 {
  "comment": "Declared on 2026-12-23, before any Geant4 capture or kernel comparison of this campaign exists. The records carry this file's sha256; an amendment is recorded here, dated, before the run it affects. Lengths in mm, momenta in MeV/c, angles in rad.",
- "subject": "Geant4's continuous-loss mean rule per slice of slab_loss (transport.mean_loss_rule, LIN_LOSS_LIMIT 1 %; validation/g4fieldslab amendment 10, there in the field transport only) on the straight-line transport as an option (step_transport / StepTransport range_mean=True; default off). This campaign decides whether the option is validated against Geant4. Switching the straight transport's default is a separate decision, taken after the downstream workflows that use it are checked.",
+ "subject": "Geant4's continuous-loss mean rule per slice of slab_loss (transport.mean_loss_rule, LIN_LOSS_LIMIT 1 %; validation/g4fieldslab amendment 10, there in the field transport only) on the straight-line transport as an option (step_transport / StepTransport range_mean=True; default off). This campaign decides whether the option is validated against Geant4. Switching the straight transport's default is a separate decision, taken after the downstream workflows that use it are checked. Amendment 2: the rule arms also take Geant4's delta-ray cut (step_transport / StepTransport delta_cut, an option on straight lines since amendment 2, default no cut), because without it the straight transport's range straggling is wider than Geant4's whatever the rule does.",
  "reference": "Geant4 11.3.2, QGSP_BERT (EM option 0) with multiple-scattering lateral displacement for muons and hadrons (G4EmParameters::SetMuHadLateralDisplacement(true), fieldslab.cc muhad_disp=1; validation/g4fieldslab amendment 1) at its default production cuts, fieldslab.cc on the cases of this folder's campaign.json (cases B1 and B3 of validation/g4fieldslab without the field): muons at normal incidence, every secondary killed at birth (the primary's loss is unchanged; delta rays are not followed), no magnetic field (fieldslab.cc field=none: no field manager), a 1 mm step limit in the iron plates (G4UserLimits with G4StepLimiterPhysics, fieldslab.cc max_step_mm=1; validation/g4fieldslab amendment 4). Two independent halves A and B per case.",
  "kernels": {
-  "definition": "transport.step_transport with field=None (float64; the straight-line transport) and transport_jax.StepTransport with field=None in the device float of the arm: step = campaign.json kernel_step_mm (25; amendment 1), max_iter 400, radiative on, the G4MuBetheBlochModel dE/dx corrections on (corrections=None, the default), the column of the case's z layers covering the box [front, z_end] (air, iron, vinyltoluene, air; validation/g4fieldslab analyze.ZLayers with segments up to kernel_step_mm) with the registered G4_Fe, G4_PLASTIC_SC_VINYLTOLUENE and G4_AIR; range_mean as the arm says. The state at the last plane is read from the straight segments as validation/g4fieldslab criteria.json kernel_last_plane with zero field (the segment's direction).",
+  "definition": "transport.step_transport with field=None (float64; the straight-line transport) and transport_jax.StepTransport with field=None in the device float of the arm: step = campaign.json kernel_step_mm (25; amendment 1), max_iter 400, radiative on, the G4MuBetheBlochModel dE/dx corrections on (corrections=None, the default), the column of the case's z layers covering the box [front, z_end] (air, iron, vinyltoluene, air; validation/g4fieldslab analyze.ZLayers with segments up to kernel_step_mm) with the registered G4_Fe, G4_PLASTIC_SC_VINYLTOLUENE and G4_AIR; range_mean and delta_cut (campaign.json kernel_delta_cut_MeV) as the arm says. The state at the last plane is read from the straight segments as validation/g4fieldslab criteria.json kernel_last_plane with zero field (the segment's direction).",
   "arms": {
-   "numpy_rule": "transport.step_transport, range_mean=True",
-   "numpy_default": "transport.step_transport, range_mean unset (the current default, off)",
-   "device_rule_float64": "transport_jax.StepTransport in float64, range_mean=True",
-   "device_rule_float32": "transport_jax.StepTransport in float32, range_mean=True"
+   "numpy_rule": "transport.step_transport, range_mean=True, delta_cut = kernel_delta_cut_MeV",
+   "numpy_cut": "transport.step_transport, delta_cut = kernel_delta_cut_MeV, range_mean unset (off)",
+   "numpy_default": "transport.step_transport, range_mean and delta_cut unset (the current default: neither)",
+   "device_rule_float64": "transport_jax.StepTransport in float64, range_mean=True, delta_cut = kernel_delta_cut_MeV",
+   "device_rule_float32": "transport_jax.StepTransport in float32, range_mean=True, delta_cut = kernel_delta_cut_MeV"
   },
   "events": {
    "per_arm": 200000,
@@ -61,7 +62,7 @@
   "alpha": 0.001,
   "null": "Geant4 B vs Geant4 A over every test of both cases: Bonferroni-corrected minimum p >= 0.001, or the campaign is void",
   "rule_arms": "numpy_rule, device_rule_float64 and device_rule_float32, each: Bonferroni-corrected minimum p over the loss_observables tests of both cases >= 0.001 (Bonferroni over the number of those tests)",
-  "numpy_default": "every test recorded with the same statistics, no pass line: the comparison that shows what the rule changes",
+  "numpy_default": "numpy_cut and numpy_default: every test recorded with the same statistics, no pass line: the comparisons that show what the rule and the cut change",
   "option_validated": "the null passes, every rule arm passes, and the deterministic checks pass"
  },
  "deterministic_checks": {
@@ -71,7 +72,7 @@
   }
  },
  "descriptive": {
-  "range": "per arm and case: stopped fraction, mean stop z, mean and RMS / mean of the iron thickness before the stop point, and the rule-minus-default shift of the mean iron to the stop (numpy_rule - numpy_default, with its statistical error); no pass line",
+  "range": "per arm and case: stopped fraction, mean stop z, mean and RMS / mean of the iron thickness before the stop point; the rule's shift of the mean iron to the stop (numpy_rule - numpy_cut) and the cut's (numpy_cut - numpy_default), each with an upper bound on its statistical error (the arms share a seed); no pass line",
   "timing": "Geant4 CPU ms per muon per case; kernel muons per second per arm on the host of the record; no pass line"
  },
  "amendments": [
@@ -82,6 +83,14 @@
    "change": "kernel step (campaign.json kernel_step_mm and kernel_substep_mm) 500 mm -> 25 mm; pass.alpha states the 0.001 the pass lines already used",
    "why": "At 500 mm a step spans up to 10 plates. The straight transport sums each material over the step and places a stop at the material's entry (its centroid in the step minus half its length) plus the remaining range, as if the step's iron were one block, so stop_z and layers measured that placement, not the energy loss the rule changes: up to about 175 mm in z (2 to 3 layers), for the rule and the default alike. An independent review of the campaign found it; a 2000-muon pilot of the NumPy arms, run to time the jobs, showed both NumPy arms at p ~ 0 on stop_z and layers with the null passing. At 25 mm every material is one contiguous piece in each step, so the placement is exact; the slices stay at SLICE_FRAC of the kinetic energy or the iron in the step, so the rule still acts on every slice.",
    "pass_lines": "unchanged"
+  },
+  {
+   "n": 2,
+   "date": "2026-12-23",
+   "before": "the campaign's full kernel comparisons (no record of this campaign was combined)",
+   "seen": "a 2000-muon pilot at the 25 mm step, run to time the jobs: the NumPy rule and default arms and the S1 device rule arms failed stop_z and layers (p < 1e-5) with the null passing, while the mean iron before the stop agreed with Geant4 (S1 280.05 mm rule, 280.15 default, 280.07 Geant4). Their RMS / mean of the iron before the stop was wider than Geant4's (S1 0.0357 against 0.0319, S3 0.0483 against 0.0398). A 5000-muon diagnostic of the field transport at zero field gave 0.0313 / 0.0413 with its delta-ray cut and 0.0355 / 0.0474 without it: the width comes from the straight transport having no delta-ray cut (the Urban sampler over the whole delta spectrum), not from the rule.",
+   "change": "step_transport / StepTransport take delta_cut on straight lines (an option, default no cut, so the default output is unchanged); the rule arms run with Geant4's cuts (campaign.json kernel_delta_cut_MeV, as validation/g4fieldslab); a numpy_cut arm (the cut without the rule) is recorded with no pass line, so the rule's own effect is numpy_rule - numpy_cut; the subject is the rule with the cut",
+   "pass_lines": "unchanged (alpha, observables and Bonferroni as declared)"
   }
  ]
 }

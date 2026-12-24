@@ -1,8 +1,13 @@
 {
- "comment": "Field-free Geant4 reference for the straight-line transport (step_transport field=None): cases B1 and B3 of validation/g4fieldslab (same stack, gun, physics list, lateral displacement and 1 mm step limit in iron) without a magnetic field (fieldslab.cc field=none). field_T and tms3_half_x_mm are unused (fieldslab.cc's command line takes them). kernel_step_mm: the straight transport's step, also the longest segment ZLayers spans (analyze.ZLayers reads kernel_substep_mm). 25 mm is not above the shortest gap between two pieces of one material in the stack (air: 15 mm iron + 10 mm scintillator), so each material is one contiguous piece in every step and the transport's stop point (the material's entry in the step plus the remaining range) is exact; criteria.json amendment 1.",
+ "comment": "Field-free Geant4 reference for the straight-line transport (step_transport field=None): cases B1 and B3 of validation/g4fieldslab (same stack, gun, physics list, lateral displacement and 1 mm step limit in iron) without a magnetic field (fieldslab.cc field=none). field_T and tms3_half_x_mm are unused (fieldslab.cc's command line takes them). kernel_step_mm: the straight transport's step, also the longest segment ZLayers spans (analyze.ZLayers reads kernel_substep_mm). 25 mm is not above the shortest gap between two pieces of one material in the stack (air: 15 mm iron + 10 mm scintillator), so each material is one contiguous piece in every step and the transport's stop point (the material's entry in the step plus the remaining range) is exact; criteria.json amendment 1. kernel_delta_cut_MeV: Geant4's electron production cut of each material at its 0.7 mm default range cut, as validation/g4fieldslab campaign.json; the kernels' delta_cut in the arms that take it (criteria.json amendment 2).",
  "physics_list": "QGSP_BERT",
  "muhad_lateral_displacement": true,
  "max_step_mm": 1.0,
+ "kernel_delta_cut_MeV": {
+  "G4_Fe": 0.954641944798,
+  "G4_PLASTIC_SC_VINYLTOLUENE": 0.281883387323,
+  "G4_AIR": 0.00099
+ },
  "seed_base": 7600000,
  "shard_events": 25000,
  "halfwidth_mm": 5000.0,

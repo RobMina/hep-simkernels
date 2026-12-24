@@ -322,7 +322,7 @@ class StepTransport:
     a callable B(x) on device arrays (compiled in). substep [mm]: the helix arc of each iteration (at most step);
     ambient: the material of the path not in the world (default air, None = vacuum). delta_cut, tail, displacement and
     msc_width: as transport.step_transport's (default: transport.DELTA_CUT, the tail and the displacement on, the
-    mixed scheme), with the same arc limit near the end of the range (transport.RANGE_STEP, from the range in the
+    mixed scheme; on straight lines delta_cut alone applies, default no cut, as transport.step_transport's), with the same arc limit near the end of the range (transport.RANGE_STEP, from the range in the
     material where the arc starts: transport.start_range) and Geant4's mean rule for each slice of the loss
     (slab_loss rtab, transport.slab_loss range_mean). run() then needs the charge of every track. One segment
     per arc (its chord's direction, its path length); arcs end on material boundaries (transport.BOUNDARY_ARCS), with
@@ -360,10 +360,10 @@ class StepTransport:
                  msc_width=None, range_mean=None):
         if batch_size < 1 or step <= 0:
             raise ValueError("batch_size and step must be positive")
-        if field is None and (substep != T.SUBSTEP or ambient is not materials.AIR or delta_cut is not None
+        if field is None and (substep != T.SUBSTEP or ambient is not materials.AIR
                               or tail is not None or displacement is not None or msc_width is not None):
-            raise ValueError("step transport: substep, ambient, delta_cut, tail, displacement and msc_width apply "
-                             "only with a field")
+            raise ValueError("step transport: substep, ambient, tail, displacement and msc_width apply only with a "
+                             "field")
         if field is not None and range_mean is not None and not range_mean:
             raise ValueError("step transport: the field transport always takes each slice's mean by Geant4's rule "
                              "(range_mean)")
@@ -390,6 +390,8 @@ class StepTransport:
         if field is None:
             self.seg_cap = (int(seg_cap) if seg_cap is not None
                             else min(int(np.ceil(1.5 * diag / self.step)) + 8, self.max_iter + 1))
+            cuts = None if delta_cut is None else T.delta_cuts(delta_cut, self.names)
+            self.cuts = [1e9 if cuts is None else cuts[m] for m in self.names]
         else:
             self.h_sub = min(float(substep), self.step)
             self.ambient = ambient
@@ -504,8 +506,8 @@ class StepTransport:
                     # left out of the slicing (each lane's loss law is unchanged; the loop no longer waits ~90 slices
                     # for the lanes about to stop)
                     li = jnp.where(near, 0., lh)
-                    loss = slab_loss(_fold(kj, 0, p), self.consts[j], pc, li, self.sampler, corr=self.plans[j],
-                                     rtab=(tg[j], rg[j]) if self.range_mean else None)
+                    loss = slab_loss(_fold(kj, 0, p), self.consts[j], pc, li, self.sampler, self.cuts[j],
+                                     corr=self.plans[j], rtab=(tg[j], rg[j]) if self.range_mean else None)
                     if self.radiative:
                         loss = RJ.after_ionisation(_fold(kj, RAD_FOLD, p), rads[j], pc, li, loss)
                     g = jnp.where(near, _per_lane(lambda kk, x: jax.random.normal(kk, x.shape), _fold(kj, 2, p),

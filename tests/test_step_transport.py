@@ -493,33 +493,39 @@ def _iron_plate():
 
 
 def test_straight_range_mean_is_opt_in(monkeypatch):
-    """step_transport passes range_mean to slab_loss on straight lines (default off: the draws and output of a seed
-    unchanged); a field refuses range_mean=False, as does StepTransport. That the default output is main's, bit for
+    """step_transport passes range_mean and delta_cut (as tcut) to slab_loss on straight lines (default off and no
+    cut: the draws and output of a seed unchanged); a field refuses range_mean=False, as does StepTransport, whose
+    straight path takes the same cuts. That the default output is main's, bit for
     bit, in NumPy and both device floats, is the parity check of validation/g4straightslab."""
     ps, mats = _iron_plate()
     o, d, p = vertical(50, 200.0)
-    seen = []
+    seen, cut = [], []
     orig = T.slab_loss
 
     def spy(*a, **kw):
         seen.append(kw.get("range_mean", False))
+        cut.append(kw.get("tcut", 1e9))
         return orig(*a, **kw)
 
     monkeypatch.setattr(T, "slab_loss", spy)
     base = T.step_transport(np.random.default_rng(5), column_of(ps), mats, o, d, p, LO, HI)
     off = T.step_transport(np.random.default_rng(5), column_of(ps), mats, o, d, p, LO, HI, range_mean=False)
-    assert seen and not any(seen)
+    assert seen and not any(seen) and set(cut) == {1e9}
     for a, b in zip([*base[0], *base[1:]], [*off[0], *off[1:]]):
         np.testing.assert_array_equal(a, b)
     seen.clear()
     T.step_transport(np.random.default_rng(5), column_of(ps), mats, o, d, p, LO, HI, range_mean=True)
     assert seen and all(seen)
+    cut.clear()
+    T.step_transport(np.random.default_rng(5), column_of(ps), mats, o, d, p, LO, HI, delta_cut={"G4_Fe": 0.5})
+    assert cut and set(cut) == {0.5}
     with pytest.raises(ValueError, match="range_mean"):
         T.step_transport(np.random.default_rng(5), column_of(ps), mats, o, d, p, LO, HI, field=[0.0, 0.0, 1.0],
                          charge=-1.0, range_mean=False)
     pytest.importorskip("jax")
     with pytest.raises(ValueError, match="range_mean"):
         _device(ps, mats, field=[0.0, 0.0, 1.0], range_mean=False)
+    assert _device(ps, mats).cuts == [1e9] and _device(ps, mats, delta_cut=0.5).cuts == [0.5]
 
 
 def _straight_rule_check(single):
