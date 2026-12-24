@@ -298,10 +298,11 @@ def nested_arrays(nested, arrays, xp=np, tol=1e-6):
     flat nest's labels (``labels``, ``material_index``), but a lane pays for one element of each array, not all.
 
     nested: a csg.NestedNavigator (e.g. from read_gdml_nested); arrays: volume names (as the nest names them) whose
-    placements are array elements. Under each mother, the elements of one name form one array: they must share a
-    rotation relative to the mother, hold identical subtrees (names, materials, placements and solid bounds), and
-    sit on a full regular grid along the mother's axes (one element per cell, centres within tol mm of it; an axis
-    with one element is a cell as wide as the element's box). The array's lattice box (its cells together) must lie
+    placements are array elements. Under each mother, the elements of one name and one rotation relative to the mother
+    form one array (elements turned another way form another, as two columns of modules facing each other): they must
+    hold identical subtrees (names, materials, placements and solid bounds) and sit on a full regular grid along the
+    mother's axes (one element per cell, centres within tol mm of it; an axis with one element is a cell as wide as the
+    element's box). The array's lattice box (its cells together) must lie
     inside the mother's solid and clear the boxes of the mother's other daughters (within tol), so that the mother's
     region and the array's cells meet only where the lattice has no element. Every mother of the same name holding the
     same array (the same grid, rotation and subtree within tol) shares one lattice. An element's subtree may hold
@@ -340,9 +341,17 @@ def _arrays(nested, arrays, xp, tol, cell=False):
     if not top:
         return wrap(nested)
 
-    groups = {}
+    groups = {}                                 # (name, mother, rotation class) -> elements
+    rots = {}                                   # (name, mother) -> [rotation relative to the mother] per class
     for i in top:
-        groups.setdefault((vols[i][5], int(parent[i])), []).append(i)
+        p = int(parent[i])
+        rel = (np.eye(3) if p < 0 else np.asarray(vols[p][1], float)).T @ np.asarray(vols[i][1], float)
+        known = rots.setdefault((vols[i][5], p), [])
+        k = next((k for k, r in enumerate(known) if np.allclose(r, rel, rtol=0, atol=1e-9)), None)
+        if k is None:
+            known.append(rel)
+            k = len(known) - 1
+        groups.setdefault((vols[i][5], p, k), []).append(i)
     removed = np.zeros(V, bool)
     for i in top:
         removed[_subtree(parent, i)] = True
@@ -357,13 +366,14 @@ def _arrays(nested, arrays, xp, tol, cell=False):
         return (np.eye(3), np.zeros(3)) if h < 0 else (np.asarray(vols[h][1], float), np.asarray(vols[h][2], float))
 
     inserts = []                                # host-side: dict(spec, hosts [(h, elements by flat cell)])
-    for (name, h), elems in groups.items():
+    for (name, h, _), elems in groups.items():
         Rh, th = frame(h)
         rel_R = [Rh.T @ np.asarray(vols[e][1], float) for e in elems]
-        if any(not np.allclose(r, rel_R[0], rtol=0, atol=1e-9) for r in rel_R):
-            raise ValueError(f"the {name} array in {_host_name(vols, h)} has elements with different rotations")
         c = np.array([Rh.T @ (np.asarray(vols[e][2], float) - th) for e in elems])
-        origin, pitch, shape, ijk = _grid(c, tol)
+        try:
+            origin, pitch, shape, ijk = _grid(c, tol)
+        except ValueError as err:
+            raise ValueError(f"the {name} elements in {_host_name(vols, h)}: {err}") from None
         lo, hi = _box_corners(*vols[elems[0]][0].bounds(), rel_R[0], np.zeros(3))
         for a in range(3):
             half = max(-lo[a], hi[a])
