@@ -36,7 +36,9 @@ def nest(chip_shift=None, drop_chip=None, pin=False, die_shift=None, chip_y=CHIP
         out.append((f"Plane{p}", "LAr", ("box", 10, 300, 200), pos, rot, "Block"))
         for t, (ty, tz) in enumerate((y, z) for y in TILE_Y for z in TILE_Z):
             tile = f"Tile{p}_{t}"
-            r = tile_rot if (p, t) == (1, 3) else (180, 0, 0) if flip and tz > 0 else None
+            r = (180, 0, 0) if flip and tz > 0 else None
+            if tile_rot is not None and (p, t) == (1, 3):
+                r = tile_rot
             out += [(tile, "LAr", ("box", 10, 100, 100), (0, ty, tz), r, f"Plane{p}"),
                     (f"Board{p}_{t}", "G10", ("box", 4, 100, 100), (6, 0, 0), None, tile)]
             for c, (cy, cz) in enumerate((y, z) for y in chip_y for z in CHIP_Z):
