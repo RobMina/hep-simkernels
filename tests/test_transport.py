@@ -150,13 +150,23 @@ def test_tail_threshold_crossing_and_fixed_k():
 def test_tail_threshold_without_crossing_is_two_widths():
     """2 chi_c^2 / theta0^2 above 16 e^-2 (max of u^4 exp(-u^2/2), at u = 2): no crossing, u = 2 and finite (it was NaN:
     the Newton step divided by the zero slope at u = 2). A 40 MeV electron's straw-wall chord gave such a group."""
-    th0 = np.array([1.7874e-3, 1e-3, 1e-3, 1e-3])
-    c = np.array([5.09e-6, 2e-6, 0.5 * 16 * np.exp(-2.0) * 1e-6 * 1.0001, 1e-8])
+    edge = 0.5 * 16 * np.exp(-2.0) * 1e-6                  # chi_c^2 at the boundary for theta0 = 1e-3
+    th0 = np.array([1.7874e-3, 1e-3, 1e-3, 1e-3, 1e-3])
+    c = np.array([5.09e-6, 2e-6, edge * 1.0001, edge * 0.9999, 1e-8])
     u = T.tail_threshold(c, th0) / th0
     assert np.all(np.isfinite(u))
-    assert np.allclose(u[:3], 2.0) and u[3] > 2.0
+    assert np.allclose(u[:3], 2.0) and 2.0 < u[3] < 2.05 and u[4] > 2.0   # just below the edge: a root near 2
     with np.errstate(all="raise"):                         # no division by zero or invalid value on the way
         T.tail_threshold(c, th0)
+
+
+def test_tail_threshold_without_crossing_keeps_the_tail_count_bounded():
+    """theta0 at its floor (a very thin first step): the threshold is chi_c, not 2 theta0, so the Poisson mean
+    chi_c^2 / theta_min^2 of single_scatter_tail stays at most 1 instead of ~1e18."""
+    thr = T.tail_threshold(np.array([1e-6, 2e-6]), np.array([1e-12, 1e-3]))   # both without a crossing
+    assert np.allclose(thr, [1e-3, 2e-3])
+    lam = 1e-6 * (1.0 / thr[0] ** 2 - 1.0)
+    assert lam <= 1.0
 
 
 def test_chic2_matches_lynch_dahl_aluminium():
