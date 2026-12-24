@@ -64,6 +64,44 @@ def test_forced_point_without_material():
     assert p[0] == 0.0 and k[0] == 0 and t[0] == START[0]
 
 
+def test_forced_point_depth_at_a_rounded_segment_end_has_a_finite_gradient():
+    # u1 clipped to 1 in a segment with tau_k = 30: in float32 1 - exp(-30) rounds to 1 and the log is infinite. The
+    # point is the segment's end (as before) and the gradient must be finite (it was NaN: 0 * inf through the clip).
+    for dt in (jnp.float32, jnp.float64):
+        L = jnp.asarray(30.0, dt)
+
+        def depth(r):
+            return W._depth(jnp.asarray(1.0, dt), r * L, r, L, xp=jnp)
+
+        r = jnp.asarray(1.0 if dt == jnp.float32 else 2.0, dt)                       # tau 30 / 60
+        assert float(depth(r)) == 30.0
+        assert np.isfinite(float(jax.grad(depth)(r)))
+    assert W._depth(np.float32(1.0), np.float32(30.0), np.float32(1.0), np.float32(30.0)) == 30.0
+    assert W._depth(0.5, 0.0, 0.0, 3.0) == 0.0                                         # a gap: depth 0
+
+
+def test_forced_point_float32_thick_segment_gradients_are_finite():
+    # end to end in float32: a thin and a thick segment, uniforms at the top of [0, 1) (where the segment-end and
+    # rounding clamps act); every gradient of the weighted point must be finite and every point inside its segment
+    start = np.array([0.0, 1.0, 40.0], np.float32)
+    length = np.array([1.0, 39.0, 5.0], np.float32)
+    u = np.nextafter(np.float32(1.0), np.float32(0.0)) - np.arange(256, dtype=np.float32) * np.float32(2 ** -24)
+    u = np.concatenate([u, np.float32(1.0) - np.logspace(-1, -7, 256).astype(np.float32)])
+    b = lambda a: jnp.broadcast_to(jnp.asarray(a), (u.size, 3))                       # noqa: E731
+
+    def mc(rate):
+        t, _, p = W.forced_point(jnp.asarray(u), b(start), b(length), b(rate), xp=jnp)
+        return jnp.sum(p * t)
+
+    for rate in ([0.05, 1.0, 0.0], [0.3, 0.6, 0.2], [2.0, 5.0, 0.0]):
+        r = jnp.asarray(rate, jnp.float32)
+        t, k, p = W.forced_point(jnp.asarray(u), b(start), b(length), b(r), xp=jnp)
+        assert t.dtype == jnp.float32
+        k = np.asarray(k)
+        assert np.all((np.asarray(t) >= start[k]) & (np.asarray(t) <= start[k] + length[k]))
+        assert np.all(np.isfinite(np.asarray(jax.grad(mc)(r))))
+
+
 def test_forced_point_gradients():
     # E[p_force] = 1 - exp(-tau): d/d rate_j = length_j exp(-tau) for material segments (the segment-choice factor
     # averages to it); the gradient of E[p t*] matches the closed form, inner gap included
