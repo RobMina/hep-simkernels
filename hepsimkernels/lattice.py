@@ -39,7 +39,7 @@ lane. Arrays may hold arrays. It can be the nest of a BoxLattice. The rules an a
 """
 import numpy as np
 
-from .csg import NestedNavigator, _box_corners
+from .csg import BOOLEANS, NestedNavigator, _box_corners
 
 
 class BoxLattice:
@@ -197,9 +197,10 @@ class NestedArrays:
         self.outer_label = xp.asarray(np.asarray(outer_label, np.int64))
 
     def _float(self, *xs):
+        """The dtype of the computation: float64 on the host (as csg.NestedNavigator), else the positions' float."""
         xp = self.xp
         dt = xp.result_type(*xs)
-        return dt if xp.issubdtype(dt, xp.floating) else np.dtype(np.float64)
+        return dt if xp is not np and xp.issubdtype(dt, xp.floating) else np.dtype(np.float64)
 
     def _frames(self, ins, outer, x, u=None):
         """(instance [N], in_host [N], q [N, 3], v [N, 3]): the host instance of each lane (by its outer label) and the
@@ -294,26 +295,32 @@ def _grid(c, tol):
 
 
 def nested_arrays(nested, arrays, xp=np, tol=1e-6):
-    """A csg.NestedNavigator whose regular arrays of daughters are box lattices: locate and next_boundary give the
-    flat nest's labels (``labels``, ``material_index``), but a lane pays for one element of each array, not all.
+    """A NestedArrays: the nest navigated as csg.NestedNavigator does (``labels``, ``material_index``, ``locate``,
+    ``next_boundary``, ``material``; not its columns, safety or parameters), its regular arrays of daughters as box
+    lattices, so a lane pays for one element of each array, not all.
 
     nested: a csg.NestedNavigator (e.g. from read_gdml_nested); arrays: volume names (as the nest names them) whose
     placements are array elements. Under each mother, the elements of one name and one rotation relative to the mother
     form one array (elements turned another way form another, as two columns of modules facing each other): they must
-    hold identical subtrees (names, materials, placements and solid bounds) and sit on a full regular grid along the
-    mother's axes (one element per cell, centres within tol mm of it; an axis with one element is a cell as wide as the
-    element's box). The array's lattice box (its cells together) must lie
-    inside the mother's solid and clear the boxes of the mother's other daughters (within tol), so that the mother's
-    region and the array's cells meet only where the lattice has no element. Every mother of the same name holding the
-    same array (the same grid, rotation and subtree within tol) shares one lattice. An element's subtree may hold
-    arrays itself (a lattice of tiles each holding a grid of chips): those named in ``arrays`` are built the same way
-    inside the element's cell. Elements are placed at their cell centres (they move by at most tol).
+    hold identical subtrees (names, materials, solids by kind and parameters, placements) and sit on a full regular
+    grid along the mother's axes (one element per cell, centres within tol mm of it; an axis with one element is a
+    cell as wide as the element's box), elements no wider than the pitch. The lattice is consulted only where the
+    nest without the arrays has the mother, and a step there ends where it leaves the mother, so its cells may reach
+    out of the mother and around the mother's other daughters (the elements lie in the mother, as in any valid
+    geometry). Every mother of the same name holding the same array (the same grid, rotation and subtree within tol)
+    shares one lattice. An element's subtree may hold arrays itself (a lattice of tiles each holding a grid of chips):
+    those named in ``arrays`` are built the same way inside the element's cell. Elements are placed at their cell
+    centres (they move by at most tol along each axis).
 
-    xp=numpy: host (csg.NestedNavigator nests, BoxLattice); xp=jax.numpy: device (csg_jax.DeviceNestedNavigator,
-    traceable, no host callbacks), computing in the dtype of the positions. Costs per lane: the nest without the
-    arrays, plus per array one element's subtree and a box lattice cell. Steps in a lattice box also stop at its cell
-    faces (BoxLattice's rule): the labels and the path per volume of a walked line are the flat nest's, the step
-    count is larger. Raises ValueError when an array breaks a rule above or a name in ``arrays`` places nothing."""
+    xp=numpy: host (csg.NestedNavigator nests, BoxLattice), in float64 as csg.NestedNavigator; xp=jax.numpy: device
+    (csg_jax.DeviceNestedNavigator, traceable, no host callbacks), computing in the dtype of the positions. Costs per
+    lane: the nest without the arrays, plus per array one element's subtree and a box lattice cell. Steps in a
+    lattice box also stop at its cell faces (BoxLattice's rule): the labels and the path per volume of a walked line
+    are the flat nest's, the step count is larger. Where two elements touch across a cell face, a point within 1e-10
+    mm of the face (the flat nest's containment margin) or a grazing step within the lattice's 1.5-ulp cross-axis
+    reach of it may take the other element's label than the flat nest gives (the flat nest takes the later placed,
+    the lattice the cell). Raises ValueError when an array breaks a rule above or a name in ``arrays`` places
+    nothing."""
     arrays = set(arrays)
     missing = sorted(arrays - {v[5] for v in nested.volumes})
     if missing:
@@ -386,9 +393,6 @@ def _arrays(nested, arrays, xp, tol, cell=False):
         for e, ce in zip(elems[1:], c[1:]):
             if not _same(sig, _signature(vols, parent, _subtree(parent, e), Rh, ce, th), tol):
                 raise ValueError(f"the {name} elements in {_host_name(vols, h)} are not identical")
-        box_lo = origin - pitch / 2
-        box_hi = origin + (np.asarray(shape) - 0.5) * pitch
-        _check_box(vols, parent, h, set(elems), box_lo, box_hi, Rh, th, tol, name)
         cells = np.empty(len(elems), np.int64)
         flat = (ijk[:, 0] * shape[1] + ijk[:, 1]) * shape[2] + ijk[:, 2]
         cells[flat] = elems
@@ -434,31 +438,34 @@ def _host_name(vols, h):
     return "the nest's top level" if h < 0 else vols[h][5]
 
 
+def _nums(o):
+    if isinstance(o, (list, tuple)):
+        return np.concatenate([_nums(q) for q in o]) if o else np.zeros(0)
+    return np.ravel(np.asarray(o, float))
+
+
+def _solid(s):
+    """(structure, numbers) of a csg.Solid: the boolean tree and solid kinds, and every parameter that shapes it
+    (box and xtru planes; tube radii, half length and phi range; boolean placements), so that two solids are the
+    same when the structures are equal and the numbers agree within tol."""
+    if s.tag in BOOLEANS:
+        sa, na = _solid(s.a)
+        sb, nb = _solid(s.b)
+        first = () if s.first is None else s.first
+        return (s.tag, sa, sb, s.first is None), np.r_[na, nb, _nums((s.R, s.t)), _nums(first)]
+    if s.tag in ("box", "xtru"):
+        return (s.tag, tuple(_nums(p).size for p in s.planes)), _nums(s.planes)
+    return (s.tag,), np.array([s.rmin, s.rmax, s.extent, s.phi, s.width])
+
+
 def _signature(vols, parent, sub, Rh, ce, th):
-    """An element subtree in its own frame: names, materials, parent offsets, solid tags and bounds, placements."""
+    """An element subtree in its own frame: names, materials, parent offsets, solids, placements."""
     root = sub[0]
-    return [(vols[j][5], vols[j][3], -1 if j == root else int(parent[j] - root), vols[j][0].tag,
-             np.concatenate(vols[j][0].bounds()),
+    return [(vols[j][5], vols[j][3], -1 if j == root else int(parent[j] - root), *_solid(vols[j][0]),
              Rh.T @ np.asarray(vols[j][1], float), Rh.T @ (np.asarray(vols[j][2], float) - th) - ce) for j in sub]
 
 
 def _same(a, b, tol):
     return len(a) == len(b) and all(
-        x[:4] == y[:4] and np.allclose(x[4], y[4], 0, tol) and np.allclose(x[5], y[5], 0, 1e-9)
-        and np.allclose(x[6], y[6], 0, tol) for x, y in zip(a, b))
-
-
-def _check_box(vols, parent, h, elems, lo, hi, Rh, th, tol, name):
-    """The lattice box [lo, hi] (mother frame) lies in the mother's solid and clears its other daughters' boxes."""
-    if h >= 0:
-        inner = np.array([[x, y, z] for x in (lo[0] + tol, hi[0] - tol) for y in (lo[1] + tol, hi[1] - tol)
-                          for z in (lo[2] + tol, hi[2] - tol)])
-        if not np.all(vols[h][0].contains(inner)):
-            raise ValueError(f"the {name} lattice box leaves its mother {vols[h][5]}")
-    for j in np.flatnonzero(parent == h):
-        if j in elems:
-            continue
-        blo, bhi = _box_corners(*vols[j][0].bounds(), Rh.T @ np.asarray(vols[j][1], float),
-                                Rh.T @ (np.asarray(vols[j][2], float) - th))
-        if np.all((lo < bhi - tol) & (blo < hi - tol)):
-            raise ValueError(f"the {name} lattice box overlaps {vols[j][5]} in {_host_name(vols, h)}")
+        x[:4] == y[:4] and x[4].shape == y[4].shape and np.allclose(x[4], y[4], 0, tol)
+        and np.allclose(x[5], y[5], 0, 1e-9) and np.allclose(x[6], y[6], 0, tol) for x, y in zip(a, b))

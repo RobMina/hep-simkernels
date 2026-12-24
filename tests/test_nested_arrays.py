@@ -19,7 +19,15 @@ TILE_Z = (-100.0, 100.0)
 PLANES = (((-500.0, 0.0, 0.0), None), ((500.0, 0.0, 0.0), (90, 0, 0)))   # the second plane turned about x
 
 
-def nest(chip_shift=None, drop_chip=None, pin=False, die_shift=None, chip_y=CHIP_Y, tile_rot=None, flip=False):
+def die_solid(die_rmin, ptc):
+    """A die: a box, or with die_rmin = (p, t, c, rmin) a tube of the same bounds, hollow (rmin) in chip (p, t, c)."""
+    if die_rmin is None:
+        return ("box", 1, 8, 8)
+    return ("tube", die_rmin[3] if ptc == die_rmin[:3] else 0, 8, 1, 0, 360)
+
+
+def nest(chip_shift=None, drop_chip=None, pin=False, die_shift=None, chip_y=CHIP_Y, tile_rot=None, flip=False,
+         die_rmin=None):
     """(name, material, shape, position, rotation, mother) of the synthetic nest; the arguments break one rule."""
     out = [("Hall", "G4_Galactic", ("box", 4000, 4000, 4000), (0, 0, 0), None, None),
            ("Block", "LAr", ("box", 600, 400, 300), (0, 0, 0), None, "Hall"),
@@ -38,7 +46,7 @@ def nest(chip_shift=None, drop_chip=None, pin=False, die_shift=None, chip_y=CHIP
                 shift = np.array(chip_shift[3] if chip_shift and (p, t, c) == chip_shift[:3] else (0, 0, 0))
                 die = np.array(die_shift[3] if die_shift and (p, t, c) == die_shift[:3] else (0, 0, 0))
                 out += [(chip, "Copper", ("box", 3, 20, 15), tuple(np.array([-7, cy, cz]) + shift), None, tile),
-                        (f"Die{p}_{t}_{c}", "Iron", ("box", 1, 8, 8), tuple(die), None, chip)]
+                        (f"Die{p}_{t}_{c}", "Iron", die_solid(die_rmin, (p, t, c)), tuple(die), None, chip)]
             if pin:
                 out.append((f"Pin{p}", "Steel", ("box", 2, 5, 5), (-7, 30, 0), None, tile))
     out += [(f"Post{k}", "Iron", ("box", 50, 50, 50), (x, 600, 0), None, "Hall") for k, x in enumerate((-1000, 1000))]
@@ -210,9 +218,8 @@ def test_in_a_box_lattice(flat, which):
     (dict(chip_shift=(0, 2, 5, (0, 0.5, 0))), "chips", "regular grid"),
     (dict(drop_chip=(1, 4, 7)), "chips", "fill"),
     (dict(chip_shift=(0, 2, 5, (0, 0.5, 0))), "tiles", "Tile elements in Plane are not identical"),
-    (dict(pin=True), "tiles", "Chip lattice box overlaps Pin in Tile"),
     (dict(die_shift=(0, 1, 3, (0, 1, 0))), "chips", "Chip elements in Tile are not identical"),
-    (dict(chip_y=(-90.0, 0.0, 90.0)), "tiles", "leaves its mother Tile"),
+    (dict(die_rmin=(0, 1, 3, 2.0)), "chips", "Chip elements in Tile are not identical"),     # same bounds
     # the turned tile is an array of its own and leaves a hole in the others' grid
     (dict(tile_rot=(90, 0, 0)), "tiles", r"Tile elements in Plane: .*do not fill their \(1, 3, 2\) grid"),
 ])
@@ -258,6 +265,55 @@ def test_turned_elements_form_their_own_array(flipped, which, dt):
     want = np.c_[np.zeros(n), flat.volume_columns(x, x + u * length[:, None])]
     want[:, 0] = length - want[:, 1:].sum(axis=1)
     assert np.abs(got - want).max() <= (1e-6 if dt == np.float64 else 0.05)
+
+
+@pytest.fixture(scope="module")
+def loose(tmp_path_factory):
+    """Chips at y = -75, 0, 75 (pitch 75: the chip lattice box, +-112.5, reaches out of the tile, +-100) and a pin
+    between chips inside the chip lattice box: the nest is valid and the arrays build."""
+    return read(tmp_path_factory.mktemp("loose") / "nest.gdml", nest(pin=True, chip_y=(-75.0, 0.0, 75.0)))
+
+
+@pytest.mark.parametrize("which,dt", [("host", np.float64), ("device", np.float64), ("device", np.float32)])
+def test_lattice_box_may_leave_the_mother_and_hold_its_daughters(loose, which, dt):
+    flat = loose
+    na = build(flat, which, "tiles")
+    (chips,) = [i for i in na.inserts if i["name"] == "Tile"][0]["lattice"].nav.inserts
+    assert chips["lattice"].shape == (1, 3, 4)
+    for name, off in (("Die", 0), ("Chip", (0, 12, 0)), ("Pin", 0), ("Board", 0)):
+        c, want = centres(flat, name, np.broadcast_to(off, 3))
+        np.testing.assert_array_equal(np.asarray(na.locate(c.astype(dt))), want, err_msg=name)
+    x, u = sample(flat, 20000, 7)
+    bad = np.flatnonzero(np.asarray(na.locate(x.astype(dt))) != flat.locate(x.astype(dt).astype(float)))
+    assert len(bad) == 0 if dt == np.float64 else len(bad) <= len(x) // 1000
+    if dt == np.float64:
+        lab, d = (np.asarray(v) for v in na.next_boundary(x, u, 500.0))
+        want_lab, want_d = flat.next_boundary(x, u, 500.0)
+        np.testing.assert_array_equal(lab, want_lab)
+        assert np.all(d > 0) and np.all(d <= want_d + 1e-9)
+    rng = np.random.default_rng(8)
+    n = 200
+    x = np.c_[rng.choice([-700.0, 300.0], n), rng.uniform(-380, 380, n), rng.uniform(-280, 280, n)]
+    u = T.unit(np.c_[np.ones(n), rng.normal(0, 0.3, (n, 2))])
+    length = np.full(n, 400.0)
+    got, _ = walk(na, x, u, length, dt, len(flat.labels))
+    want = np.c_[np.zeros(n), flat.volume_columns(x, x + u * length[:, None])]
+    want[:, 0] = length - want[:, 1:].sum(axis=1)
+    assert np.abs(got - want).max() <= (1e-6 if dt == np.float64 else 0.05)
+    pins = [k + 1 for k, v in enumerate(flat.volumes) if v[5] == "Pin"]
+    assert (want[:, pins] > 0).any()                              # some lines cross a pin
+
+
+def test_host_runs_in_float64(flat):
+    """float32 positions on the host give the float64 result (as csg.NestedNavigator, which promotes them)."""
+    na = nested_arrays(flat, ARRAYS["tiles"])
+    x, u = sample(flat, 4000, 9)
+    x32, u32 = x.astype(np.float32), u.astype(np.float32)
+    lab, d = na.next_boundary(x32, u32, 500.0)
+    want_lab, want_d = na.next_boundary(x32.astype(float), u32.astype(float), 500.0)
+    np.testing.assert_array_equal(lab, want_lab)
+    assert d.dtype == np.float64
+    np.testing.assert_array_equal(d, want_d)
 
 
 def test_unknown_name(flat):
