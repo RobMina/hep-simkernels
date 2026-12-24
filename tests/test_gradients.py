@@ -290,9 +290,11 @@ def test_highland_theta0(check, dtype, p, xx0):
 
 @pytest.mark.parametrize("dtype", DTYPES)
 def test_tail_threshold(check, dtype):
-    """Newton solution of u^4 exp(-u^2/2) = 2 chi_c^2 / theta0^2 (u ~ 5.5 here) in ln chi_c^2 and ln theta0."""
+    """Newton solution of u^4 exp(-u^2/2) = 2 chi_c^2 / theta0^2 (u ~ 5.0 here) in ln chi_c^2 and ln theta0; and
+    without a crossing (2 theta0 there: no dependence on chi_c^2, finite)."""
     f = lambda v: MJ.tail_threshold(jnp.exp(v[0:1]), jnp.exp(v[1:2]))[0]               # noqa: E731
     check("msc_jax.tail_threshold", f, np.log([1e-7, 0.01]), dtype)
+    check("msc_jax.tail_threshold (no crossing)", f, np.log([2e-6, 1e-3]), dtype)
 
 
 @pytest.mark.parametrize("dtype", DTYPES)
