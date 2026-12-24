@@ -71,7 +71,7 @@ def _depth(u1, tau_k, r_k, L_k, xp=np):
     the segment's end, the value the clip gave to the infinite log, and the log is not evaluated, so the gradient is
     finite (it was 0 * inf = NaN through the clip)."""
     a = u1 * -xp.expm1(-tau_k)
-    ok = (r_k > 0) & (a < 1)
+    ok = (r_k > 0) & ~(a >= 1)                     # a NaN stays NaN through the log, as before
     r_safe = xp.where(r_k > 0, r_k, 1.0)
     depth = xp.where(ok, -xp.log1p(-xp.where(ok, a, 0.0)) / r_safe, xp.where(r_k > 0, L_k, 0.0))
     return xp.clip(depth, 0.0, L_k)

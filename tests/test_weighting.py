@@ -80,6 +80,24 @@ def test_forced_point_depth_at_a_rounded_segment_end_has_a_finite_gradient():
     assert W._depth(0.5, 0.0, 0.0, 3.0) == 0.0                                         # a gap: depth 0
 
 
+def test_forced_point_end_of_one_thick_segment_float32():
+    # deterministic: one thick segment has q = [1] exactly, and u = 1 (standing in for a uniform that the rounding
+    # clamp puts past the end) gives u1 = 1 exactly; with tau = 30 in float32 the old code's gradient was NaN
+    s, L = jnp.asarray([2.0], jnp.float32), jnp.asarray([30.0], jnp.float32)
+
+    def tp(r):
+        t, k, p = W.forced_point(jnp.asarray(1.0, jnp.float32), s, L, r, xp=jnp)
+        return t * p, (t, k)
+
+    g, (t, k) = jax.grad(tp, has_aux=True)(jnp.asarray([1.0], jnp.float32))
+    assert int(k) == 0 and float(t) == 32.0
+    assert np.all(np.isfinite(np.asarray(g)))
+
+
+def test_forced_point_depth_keeps_nan():
+    assert np.isnan(W._depth(np.nan, 1.0, 1.0, 3.0)) and np.isnan(W._depth(0.5, np.nan, 1.0, 3.0))
+
+
 def test_forced_point_float32_thick_segment_gradients_are_finite():
     # end to end in float32: a thin and a thick segment, uniforms at the top of [0, 1) (where the segment-end and
     # rounding clamps act); every gradient of the weighted point must be finite and every point inside its segment
