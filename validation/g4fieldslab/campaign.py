@@ -10,7 +10,8 @@ cases as run). Shards alternate between halves A (even) and B (odd) with indepen
 Geometry (z the beam axis, y the field, x the bend plane): layers from z = 0, a "slab" case one iron plate, a "stack"
 case iron plates each followed by vinyltoluene and air (the public dunendggd TMS pitch: 34 x 15 mm, 22 x 40 mm,
 24 x 80 mm of iron). Fields (field.UniformRegions): "uniform", B_y = field_T over the whole box; "tms3", the TMS
-simulation's layout, +field_T for |x| <= tms3_half_x_mm and -field_T outside.
+simulation's layout, +field_T for |x| <= tms3_half_x_mm and -field_T outside; "none", no field (fieldslab.cc runs
+without a field manager; validation/g4straightslab, whose cases have no field regions).
 """
 from __future__ import annotations
 
