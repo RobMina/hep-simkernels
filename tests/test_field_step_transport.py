@@ -135,8 +135,7 @@ def test_field_none_is_the_straight_transport():
     seg = a[0]
     last = np.r_[seg[0][1:] != seg[0][:-1], True]
     np.testing.assert_array_equal(e[4][seg[0][last]], seg[1][last] + seg[2][last] * seg[3][last][:, None])
-    for kw in (dict(charge=-1.0), dict(substep=5.0), dict(ambient=None), dict(delta_cut=0.5), dict(tail=False),
-               dict(displacement=False)):
+    for kw in (dict(charge=-1.0), dict(substep=5.0), dict(ambient=None), dict(tail=False), dict(displacement=False)):
         with pytest.raises(ValueError, match="only with a field"):
             T.step_transport(np.random.default_rng(3), column_of(ps), mats, o, d, p, lo, hi, **kw)
     with pytest.raises(ValueError, match="charge"):
@@ -316,7 +315,7 @@ def test_device_field_is_reproducible_and_fails_closed():
     with pytest.raises(RuntimeError, match="still inside"):
         TJ.StepTransport(pieces, mats, lo, hi, batch_size=128, field=tms3(), step=10.0, max_iter=5).run(
             o, d, p, 5, charge=q)
-    for kw in (dict(ambient=None), dict(delta_cut=0.5), dict(tail=True), dict(displacement=False)):
+    for kw in (dict(ambient=None), dict(tail=True), dict(displacement=False)):
         with pytest.raises(ValueError, match="only with a field"):
             TJ.StepTransport(pieces, mats, lo, hi, **kw)
     with pytest.raises(ValueError, match="only with a field"):

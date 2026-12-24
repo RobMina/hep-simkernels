@@ -472,3 +472,119 @@ def test_device_float32():
     out = subprocess.run([sys.executable, "-c", FLOAT32_CHECK, str(ROOT / "tests")], env=env, capture_output=True,
                          text=True, timeout=900)
     assert out.returncode == 0 and out.stdout.strip().endswith("ok"), out.stderr[-3000:]
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Geant4's mean rule per slice on straight lines (range_mean, opt-in)
+
+def _fe():
+    from hepsimkernels import materials as M
+    return M.BY_NAME["G4_Fe"]
+
+
+def _np_mean_only(rng, mat, pp, ln, tc, mass=eloss.MMU, corrections=False, charge=None, mean=None):
+    return eloss.dedx_restricted(mat, pp, tc, mass, corrections, charge) * ln if mean is None else mean
+
+
+def _iron_plate():
+    """15 mm of iron from y = -1015 to -1000 [mm]: a vertical 200 MeV/c muon loses ~15 % of its kinetic energy there,
+    well below transport.RANGE_NEAR (30 %), so every slice of the plate goes through slab_loss."""
+    return slab_world((_fe(), -1015.0, -1000.0)), {"G4_Fe": _fe()}
+
+
+def test_straight_range_mean_is_opt_in(monkeypatch):
+    """step_transport passes range_mean and delta_cut (as tcut) to slab_loss on straight lines (default off and no
+    cut: the draws and output of a seed unchanged); a field refuses range_mean=False, as does StepTransport, whose
+    straight path takes the same cuts. That the default output is main's, bit for
+    bit, in NumPy and both device floats, is the parity check of validation/g4straightslab."""
+    ps, mats = _iron_plate()
+    o, d, p = vertical(50, 200.0)
+    seen, cut = [], []
+    orig = T.slab_loss
+
+    def spy(*a, **kw):
+        seen.append(kw.get("range_mean", False))
+        cut.append(kw.get("tcut", 1e9))
+        return orig(*a, **kw)
+
+    monkeypatch.setattr(T, "slab_loss", spy)
+    base = T.step_transport(np.random.default_rng(5), column_of(ps), mats, o, d, p, LO, HI)
+    off = T.step_transport(np.random.default_rng(5), column_of(ps), mats, o, d, p, LO, HI, range_mean=False)
+    assert seen and not any(seen) and set(cut) == {1e9}
+    for a, b in zip([*base[0], *base[1:]], [*off[0], *off[1:]]):
+        np.testing.assert_array_equal(a, b)
+    seen.clear()
+    T.step_transport(np.random.default_rng(5), column_of(ps), mats, o, d, p, LO, HI, range_mean=True)
+    assert seen and all(seen)
+    cut.clear()
+    T.step_transport(np.random.default_rng(5), column_of(ps), mats, o, d, p, LO, HI, delta_cut={"G4_Fe": 0.5})
+    assert cut and set(cut) == {0.5}
+    with pytest.raises(ValueError, match="range_mean"):
+        T.step_transport(np.random.default_rng(5), column_of(ps), mats, o, d, p, LO, HI, field=[0.0, 0.0, 1.0],
+                         charge=-1.0, range_mean=False)
+    pytest.importorskip("jax")
+    with pytest.raises(ValueError, match="range_mean"):
+        _device(ps, mats, field=[0.0, 0.0, 1.0], range_mean=False)
+    assert _device(ps, mats).cuts == [1e9] and _device(ps, mats, delta_cut=0.5).cuts == [0.5]
+
+
+def _straight_rule_check(single):
+    """With mean-only loss samplers (no fluctuation draws, so both settings scatter alike track by track), the rule
+    takes more energy from a 200 MeV/c muon in 15 mm of iron than dE/dx at each slice's start (-0.5 to -1 % of the
+    plate's loss, transport_jax / transport mean_loss_rule): per track on the NumPy and the device transport, and the
+    device's mean shift equals the NumPy one."""
+    from hepsimkernels import eloss_jax as EJX, precision as dprec
+    assert dprec.SINGLE == single
+    ps, mats = _iron_plate()
+    o, d, p = vertical(256, 200.0)
+    tk0 = np.sqrt(200.0 ** 2 + eloss.MMU ** 2) - eloss.MMU
+    tk = lambda pc: np.sqrt(np.asarray(pc, float) ** 2 + eloss.MMU ** 2) - eloss.MMU
+    shifts = {}
+    mean_only = lambda k, cc, pp, ss, tc, mean=None: EJX.dedx_restricted(cc, pp, tc) * ss if mean is None else mean
+    for name in ("numpy", "device"):
+        out = {}
+        for rule in (False, True):
+            if name == "numpy":
+                if single:
+                    continue
+                eloss_sample = eloss.sample_loss
+                eloss.sample_loss = _np_mean_only
+                try:
+                    _, _, pc, stopped = T.step_transport(np.random.default_rng(6), column_of(ps), mats, o, d, p, LO,
+                                                         HI, radiative=False, range_mean=rule)
+                finally:
+                    eloss.sample_loss = eloss_sample
+            else:
+                _, _, pc, stopped = _device(ps, mats, batch_size=256, radiative=False, sampler=mean_only,
+                                            range_mean=rule).run(o, d, p, 6)
+            assert not np.asarray(stopped).any()
+            out[rule] = tk(pc)
+        if out:
+            shift = out[False] - out[True]                   # the extra loss the rule takes
+            loss = tk0 - out[False]
+            assert (shift > 0).all() and np.all((shift / loss > 2e-3) & (shift / loss < 2e-2)), shift / loss
+            shifts[name] = shift.mean()
+    if not single:
+        assert shifts["device"] == pytest.approx(shifts["numpy"], rel=0.02)
+
+
+STRAIGHT_RULE_CHECK = r'''
+import sys
+sys.path.insert(0, sys.argv[1])
+from hepsimkernels import precision as dprec
+from test_step_transport import _straight_rule_check
+_straight_rule_check(dprec.SINGLE)
+print("ok")
+'''
+
+
+def test_straight_range_mean_takes_the_range_table_loss():
+    """_straight_rule_check in this process's device float and, in a subprocess, the other one."""
+    pytest.importorskip("jax")
+    from hepsimkernels import precision as dprec
+    _straight_rule_check(dprec.SINGLE)
+    other = "float64" if dprec.SINGLE else "float32"
+    env = dict(os.environ, HEPSIMK_DEVICE_FLOAT=other, PYTHONPATH=os.pathsep.join([str(ROOT), str(ROOT / "tests")]))
+    out = subprocess.run([sys.executable, "-c", STRAIGHT_RULE_CHECK, str(ROOT / "tests")], env=env,
+                         capture_output=True, text=True, timeout=600)
+    assert out.returncode == 0 and out.stdout.strip().endswith("ok"), out.stderr[-3000:]
