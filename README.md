@@ -72,8 +72,9 @@ cryostat):
 
 Both read lengths in mm and placements written inline. A GDML in cm or m, or with placements by reference to defined
 positions and rotations, reads after `gdml.in_mm` (`ET.ElementTree(gdml.in_mm(root)).write(path)`). `csg` reads
-materials given as composites by atom count, a density without unit (g/cm3) and no MEE (Geant4's I from the
-elements), as `gdml.gdml_materials` does.
+materials given as composites of elements by atom count (weighted by the GDML's own A), a density without unit
+(g/cm3) and no MEE (then the I Geant4 gives the material: by its name in G4DensityEffectData, else from the
+elements). `in_mm` also writes out "rad" where an angle has no unit, as Geant4 reads it.
 
 A nest with large regular arrays (thousands of identical chips or sensors on a grid) costs every element on every
 lane on the CSG path. `lattice.nested_arrays(nest, names)` replaces each named array by a box lattice in its mother,

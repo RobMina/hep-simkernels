@@ -91,13 +91,13 @@ class GDMLMaterial(Material):
 
 def gdml_material(ref, nodes):
     """GDMLMaterial of the GDML material ``ref``; ``nodes`` maps every name of the <materials> block to its element.
-    Compositions are flattened to elements by mass fraction (nested materials allowed; a composite's atom counts
-    weighted by the elements' A); Z and A come from the isotopes (abundance-weighted A) or the element's <atom>. A
+    Compositions are flattened to elements by mass fraction (nested materials allowed; a composite's integer atom
+    counts of elements weighted by their A; composites and fractions are not mixed); Z and A come from the isotopes (abundance-weighted A) or the element's <atom>. A
     material given by Z and <atom> is one element, keyed by the material's name. Density in g/cm3 when <D> has no
     unit (GDML's default). State, temperature and pressure as Geant4 reads them (a state left out: gas up to 10
     mg/cm3, else solid; T in K, P in pascal or atmosphere), and the mean excitation energy and density-effect
-    parameters Geant4 then gives the material (g4ionis.parameters: the MEE if there is one, else Geant4's I from the
-    elements)."""
+    parameters Geant4 then gives the material (g4ionis.parameters: the MEE if there is one, else Geant4's I, by the
+    material's name in G4DensityEffectData or from the elements)."""
     def atom(e):
         a = e.find('atom')
         if a is not None:
@@ -121,7 +121,12 @@ def gdml_material(ref, nodes):
             elements[key] = atom(e)
             fractions[key] = fractions.get(key, 0) + weight
         elif e.findall('composite'):
-            w = [(c.get('ref'), float(c.get('n')) * atom(nodes[c.get('ref')])[1]) for c in e.findall('composite')]
+            cs = e.findall('composite')
+            if e.findall('fraction') or any(nodes[c.get('ref')].tag != 'element' or
+                                            not re.fullmatch(r'\s*\d+\s*', c.get('n', '')) for c in cs):
+                # Geant4: a composite counts atoms (an integer n) of elements, and is not mixed with fractions
+                raise ValueError(f'unsupported GDML composition: {name}')
+            w = [(c.get('ref'), int(c.get('n')) * atom(nodes[c.get('ref')])[1]) for c in cs]
             total = sum(x for _, x in w)
             if not total > 0:
                 raise ValueError(f'unsupported GDML composition: {name}')
@@ -136,7 +141,7 @@ def gdml_material(ref, nodes):
 
     e = nodes[ref]
     composition(ref, 1.0)
-    from .gdml import _UNIT_D
+    from .gdml import GAS_THRESHOLD, _UNIT_D, _UNIT_P_ATM, _UNIT_T
     d, mee = e.find('D'), e.find('MEE')
     if d is None or d.get('unit', 'g/cm3') not in _UNIT_D or (mee is not None and mee.get('unit', 'eV') != 'eV'):
         raise ValueError(f'missing/unsupported GDML density or MEE: {ref}')
@@ -147,7 +152,6 @@ def gdml_material(ref, nodes):
     if not np.all(np.isfinite(values)) or min(values) <= 0:
         raise ValueError(f'invalid GDML material: {ref}')
     from . import g4ionis
-    from .gdml import GAS_THRESHOLD, _UNIT_P_ATM, _UNIT_T
     state = e.get('state')
     if state not in ('solid', 'liquid', 'gas'):
         state = 'solid' if rho > GAS_THRESHOLD else 'gas'
