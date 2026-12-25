@@ -128,6 +128,8 @@ def test_field_none_is_the_straight_transport():
     b = T.step_transport(np.random.default_rng(3), column_of(ps), mats, o, d, p, lo, hi, step=300.0, field=None)
     c = T._step_transport_straight(np.random.default_rng(3), column_of(ps), mats, o, d, p, lo, hi, 300.0,
                                    corrections=T.CORRECTIONS)
+    assert not c[4].any()                                             # unfinished: none
+    c = c[:4]
     for x, y, z in zip(a[0] + a[1:], b[0] + b[1:], c[0] + c[1:]):
         np.testing.assert_array_equal(x, y)
         np.testing.assert_array_equal(x, z)
@@ -323,20 +325,44 @@ def test_device_field_is_reproducible_and_fails_closed():
     with pytest.raises(RuntimeError, match="still inside"):
         T.step_transport(np.random.default_rng(1), column_of(ps), mats, o, d, p, lo, hi, step=10.0, max_iter=5,
                          field=tms3(), charge=q)
-    # on request the tracks still inside are marked and end where they are (inside the box), not raised
-    r = T.step_transport(np.random.default_rng(1), column_of(ps), mats, o, d, p, lo, hi, step=10.0, max_iter=5,
-                         field=tms3(), charge=q, return_end=True, unfinished="return")
-    unf, end = r[-1], r[4]
-    assert len(r) == 7 and unf.any() and not (r[3] & unf).any()
-    assert ((end[unf] >= lo - 1e-9) & (end[unf] <= hi + 1e-9)).all()
-    seg = r[0]
-    last = np.r_[seg[0][1:] != seg[0][:-1], True]
-    assert unf[seg[0][last]].sum() == unf.sum()                        # every unfinished track kept its arcs
     # the straight device transport's end state from its segments
     s = TJ.StepTransport(pieces, mats, lo, hi, batch_size=128).run(o, d, p, 5, return_end=True)
     seg = s[0]
     last = np.r_[seg[0][1:] != seg[0][:-1], True]
     np.testing.assert_array_equal(s[4][seg[0][last]], seg[1][last] + seg[2][last] * seg[3][last][:, None])
+
+
+def test_field_unfinished_is_the_start_of_the_longer_run():
+    """unfinished="return" in a field: with max_iter = the median arc count of the full run, the tracks that finished
+    are the full run's, and each unfinished track has exactly max_iter arcs, the first ones of the full run (same RNG
+    stream), ends inside the box where its last arc ends, and is not stopped."""
+    ps, pieces, lo, hi, o, d, p, q = _stack_case(n=200, seed=12)
+    mats = {FE.name: FE, VT.name: VT}
+    kw = dict(step=10.0, field=tms3(), charge=q, return_end=True)
+    lseg, ldist, lpc, lstopped, lend, ldirn = T.step_transport(np.random.default_rng(1), column_of(ps), mats, o, d,
+                                                               p, lo, hi, **kw)
+    arcs = np.bincount(lseg[0], minlength=len(o))
+    k = int(np.median(arcs))
+    seg, dist, pc, stopped, end, dirn, unf = T.step_transport(np.random.default_rng(1), column_of(ps), mats, o, d,
+                                                              p, lo, hi, max_iter=k, unfinished="return", **kw)
+    with pytest.raises(RuntimeError, match="still inside"):
+        T.step_transport(np.random.default_rng(1), column_of(ps), mats, o, d, p, lo, hi, max_iter=k, **kw)
+    assert unf.any() and (~unf).any() and not (stopped & unf).any()
+    np.testing.assert_array_equal(unf, arcs > k)
+    n = np.bincount(seg[0], minlength=len(o))
+    assert (n[unf] == k).all() and (n[~unf] == arcs[~unf]).all()
+    np.testing.assert_allclose(np.bincount(seg[0], weights=seg[3], minlength=len(o)), dist, rtol=1e-12)
+    assert ((end[unf] >= lo - 1e-9) & (end[unf] <= hi + 1e-9)).all()
+    fin = ~unf
+    for x, y in ((dist, ldist), (pc, lpc), (end, lend), (dirn, ldirn)):
+        np.testing.assert_allclose(x[fin], y[fin], rtol=1e-12, atol=1e-9)
+    np.testing.assert_array_equal(stopped[fin], lstopped[fin])
+    for t in range(len(o)):
+        s, u = np.flatnonzero(seg[0] == t), np.flatnonzero(lseg[0] == t)[:len(np.flatnonzero(seg[0] == t))]
+        for j in range(1, 6):                                         # every arc is closed: the full run's first ones
+            np.testing.assert_allclose(seg[j][s], lseg[j][u], rtol=1e-12, atol=1e-9)
+        if len(s) > 1:
+            np.testing.assert_allclose(seg[5][s][1:], (seg[5] + seg[3])[s][:-1], rtol=0, atol=1e-6)
 
 
 # -- delta cut and single-scattering tail -----------------------------------------------------------------------------

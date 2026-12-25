@@ -1151,7 +1151,8 @@ def _step_transport_straight(rng, column, mats, o, d, p, lo, hi, step=500.0, max
     else:                                                   # a track that left on the last allowed step is done
         if len(active):
             unf[active[box_exit(pos[active], dirn[active], lo, hi) > 1e-6]] = True
-    u = np.flatnonzero(unf)                                 # still inside: the open segment ends where they are
+    u = np.flatnonzero(unf & (dist > seg_dist))             # still inside: the open segment ends where they are
+                                                            # (no zero-length one, as in a field, e.g. max_iter=0)
     if len(u):
         rows.append((u, seg_start[u].copy(), dirn[u].copy(), dist[u] - seg_dist[u], seg_p[u].copy(),
                      seg_dist[u].copy()))

@@ -147,6 +147,47 @@ def test_step_transport_unfinished_tracks_stop_where_they_are_on_request():
         np.testing.assert_array_equal(x, y)
     with pytest.raises(ValueError, match="unfinished"):
         T.step_transport(np.random.default_rng(1), column_of(ps), mats, o, d, p, lo, HI, unfinished="drop")
+    z = T.step_transport(np.random.default_rng(1), column_of(ps), mats, o, d, p, lo, HI, step=500.0, max_iter=0,
+                         return_end=True, unfinished="return")
+    assert z[-1].all() and not len(z[0][0])                           # max_iter=0: no zero-length segments
+    np.testing.assert_array_equal(z[4], o)
+
+
+def test_step_transport_unfinished_is_the_start_of_the_longer_run():
+    """A mixed batch through material (kinks, range-outs, exits): with unfinished="return" and a small max_iter the
+    tracks that finished are the longer run's, and the unfinished ones have the longer run's segments up to where
+    they were left (same RNG stream through the first max_iter steps); lengths add up and offsets are contiguous."""
+    ps = slab_world((EM.CONCRETE_MARS, -1500.0, -1000.0), (EM.CONCRETE_MARS, -3000.0, -2800.0))
+    mats = mats_of(EM.CONCRETE_MARS)
+    o, d, p = spread(400, 3)
+    o[:, 1] = np.random.default_rng(4).uniform(-3900.0, 0.0, len(o))
+    seg, dist, pc, stopped, end, dirn, unf = T.step_transport(
+        np.random.default_rng(5), column_of(ps), mats, o, d, p, LO, HI, step=500.0, max_iter=3, return_end=True,
+        unfinished="return")
+    lseg, ldist, lpc, lstopped, lend, ldirn = T.step_transport(
+        np.random.default_rng(5), column_of(ps), mats, o, d, p, LO, HI, step=500.0, return_end=True)
+    assert unf.any() and (stopped & ~unf).any() and (~stopped & ~unf).any() and not (stopped & unf).any()
+    fin = ~unf
+    for x, y in ((dist, ldist), (pc, lpc), (end, lend), (dirn, ldirn)):
+        np.testing.assert_allclose(x[fin], y[fin], rtol=1e-12, atol=1e-9)
+    np.testing.assert_array_equal(stopped[fin], lstopped[fin])
+    assert (dist[unf] < ldist[unf]).all()
+    np.testing.assert_allclose(np.bincount(seg[0], weights=seg[3], minlength=len(o)), dist, rtol=1e-12)
+    contiguous(seg, range(len(o)))
+    for k in range(len(o)):
+        s, t = np.flatnonzero(seg[0] == k), np.flatnonzero(lseg[0] == k)
+        if fin[k]:
+            assert len(s) == len(t)
+            for j in range(1, 6):
+                np.testing.assert_allclose(seg[j][s], lseg[j][t], rtol=1e-12, atol=1e-9)
+            continue
+        m = len(s)
+        assert 1 <= m <= len(t)
+        for j in (1, 2, 4, 5):                                        # same start, direction, |p|, offset
+            np.testing.assert_allclose(seg[j][s], lseg[j][t[:m]], rtol=1e-12, atol=1e-9)
+        np.testing.assert_allclose(seg[3][s[:-1]], lseg[3][t[:m - 1]], rtol=1e-12, atol=1e-9)
+        assert seg[3][s[-1]] <= lseg[3][t[m - 1]] + 1e-9              # the open segment, cut where it was left
+        np.testing.assert_allclose(seg[1][s[-1]] + seg[2][s[-1]] * seg[3][s[-1]], end[k], atol=1e-6)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
