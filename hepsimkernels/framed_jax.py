@@ -9,7 +9,7 @@ a line enters a frame as (A o, A d). windowed_crossings finds every (frame, line
   2. the (frame, line) pairs that reach, compacted (at most pair_cap), and per pair the `capacity` boxes (grown by
      `grow`) it enters first inside its padded window, `chunk` pairs at a time (no [pairs, boxes] array whole);
   3. each candidate's slab in float64 from the line's frame coordinates (computed in `coords` dtype: what a host
-     computing o @ A.T in that dtype holds) and the exact box: t_in clamped at 0, kept where t_out > t_in, as
+     computing o @ A.T in that dtype holds, to float rounding) and the exact box: t_in clamped at 0, kept where t_out > t_in, as
      crossings.crossings computes it;
   4. the kept rows compacted (at most row_cap) in (frame, line, box) order.
 The grown boxes and padded window only nominate candidates (a superset); step 3 decides, and the caller applies the
@@ -89,9 +89,9 @@ def next_caps(rows, capacity, pair_cap, row_cap, chunk):
 
 
 def _rows_times(A, x):
-    """Frame rotation of 3-vectors, out[..., i] = sum_j A[..., i, j] x[..., j], as three multiply-adds in j order
-    (einsum's tiny batched matrix-vector products are slow on CPU). A [3, 3] with x [n, 3], or A [c, 3, 3] with
-    x [c, 3]."""
+    """Frame rotation of 3-vectors as three multiply-adds per component (a GPU may fuse them; einsum's tiny batched
+    matrix-vector products are slow on CPU): A [3, 3] with x [n, 3] gives out[n, i] = sum_j A[i, j] x[n, j]; A [c, 3,
+    3] with x [c, 3] gives out[c, i] = sum_j A[c, i, j] x[c, j]."""
     if A.ndim == 2:
         return jnp.stack([x[:, 0] * A[i, 0] + x[:, 1] * A[i, 1] + x[:, 2] * A[i, 2] for i in range(3)], -1)
     return jnp.stack([A[:, i, 0] * x[:, 0] + A[:, i, 1] * x[:, 1] + A[:, i, 2] * x[:, 2] for i in range(3)], -1)
