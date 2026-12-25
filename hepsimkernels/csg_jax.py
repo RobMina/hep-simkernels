@@ -320,7 +320,8 @@ def _sort_net(v):
 
 def _box_first(faces, o, d, snap):
     """(first_in [N], first_out [N]) of an axis-aligned box: the smallest start of a valid interval of chord_intervals
-    (box=None) whose midpoint is inside / outside, as DeviceNestedNavigator.next_boundary reduces them, bit for bit.
+    (box=None) whose midpoint is inside / outside, as DeviceNestedNavigator.next_boundary reduces them, bit for bit for
+    finite positions and directions (a NaN or inf lane is masked by the chord box test in either path).
 
     faces: per face (axis, sign, offset, offset + 1e-10 mm) with the solid's normal sign * e_axis, rounded to the
     dtype as chord_intervals rounds them. The face roots are chord_intervals' (n . o and n . d of a unit-axis normal
@@ -334,7 +335,8 @@ def _box_first(faces, o, d, snap):
         root = _ratio(_c(off, dt) - on, dn)
         if snap is not None:
             root = jnp.where(root < snap, 0.0, root)
-        r.append(jnp.clip(root, 0, 1))
+        root = jnp.clip(root, 0, 1)
+        r.append(jnp.where(root == 0, 0.0, root))   # +0 (a -0.0 root, push 0): the general path's zero is c[0] = +0
     zero, one = jnp.zeros(o.shape[0], dt), jnp.ones(o.shape[0], dt)
     v = [zero] + _sort_net(r) + [one]
     first_in = first_out = jnp.full(o.shape[0], _INF, dt)
@@ -390,9 +392,11 @@ class DeviceNestedNavigator:
 
     Boxes in next_boundary (box_fast=True, the default; without params): a box's six face roots are put in order by a
     sorting network instead of the (N, k, k) next-root search, and its intervals are classified by the same midpoints
-    and comparisons, so labels and distances are the general path's bit for bit, at a fraction of its cost per lane and
-    box. With params, and for locate and the columns, every box takes the general path (its derivatives at exact ties
-    of two roots, as documented above)."""
+    and comparisons, so labels and distances are the general path's bit for bit (finite inputs). Derivatives with
+    respect to positions, directions and smax are the general path's too, except at an exact tie of two face roots,
+    where the network's min/max split the derivative between them (the general path takes the first root in face
+    order). With params, and for locate and the columns, every box takes the general path (its derivatives at exact
+    ties, as documented above)."""
 
     inside = DeviceNavigator.inside
 

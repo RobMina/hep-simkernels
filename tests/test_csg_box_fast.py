@@ -103,7 +103,7 @@ def test_sort_net_sorts():
 def test_box_faces(navs):
     nav, fast, _ = navs
     boxes = [i for i, (s, *_) in enumerate(nav.volumes) if s.tag == "box"]
-    assert sorted(fast._fast) == boxes and len(boxes) >= 12
+    assert sorted(fast._fast) == boxes and len(boxes) == 11      # Hall is the envelope, Rack a transparent void
     for i in boxes:
         h = nav.volumes[i][0].box[1]
         faces = fast._fast[i]
@@ -139,8 +139,35 @@ def test_faces_edges_corners_bit_for_bit(navs, dt):
     assert len(np.unique(lab)) > 10
 
 
+@pytest.mark.parametrize("dt", DTYPES)
+def test_zero_push_and_zero_direction_bit_for_bit(navs, dt):
+    """push 0 (a root of -0.0 on a face is not snapped) and zero-length directions."""
+    nav, fast, general = navs
+    x, u = _face_points(nav, 0.0)
+    x, u = x.astype(dt), u.astype(dt)
+    _same(fast, general, x, u, dt(300.0), push=0.0)
+    _same(fast, general, x, np.zeros_like(u), dt(300.0))
+    _same(fast, general, x, np.zeros_like(u), dt(300.0), push=0.0)
+
+
+@pytest.mark.parametrize("dt", DTYPES)
+def test_derivatives_match_away_from_ties(navs, dt):
+    """d(distance)/d(position, direction) on random chords: the general path's (no exact root ties there)."""
+    nav, fast, general = navs
+    a, _ = T.random_chords(2000, 41)
+    x = a.astype(dt)
+    u = T.unit(np.random.default_rng(42).normal(size=x.shape)).astype(dt)
+
+    def grads(n):
+        return jax.jit(jax.grad(lambda p, q: jnp.sum(n.next_boundary(p, q, 300.0)[1]), argnums=(0, 1)))(x, u)
+
+    tol = dict(rtol=1e-12, atol=1e-12) if dt == np.float64 else dict(rtol=1e-5, atol=1e-5)
+    for gf, gg in zip(grads(fast), grads(general)):
+        np.testing.assert_allclose(np.asarray(gf), np.asarray(gg), **tol)
+
+
 def test_params_take_the_general_path(navs):
-    """With box parameters the general path runs (its documented derivatives): the same results as without."""
+    """With box parameters both navigators run the general path (its documented derivatives): the same results."""
     nav, fast, general = navs
     x, u = _face_points(nav, 1e-9)
     p = fast.box_params()
