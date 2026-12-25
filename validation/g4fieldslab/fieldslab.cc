@@ -7,6 +7,7 @@
 // followed by scint_mm of G4_PLASTIC_SC_VINYLTOLUENE and air_mm of the envelope's air; z_end is the end of the last air.
 // Field (the regions of hepsimkernels.field.UniformRegions): field=uniform, B_y = B_T everywhere; field=tms3, B_y = +B_T
 // for |x| <= half_x_mm and -B_T outside. Geant4's default field propagation (G4ChordFinder, default accuracies).
+// field=none: no field manager (the straight-line reference of validation/g4straightslab; B_T and half_x_mm unused).
 // Physics list (default QGSP_BERT) at its default production cuts; every secondary is killed at birth, so the primary's
 // loss is unchanged and delta rays are not followed. muhad_disp=1: G4EmParameters::SetMuHadLateralDisplacement(true)
 // before the physics is built (multiple-scattering lateral displacement for muons and hadrons, off in EM option 0; on
@@ -178,8 +179,10 @@ class Detector : public G4VUserDetectorConstruction {
       const double hx = gConfig.halfX * mm;
       regions.push_back({{-hx, -big, -big}, {hx, big, big}, {0, B, 0}});
       regions.push_back({{-big, -big, -big}, {big, big, big}, {0, -B, 0}});
+    } else if (gConfig.field == "none") {
+      return gWorld;  // no field manager: Geant4's field-free transportation (validation/g4straightslab)
     } else {
-      throw std::runtime_error("field must be uniform or tms3");
+      throw std::runtime_error("field must be uniform, tms3 or none");
     }
     auto* f = new RegionField(regions);
     auto* fm = G4TransportationManager::GetTransportationManager()->GetFieldManager();

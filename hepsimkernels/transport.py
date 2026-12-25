@@ -517,21 +517,30 @@ def material_step(rng, mat, pvec, mass, length_mm, thickness_x0_before=0, tk_sto
     return after, fraction, stopped
 
 
+TAIL_LHS_MAX = float(4 * np.log(2.0) - 2.0)   # max of 4 ln u - u^2 / 2 (at u = 2): tail_threshold's no-crossing bound
+
+
 def tail_threshold(chic2, theta0, k=None):
     """Space angle [rad] above which single scatters are added to a Gaussian core of plane width theta0.
 
     k given: k * theta0. k None: the larger angle where the single-scattering density 2 chi_c^2 / theta^3 equals the
     Gaussian space-angle density theta / theta0^2 exp(-theta^2 / (2 theta0^2)), i.e. u^4 exp(-u^2/2) = 2 chi_c^2 /
-    theta0^2 with u = theta / theta0 (Newton from u = 6; at least u = 2, the maximum of the left side)."""
+    theta0^2 with u = theta / theta0 (Newton from u = 6; at least u = 2, the maximum of the left side). Where the
+    right side exceeds that maximum (2 chi_c^2 / theta0^2 > 16 e^-2, no crossing): max(2 theta0, chi_c), so the
+    expected number of single scatters above it (~ chi_c^2 / theta_min^2) stays at most 1 even where theta0 is tiny
+    (chi_c < 2 theta0 wherever there is a crossing, so the threshold is continuous there)."""
     th0 = np.maximum(np.asarray(theta0, float), 1e-12)
     if k is not None:
         return k * th0
     r = np.maximum(np.asarray(chic2, float) / th0 ** 2, 1e-300)
+    lr = np.log(2 * r)
     u = np.full(np.shape(r), 6.0)
     for _ in range(30):
-        h = 4 * np.log(u) - 0.5 * u * u - np.log(2 * r)
-        u = np.maximum(u - h / (4 / u - u), 2.0)
-    return u * th0
+        h = 4 * np.log(u) - 0.5 * u * u - lr
+        d = 4 / u - u                                     # 0 at u = 2: no step there (it would be h / 0)
+        u = np.maximum(u - np.divide(h, d, out=np.zeros_like(u), where=d < 0), 2.0)
+    chi_c = np.sqrt(np.maximum(np.asarray(chic2, float), 0.0))
+    return np.where(lr >= TAIL_LHS_MAX, np.maximum(2.0 * th0, chi_c), u * th0)
 
 
 def single_scatter_tail(rng, chic2, theta_min, theta_n=None, theta_max=THETA_TAIL_MAX):
@@ -612,9 +621,10 @@ def slab_loss(rng, mat, p, length, radiative=True, tcut=1e9, corrections=False, 
     of the mean dE/dx and the delta spectrum (eloss corrections=, mucorr); charge (None, scalar or per lane, units of
     e) for their charge-odd terms (None: left out).
 
-    range_mean (default False, the original rule; the field transport turns it on): each slice's mean loss by
-    Geant4's continuous-loss rule on the full mean (mean_loss_rule: from the range table of the muon's charge when
-    dE/dx x slice exceeds LIN_LOSS_LIMIT of T), the delta rays above the cut at the slice-start rate and the
+    range_mean (default False, the original rule; the field transport turns it on, the straight one on request):
+    each slice's mean loss by Geant4's continuous-loss rule on the full mean (mean_loss_rule: from the range table of
+    the muon's charge, the charge-even one when charge is None, when dE/dx x slice exceeds LIN_LOSS_LIMIT of T),
+    the delta rays above the cut at the slice-start rate and the
     restricted Urban loss around the rest of that mean (eloss.sample_loss mean=), so the slice's total mean is the
     rule's. Without it each slice's mean is dE/dx at the slice start x the slice.
 
@@ -942,7 +952,7 @@ def tail_constants(mat):
 
 def step_transport(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400, radiative=True, field=None,
                    charge=None, substep=SUBSTEP, ambient=materials.AIR, return_end=False, delta_cut=None, tail=None,
-                   displacement=None, corrections=None, msc_width=None):
+                   displacement=None, corrections=None, msc_width=None, range_mean=None):
     """Transport of tracks from o along d with |p| p through the material of `column` until they leave the box
     [lo, hi] or range out; straight lines (field=None) or helices in a magnetic field.
 
@@ -952,8 +962,9 @@ def step_transport(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400,
     field.UniformRegions): _step_transport_field, which needs `charge` (scalar or (N,), units of e) and steps in helix
     arcs of at most `substep` mm with the loss, scattering and radiative loss of each arc's material applied at the
     arc's momentum; `ambient` is the material of the path not in `column` (default air, None = vacuum).
-    delta_cut (field only; delta_cuts: None = DELTA_CUT, a number, or {material: MeV}): restricted Urban loss below
-    the cut and single delta rays above it (slab_loss tcut). tail (field only; None = True): the nuclear
+    delta_cut (delta_cuts: a number or {material: MeV}): restricted Urban loss below the cut and single delta rays
+    above it (slab_loss tcut). None is DELTA_CUT in a field; on straight lines None keeps the Urban sampler over the
+    whole delta spectrum (the straight transport's output for a seed unchanged) and a cut is an option. tail (field only; None = True): the nuclear
     single-scattering tail above the Gaussian core of each arc (single_scatter_tail). displacement (field only; None =
     True): the lateral displacement of each arc's scattering (msc_sample's dy and the tail's lever), as Geant4 with
     G4EmParameters::SetMuHadLateralDisplacement(true) (as Mu2e Offline's Mu2eG4 prolog.fcl sets it); False keeps the
@@ -974,6 +985,11 @@ def step_transport(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400,
     including the range table of each slice's mean (mean_loss_rule), while the arc range limit and the range-out stop
     point use the charge-even table. False gives the loss model before the corrections (the same output for a seed
     as before them).
+    range_mean (None = on in a field, off on straight lines): each slice of slab_loss takes its mean loss by Geant4's
+    continuous-loss rule (mean_loss_rule; slab_loss range_mean). The field transport always uses it (False is an
+    error there); on straight lines (field=None) True turns it on, with the charge-even range table of the
+    corrections setting, and the default keeps the straight transport's output for a seed unchanged. On straight lines
+    the rule is not validated: field-free Geant4 (validation/g4straightslab) fails with it as without it.
 
     Returns segments (track [s], start [s, 3], direction [s, 3], length [s], |p| at start [s], path offset [s]) in
     order per track, and per track: path length travelled, |p| at the end, stopped (ranged out inside the box); with
@@ -981,14 +997,18 @@ def step_transport(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400,
     where it left the box)."""
     corr = CORRECTIONS if corrections is None else bool(corrections)
     if field is None:
-        if (charge is not None or substep != SUBSTEP or ambient is not materials.AIR or delta_cut is not None
+        if (charge is not None or substep != SUBSTEP or ambient is not materials.AIR
                 or tail is not None or displacement is not None or msc_width is not None):
-            raise ValueError("step_transport: charge, substep, ambient, delta_cut, tail, displacement and msc_width "
-                             "apply only with a field")
-        out = _step_transport_straight(rng, column, mats, o, d, p, lo, hi, step, max_iter, radiative, corr)
+            raise ValueError("step_transport: charge, substep, ambient, tail, displacement and msc_width apply only "
+                             "with a field")
+        out = _step_transport_straight(rng, column, mats, o, d, p, lo, hi, step, max_iter, radiative, corr,
+                                       bool(range_mean), None if delta_cut is None else delta_cuts(delta_cut, mats))
         if return_end:
             out = out + _segment_ends(out[0], len(o), o, d)
         return out
+    if range_mean is not None and not range_mean:
+        raise ValueError("step_transport: the field transport always takes each slice's mean by Geant4's rule "
+                         "(range_mean)")
     return _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, radiative, field, charge,
                                  substep, ambient, return_end, delta_cuts(delta_cut, mats),
                                  True if tail is None else bool(tail),
@@ -1008,7 +1028,7 @@ def _segment_ends(seg, n, o, d):
 
 
 def _step_transport_straight(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400, radiative=True,
-                             corrections=False):
+                             corrections=False, range_mean=False, cuts=None):
     """Material-only transport of tracks from o along d with |p| p until they leave the box [lo, hi] or range out.
 
     column(o, d, t) -> {name: (L, int s ds, int s^2 ds)} gives the material of each segment o + s d, s in [0, t]
@@ -1019,7 +1039,8 @@ def _step_transport_straight(rng, column, mats, o, d, p, lo, hi, step=500.0, max
     interval per step). Highland scattering of the step's material (cumulative x/X0 for the log term,
     highland_var_increment, at sqrt(p_in p_out)) is applied at its x/X0 centroid: angle plus the displacement spread
     about the centroid, then the rest of the step is crossed on the turned line. Air (path not in `column`) gives the
-    mean loss at the starting |p| and no scattering.
+    mean loss at the starting |p| and no scattering. range_mean: slab_loss's (Geant4's mean rule per slice, on the
+    charge-even range table). cuts: {material name: delta cut [MeV]} (slab_loss tcut; None: no cut).
 
     Returns segments (track [s], start [s, 3], direction [s, 3], length [s], |p| at start [s], path offset [s]) in
     order per track, and per track: path length travelled, |p| at the end, stopped (ranged out inside the box)."""
@@ -1056,7 +1077,8 @@ def _step_transport_straight(rng, column, mats, o, d, p, lo, hi, step=500.0, max
             q = a[hit]
             tk0 = np.sqrt(pc[q] ** 2 + eloss.MMU ** 2) - eloss.MMU
             mat = mats[m]
-            loss = slab_loss(rng, mat, pc[q], ln[hit], radiative=radiative, corrections=corrections)
+            loss = slab_loss(rng, mat, pc[q], ln[hit], radiative=radiative, corrections=corrections,
+                             range_mean=range_mean, tcut=1e9 if cuts is None else cuts[m])
             rl = range_loss(mat, pc[q], ln[hit], corrections=corrections)
             near = np.flatnonzero(rl > RANGE_NEAR * tk0)
             g = np.zeros(len(q))

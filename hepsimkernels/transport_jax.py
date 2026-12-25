@@ -322,7 +322,7 @@ class StepTransport:
     a callable B(x) on device arrays (compiled in). substep [mm]: the helix arc of each iteration (at most step);
     ambient: the material of the path not in the world (default air, None = vacuum). delta_cut, tail, displacement and
     msc_width: as transport.step_transport's (default: transport.DELTA_CUT, the tail and the displacement on, the
-    mixed scheme), with the same arc limit near the end of the range (transport.RANGE_STEP, from the range in the
+    mixed scheme; on straight lines delta_cut alone applies, default no cut, as transport.step_transport's), with the same arc limit near the end of the range (transport.RANGE_STEP, from the range in the
     material where the arc starts: transport.start_range) and Geant4's mean rule for each slice of the loss
     (slab_loss rtab, transport.slab_loss range_mean). run() then needs the charge of every track. One segment
     per arc (its chord's direction, its path length); arcs end on material boundaries (transport.BOUNDARY_ARCS), with
@@ -342,6 +342,10 @@ class StepTransport:
     mean= (the corrected mean loss of the slice).
     corrections (None = transport.CORRECTIONS, on): as transport.step_transport's (both paths; a plan per material,
     mucorr_jax.plan; in a field with each track's charge).
+    range_mean (None = on in a field, off on straight lines): as transport.step_transport's; on straight lines True
+    gives each slice of slab_loss Geant4's mean rule on the charge-even CSDA tables the transport already carries
+    (slab_loss rtab), and the default keeps the straight transport's draws and output unchanged. On straight lines the
+    rule is not validated (validation/g4straightslab).
     grid: the steps' column through an x-z grid of pieces (world_jax.column_grid, cost follows the pieces near each
     step) instead of every piece (world_jax.column); None: the grid above GRID_MIN pieces. The straight-line
     line_material always uses every piece.
@@ -354,13 +358,17 @@ class StepTransport:
     def __init__(self, pieces, mats, lo, hi, step=500.0, batch_size=8192, seg_cap=None, max_iter=400,
                  radiative=True, sampler=None, grid=None, navigator=None, field=None, substep=T.SUBSTEP,
                  ambient=materials.AIR, delta_cut=None, tail=None, displacement=None, corrections=None,
-                 msc_width=None):
+                 msc_width=None, range_mean=None):
         if batch_size < 1 or step <= 0:
             raise ValueError("batch_size and step must be positive")
-        if field is None and (substep != T.SUBSTEP or ambient is not materials.AIR or delta_cut is not None
+        if field is None and (substep != T.SUBSTEP or ambient is not materials.AIR
                               or tail is not None or displacement is not None or msc_width is not None):
-            raise ValueError("step transport: substep, ambient, delta_cut, tail, displacement and msc_width apply "
-                             "only with a field")
+            raise ValueError("step transport: substep, ambient, tail, displacement and msc_width apply only with a "
+                             "field")
+        if field is not None and range_mean is not None and not range_mean:
+            raise ValueError("step transport: the field transport always takes each slice's mean by Geant4's rule "
+                             "(range_mean)")
+        self.range_mean = True if field is not None else bool(range_mean)
         if field is not None and not (np.isfinite(substep) and substep > 0):
             raise ValueError("substep must be finite and positive [mm]")
         self.navigator = navigator
@@ -383,6 +391,8 @@ class StepTransport:
         if field is None:
             self.seg_cap = (int(seg_cap) if seg_cap is not None
                             else min(int(np.ceil(1.5 * diag / self.step)) + 8, self.max_iter + 1))
+            cuts = None if delta_cut is None else T.delta_cuts(delta_cut, self.names)
+            self.cuts = [1e9 if cuts is None else cuts[m] for m in self.names]
         else:
             self.h_sub = min(float(substep), self.step)
             self.ambient = ambient
@@ -497,7 +507,8 @@ class StepTransport:
                     # left out of the slicing (each lane's loss law is unchanged; the loop no longer waits ~90 slices
                     # for the lanes about to stop)
                     li = jnp.where(near, 0., lh)
-                    loss = slab_loss(_fold(kj, 0, p), self.consts[j], pc, li, self.sampler, corr=self.plans[j])
+                    loss = slab_loss(_fold(kj, 0, p), self.consts[j], pc, li, self.sampler, self.cuts[j],
+                                     corr=self.plans[j], rtab=(tg[j], rg[j]) if self.range_mean else None)
                     if self.radiative:
                         loss = RJ.after_ionisation(_fold(kj, RAD_FOLD, p), rads[j], pc, li, loss)
                     g = jnp.where(near, _per_lane(lambda kk, x: jax.random.normal(kk, x.shape), _fold(kj, 2, p),

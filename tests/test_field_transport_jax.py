@@ -234,6 +234,12 @@ def test_highland_and_tail_threshold_match_numpy():
     assert np.abs(np.asarray(MJ.tail_threshold(jnp.asarray(chi), jnp.asarray(th0))) / T.tail_threshold(chi, th0)
                   - 1).max() < 1e-12
     assert np.allclose(np.asarray(MJ.tail_threshold(jnp.asarray(chi), jnp.asarray(th0), k=3.0)), 3 * th0)
+    big = th0 ** 2 * 10 ** rng.uniform(0, 3, 1000)          # many with no crossing (u = 2)
+    tb = np.asarray(MJ.tail_threshold(jnp.asarray(big), jnp.asarray(th0)))
+    assert np.all(np.isfinite(tb)) and np.abs(tb / T.tail_threshold(big, th0) - 1).max() < 1e-12
+    t32 = np.asarray(MJ.tail_threshold(jnp.asarray(big, jnp.float32), jnp.asarray(th0, jnp.float32)))
+    assert t32.dtype == np.float32 and np.all(np.isfinite(t32))
+    assert np.abs(t32 / T.tail_threshold(big, th0) - 1).max() < 1e-3      # float32 Newton near u = 2
     v = np.asarray(TJ.highland_var_increment(jnp.asarray(p), 0.0, jnp.asarray(xx)))
     assert np.abs(v / T.highland_var_increment(p, 0.0, xx) - 1).max() < 1e-12
 

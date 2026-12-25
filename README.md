@@ -33,7 +33,7 @@ NumPy (the reference) and, where it runs on a device, in JAX with float32 and fl
 | `gdml`, `navigator`, `navigator_jax` | GDML solids as signed convex pieces beyond `world` (cone, polyhedra, torus, slab-split xtru, rings, booleans of them; sides per solid from a chord tolerance), labelled pieces of placed subtrees with G4Regions from the volume tree, the GDML material table (read without changing `materials.ELEMENTS`; I and density effect from `g4ionis`); label at a point and path per label along chords, with an adaptive octree candidate grid and an exact-solid hook, and the device twin | - |
 | `g4ionis` | Mean excitation energy and Sternheimer density-effect parameters as Geant4 computes them (G4DensityEffectData entries by material name or by element, shifted for density, or Sternheimer 1971 at the elements' NIST I; recomputed `a`), then shifted to a given I (MEE) as SetMeanExcitationEnergy does; checked against materials Geant4 11.4.0 built; `gdml.gdml_materials`, `csg` and `materials.Material` without a table use them | G4IonisParamMat, G4DensityEffectData |
 | `csg`, `csg_jax` | exact analytic CSG navigation of GDML solids (tubes and phi sectors, constant-radius cones, boxes, xtru, booleans; tori as envelopes): envelope membership and safety, exact straight-chord material lengths split at every surface root; nested material volumes (mother minus daughters: innermost volume at a point, own-region lengths and moments, next boundary along a step, an exact model for `navigator`, a column source for `transport_jax.StepTransport`; on the device, box half-widths and centres as traced parameters, so columns and boundary distances are differentiable in them); the GDML materials with their own isotope Z, A | - |
-| `lattice` | a regular box lattice of one nested navigator (`BoxLattice`, host or device): the cell of a position, the shift into its frame, the volume a step enters and its distance, clamped at the cell exit, so a lattice of detector modules costs one module's volumes per lane | - |
+| `lattice` | a regular box lattice of one nested navigator (`BoxLattice`, host or device): the cell of a position, the shift into its frame, the volume a step enters and its distance, clamped at the cell exit, so a lattice of detector modules costs one module's volumes per lane; regular arrays of identical daughters inside a nest (chips on a tile, tiles on a plane) as lattices in their mothers (`nested_arrays`), with the flat nest's labels at the cost of one element per array | - |
 | `slabcompare`, `muslabcompare`, `worldcensus` | validation helpers: electron/positron slab against a Geant4 sample (couple-table cuts, fast arm, two-sample chi2 report), muons through one slab (world and kink arms, exit observables), census of the GDML volumes the world loaders keep | - |
 | `ehelix`, `ehelix_jax` | helix and RK4 stepping in constant or mapped fields (also RK4 in z with flight time); the transverse circle about an axis and the closed-form uniform-Bz helix to a z plane (NumPy + device); G4BL-format field maps; device twins: exact helix and z-plane crossing, RK4 with field coverage and an increment mode for float32 chains, vacuum propagation to a plane and to the first of N annular planes | - |
 | `field`, `field_jax` | ordered multi-map field bank (first containing map, G4BL `extendY flip=By` reflection, coverage, one scale) in NumPy with its device twin, and the safety distance to uncovered space (NumPy); device trilinear lookup of one map; the device bank is a JAX pytree whose grid and scale can be traced arguments (`with_grid`, `with_scale`); axisymmetric toroidal map (a magnetic horn: r B_phi bilinear on an (r, z) grid, coverage, safety, a 1 / r bound of |B|) in NumPy with its device twin, the same pytree with a traced, differentiable current scale | - |
@@ -71,6 +71,17 @@ cryostat):
   every chord, so it suits nests of up to some tens of volumes where thin walls or curved edges matter. Give it to
   `transport_jax.StepTransport(None, mats, lo, hi, navigator=...)`, or place it inside a large pieces world as
   `navigator`'s exact model (`csg.nested_exact_builder`, device `csg_jax.NestedExactDevice`).
+
+Both read lengths in mm and placements written inline. A GDML in cm or m, or with placements by reference to defined
+positions and rotations, reads after `gdml.in_mm` (`ET.ElementTree(gdml.in_mm(root)).write(path)`). `csg` reads
+materials given as composites of elements by atom count (weighted by the GDML's own A), a density without unit
+(g/cm3) and no MEE (then the I Geant4 gives the material: by its name in G4DensityEffectData, else from the
+elements). `in_mm` also writes out "rad" where an angle has no unit, as Geant4 reads it.
+
+A nest with large regular arrays (thousands of identical chips or sensors on a grid) costs every element on every
+lane on the CSG path. `lattice.nested_arrays(nest, names)` replaces each named array by a box lattice in its mother,
+with the flat nest's labels and boundaries (steps also stop at the faces of the lattice cells), so a lane pays for one
+element per array.
 
 ## Install and requirements
 

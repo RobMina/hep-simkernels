@@ -60,16 +60,27 @@ def forced_point(u, start, length, rate, xp=np):
     q_k, r_k, tau_k, L_k = take(q), take(rate), take(tau_s), take(length)
     q_safe = xp.where(q_k > 0, q_k, 1.0)
     u1 = xp.clip((_sg(xp, u) - (take(cq) - q_k)) / q_safe, 0.0, 1.0)
-    r_safe = xp.where(r_k > 0, r_k, 1.0)
-    depth = xp.where(r_k > 0, -xp.log1p(-u1 * -xp.expm1(-tau_k)) / r_safe, 0.0)
-    t_star = take(start) + xp.clip(depth, 0.0, L_k)
+    t_star = take(start) + _depth(u1, tau_k, r_k, L_k, xp)
     return t_star, k, xp.where(q_k > 0, p * take(P) / q_safe, 0.0)
+
+
+def _depth(u1, tau_k, r_k, L_k, xp=np):
+    """Depth of the point inside the chosen segment, -log(1 - u1 (1 - exp(-tau_k))) / r_k clipped to [0, L_k]
+    (0 for a segment with rate 0). When u1 (1 - exp(-tau_k)) rounds to 1 (u1 clipped to 1 by rounding, in a segment
+    thick enough that exp(-tau_k) is below the precision: tau_k above about 17 in float32, 37 in float64) the point is
+    the segment's end, the value the clip gave to the infinite log, and the log is not evaluated, so the gradient is
+    finite (it was 0 * inf = NaN through the clip)."""
+    a = u1 * -xp.expm1(-tau_k)
+    ok = (r_k > 0) & ~(a >= 1)                     # a NaN stays NaN through the log, as before
+    r_safe = xp.where(r_k > 0, r_k, 1.0)
+    depth = xp.where(ok, -xp.log1p(-xp.where(ok, a, 0.0)) / r_safe, xp.where(r_k > 0, L_k, 0.0))
+    return xp.clip(depth, 0.0, L_k)
 
 
 def choose(u, rates, xp=np):
     """Process index [...] drawn with probability rates / sum(rates) over the last axis [..., P] for uniforms u
     [...], and the factor r_i / stop_gradient(r_i) (1 in value; with JAX it carries the gradient of the choice
-    probability). Rows with all rates 0 choose the last process with factor 0."""
+    probability). Rows with all rates 0 choose process 0 with factor 0."""
     tot = xp.sum(rates, axis=-1, keepdims=True)
     r = rates / xp.where(tot > 0, tot, 1.0)
     q = _sg(xp, r)
