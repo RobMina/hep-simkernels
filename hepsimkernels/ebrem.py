@@ -91,10 +91,10 @@ def manifest_fields(arrays):
         source=dict(description="G4EMLOW 8.6.1 brem_SB data files, values unchanged", samples=[], files=files),
         generator=dict(name="Geant4 data set G4EMLOW", release="8.6.1 (Geant4 11.3.2)", physics_list=None,
                        configuration="brem_SB/br<Z>"),
-        release=dict(repository="RobMina/hep-simkernels", commit="0f5cbf5",
+        release=dict(repository="RobMina/hep-simkernels", commit="0ecba79",
                      entry_point="python3 -m hepsimkernels.ebrem convert",
-                     note="the shipped table was built by this converter before it moved to hep-simkernels "
-                          "(RobMina/mu2e-fastsim 04ab0ca); the parsing is unchanged, so it gives the same arrays"),
+                     note="built by this converter at this commit with the default materials.ELEMENTS "
+                          "(37 elements)"),
         seeds={}, geometry=dict(tag="none (element data)", hash=None), config_hash=None,
         split=dict(training=None, held_out=None, rule="not trained: Geant4 data converted unchanged"),
         dtype=dict(storage={"chi": "float64", "nodes": "float64"}, compute=["float32", "float64"],
@@ -111,7 +111,8 @@ def manifest_fields(arrays):
 
 
 def write_shipped_manifest(path=DATA):
-    """(Re)write the sidecar manifest of the frozen bundled table; the .npz is not touched."""
+    """(Re)write the sidecar manifest of the frozen bundled table; the .npz is not touched. The bundled .npz also
+    embeds its manifest and the checked load requires the two to be equal: rewrite its __manifest__ member to match."""
     return LS.write_sidecar(path, manifest_fields(LS.load_arrays(path)))
 
 
