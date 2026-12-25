@@ -1,8 +1,8 @@
 """Electron and positron multiple scattering, mixed model: the class II scheme on the screened-Rutherford (Wentzel)
 elastic cross section that emsc sampled before it moved to EM option 4's Goudsmit-Saunderson and WentzelVI models
-(hep-simkernels #64). Kept as a selectable model next to emsc, frozen: the same functions, names and values as emsc
-had then (projects whose tables and validation were built on it import this module instead of emsc). It shares only
-the bundled Mott coefficient table and its loader with emsc.
+(hep-simkernels #64). Kept as a selectable model next to emsc, frozen: the same model functions, constants and values
+as emsc had then (projects whose tables and validation were built on it import this module instead of emsc). The
+bundled Mott coefficient table, its loader, manifest and convert CLI stay in emsc, which this module imports them from.
 
 It samples the single-scattering cross section that option 4's models rest on directly, instead of through their
 condensed-history tables:

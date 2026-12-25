@@ -1,7 +1,10 @@
 """Unit tests: the mixed multiple-scattering model (hepsimkernels.emsc_mixed), emsc before EM option 4.
 
-The model's tests as they were for emsc, and its values frozen: GOLDEN holds the outputs of emsc at the commit before
-option 4 replaced it (c1606ea), which emsc_mixed must keep."""
+The model's tests as they were for emsc, and its values frozen: GOLDEN, CONSTANTS, PARTS, MOTT_SHA256 and DRAWS hold
+what emsc printed at the commit before option 4 replaced it (c1606ea), which emsc_mixed must keep. The comparisons are
+to rtol 1e-13 (a near-freeze that tolerates libm differences between machines), the constants, the Mott table bytes
+and the accept flags exactly; the fixed-seed draws also depend on NumPy's Generator streams."""
+import hashlib
 import sys
 from pathlib import Path
 
@@ -293,3 +296,133 @@ def test_values_frozen_at_emsc_before_option_4(key):
                soft=E.soft_transport_xsec(m, T, uc, tcut, pos), hard=E.hard_xsec(m, T, uc, tcut, pos))
     for q, v in GOLDEN[key].items():
         np.testing.assert_allclose(got[q], v, rtol=1e-13, atol=0, err_msg=q)
+
+
+# emsc at c1606ea: the module constants, the sha256 of the Mott coefficient table as float64 bytes, per-element _parts
+# of polystyrene (C, H) and fixed-seed draws of the samplers in tungsten (default_rng(11): soft over 0.3 mm, one hard
+# trial, then deflect of (0, 0.6, 0.8) by the hard u)
+MOTT_SHA256 = '4018fe19bdc5e91cb070f645318664604e757f12573955f9644bd2b30634c484'
+CONSTANTS = {
+    'ALPHA': 0.007297352573756914,
+    'COEFF': 1.3028171533887552e-23,
+    'SCREEN_A0': 8.86993642350435e-06,
+    'FORM_FACTOR': 6.937e-06,
+    'FF_TMIN': 100.0,
+    'MF_MAX': 0.769800358919501,
+    'C1': 0.05,
+    'STEP_LAMBDA1': 0.1,
+    'U_MAX': 2.0,
+    'U_FLOOR': 1e-14,
+    'MOTT_BETA_SHIFT': 0.7181228,
+}
+PARTS = {
+    ('G4_POLYSTYRENE', False): {
+        'z': [6.0, 1.0],
+        'a': [12.0107, 1.00794],
+        's0': [
+            0.003248216209594481, 4.3667443130062504e-05, 1.1052623433489457e-06, 2.9917195476874453e-09,
+            3.3272237915468266e-11,
+        ],
+        's1': [
+            0.0009712256351064198, 1.317088303283456e-05, 3.3288049331800384e-07, 9.003547652812526e-10,
+            1.0012795102991527e-11,
+        ],
+        'k0': [
+            9.768817899551465, 0.0067648666323803725, 0.0001284001093077556, 3.4431096119489607e-07,
+            3.8289741724126026e-09,
+        ],
+        'k1': [
+            1.628132600821975, 0.0011274751989078394, 2.139996937834829e-05, 5.738502923342438e-08,
+            6.381609056400301e-10,
+        ],
+    },
+    ('G4_POLYSTYRENE', True): {
+        'z': [6.0, 1.0],
+        'a': [12.0107, 1.00794],
+        's0': [
+            0.003248216209594481, 4.3667443130062504e-05, 1.1052623433489457e-06, 2.9917195476874453e-09,
+            3.3272237915468266e-11,
+        ],
+        's1': [
+            0.0009712256351064198, 1.317088303283456e-05, 3.3288049331800384e-07, 9.003547652812526e-10,
+            1.0012795102991527e-11,
+        ],
+        'k0': [
+            9.768817899551465, 0.0067648666323803725, 0.0001284001093077556, 3.4431096119489607e-07,
+            3.8289741724126026e-09,
+        ],
+        'k1': [
+            1.628132600821975, 0.0011274751989078394, 2.139996937834829e-05, 5.738502923342438e-08,
+            6.381609056400301e-10,
+        ],
+    },
+}
+DRAWS = {
+    False: {
+        'soft': [
+            0.229592431317439, 0.5351472365514123, 0.23784442289607693, 0.00022265333671578786, 7.806034469439348e-05,
+            7.580143650732608e-05,
+        ],
+        'hard': [
+            0.024281902962509573, 0.008540176417961962, 0.005100725528175977, 0.01502608153790024, 0.008514459949003078,
+            0.004754641792368344,
+        ],
+        'acc': [False, True, False, True, False, False],
+        'dir': [
+            -0.17451269179264248, 0.4795418128458941, 0.8599912616624426, 0.07097868569230185, 0.5073519293393308,
+            0.8588108324730495, -0.1004434625187492, 0.6043819080853425, 0.7903376620257732, 0.16349614579484203,
+            0.6354933363069306, 0.7545973958474268, 0.09640402038135434, 0.6649207520121293, 0.7406663610546491,
+            -0.07047947325604981, 0.650927930074679, 0.7558607502035303,
+        ],
+    },
+    True: {
+        'soft': [
+            0.22959243131743723, 0.5341586845225548, 0.2301083681307682, 0.00021833748125195976, 7.688784648134011e-05,
+            7.501570047752954e-05,
+        ],
+        'hard': [
+            0.0242567979220965, 0.008540176417961962, 0.005100725528175977, 0.01502608153790024, 0.008514459949003078,
+            0.004754641792368344,
+        ],
+        'acc': [True, True, False, True, True, False],
+        'dir': [
+            -0.17442356236640297, 0.4796109569215687, 0.8599707849062029, 0.07097868569230185, 0.5073519293393308,
+            0.8588108324730495, -0.1004434625187492, 0.6043819080853425, 0.7903376620257732, 0.16349614579484203,
+            0.6354933363069306, 0.7545973958474268, 0.09640402038135434, 0.6649207520121293, 0.7406663610546491,
+            -0.07047947325604981, 0.650927930074679, 0.7558607502035303,
+        ],
+    },
+}
+
+
+
+def test_constants_and_mott_table_frozen():
+    for name, v in CONSTANTS.items():
+        assert float(getattr(E, name)) == v, name
+    c = np.ascontiguousarray(E.mott_coefficients(), dtype=np.float64)
+    assert hashlib.sha256(c.tobytes()).hexdigest() == MOTT_SHA256
+
+
+@pytest.mark.parametrize("key", list(PARTS))
+def test_parts_per_element_frozen(key):
+    name, pos = key
+    z, a, s, k, ue = E._parts(M.BY_NAME[name], GOLDEN_T, GOLDEN_TCUT[name], pos)
+    got = {"z": z, "a": a, **{f"s{i}": r for i, r in enumerate(s)}, **{f"k{i}": r for i, r in enumerate(k)}}
+    assert set(got) == set(PARTS[key])
+    for q, v in PARTS[key].items():
+        np.testing.assert_allclose(got[q], v, rtol=1e-13, atol=0, err_msg=q)
+
+
+@pytest.mark.parametrize("pos", [False, True])
+def test_sampler_draws_frozen(pos):
+    T = np.array([0.05, 0.5, 5.0, 50.0, 150.0, 1000.0])
+    uc = E.u_cut(W, T, TCUT, pos)
+    rng = np.random.default_rng(11)
+    us = E.sample_soft(rng, W, T, 0.3, uc, TCUT, pos)
+    uh, acc = E.sample_hard(rng, W, T, uc, TCUT, pos)
+    d = E.deflect(rng, np.tile([0.0, 0.6, 0.8], (T.size, 1)), uh)
+    ref = DRAWS[pos]
+    np.testing.assert_allclose(us, ref["soft"], rtol=1e-12, atol=0)
+    np.testing.assert_allclose(uh, ref["hard"], rtol=1e-12, atol=0)
+    assert acc.tolist() == ref["acc"]
+    np.testing.assert_allclose(d.ravel(), ref["dir"], rtol=1e-12, atol=1e-15)
