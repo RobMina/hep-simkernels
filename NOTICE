@@ -10,12 +10,33 @@ experiment-neutral: the Mu2e geometry's materials, field-map scale and GPU launc
 which installs them through hepsimkernels.settings (MATERIAL_MODULES, MAP_SCALE, PROVENANCE_HOOKS).
 The tests register the public Mu2e GDML materials as an example experiment's materials (tests/example_materials.py).
 
+The kernels re-implement published Geant4 11.3.2 models in Python and JAX, among them: energy loss and its
+fluctuations (G4MuBetheBlochModel with G4EmCorrections, G4UniversalFluctuation, G4UrbanFluctuation, G4EmSaturation,
+G4IonisParamMat, G4DensityEffectData); electrons and positrons (G4MollerBhabhaModel, G4SeltzerBergerModel,
+G4Generator2BS, G4ModifiedTsai, G4eeToTwoGammaModel, G4SimplePositronAtRestModel); multiple and single scattering
+(G4WentzelOKandVIxSection, G4WentzelVIModel, G4ScreeningMottCrossSection, G4eCoulombScatteringModel,
+G4GoudsmitSaundersonMscModel with G4GSMottCorrection); photons (G4KleinNishinaCompton, G4BetheHeitler5DModel,
+G4PairProductionRelModel, G4LivermorePhotoElectricModel, G4SauterGavrilaAngularDistribution); muons
+(G4MuBremsstrahlungModel, G4MuPairProductionModel, G4ModifiedMephi, G4KokoulinMuonNuclearXS, the EM vertex of
+G4MuonVDNuclearModel, G4MuonDecayChannel, G4MuonMinusBoundDecay, G4EmCaptureCascade). Each module's docstring names
+the Geant4 classes it follows. Geant4 is distributed under the Geant4 Software License
+(https://geant4.web.cern.ch/license).
+
 The bundled tables are compact copies of Geant4 data: data/brem_sb_G4EMLOW8.6.1.npz (G4EMLOW 8.6.1 brem_SB, the
 Seltzer-Berger bremsstrahlung cross sections), data/mott_G4MottData_11.3.2.npz (the Mott/Rutherford fit coefficients of
-Geant4 11.3.2's G4MottData.hh, used by G4ScreeningMottCrossSection) and data/gsmott_G4EMLOW8.6.1.npz (G4EMLOW 8.6.1
+Geant4 11.3.2's G4MottData.hh, used by G4ScreeningMottCrossSection; Boschini et al., arXiv:1111.4042; Lijian et al.,
+Radiat. Phys. Chem. 45 (1995) 235) and data/gsmott_G4EMLOW8.6.1.npz (G4EMLOW 8.6.1
 msc_GS/MottCor, the per-element Mott-correction data of G4GSMottCorrection: correction factors and the delta = 0
 rejection functions, values unchanged). Geant4 and its data are distributed under the Geant4 Software License
 (https://geant4.web.cern.ch/license); each table's manifest records its source files and their SHA-256.
+data/munuclear_ShieldingM_11.3.2_ci.npz (a small library of Al, Fe, Cu and Pb for the tests; the full library is a
+release asset pinned in data/munuclear_registry.json) holds whole muon photonuclear interactions recorded from Geant4
+11.3.2 ShieldingM runs (validation/g4munucl/munucl.cc, the training set): output of running Geant4, not Geant4 data
+files; its manifest records the runs, seeds and samples.
+hepsimkernels/g4ionis.py (ELEMENT_DATA) and g4ionis_names.py (NAME_DATA) hold the mean excitation energies and
+Sternheimer density-effect parameters of G4DensityEffectData and G4NistManager as Geant4 11.4.0 prints them
+(Sternheimer, Berger and Seltzer, Atom. Data Nucl. Data Tables 30 (1984) 261); Geant4 data, under the Geant4 Software
+License.
 hepsimkernels/g4emcorr_data.py holds numeric tables copied from Geant4 11.3.2's G4EmCorrections.cc (shell and Barkas
 correction coefficients) and G4AtomicShells.cc (shell occupancies), used by mucorr; Geant4 code and data, under the
 Geant4 Software License.
