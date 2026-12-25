@@ -1,6 +1,7 @@
 """hepsimkernels.device JAX pieces: the resident lane pool (pooled, compacted, warmed and tail runs give the same
 lanes), slot selection, hoisting, CSR expansion against NumPy, recordable streams, chunked Poisson/gamma bit for bit
-against jax.random, exact sums, and the persistent compile cache."""
+against jax.random, the unrolled CPU threefry lowering bit for bit against JAX's rolled one, exact sums, and the
+persistent compile cache."""
 import json
 import os
 import subprocess
@@ -213,6 +214,59 @@ def test_gamma_kept_bit_identical(dtype, chunk):
     out = rng.gamma_kept(lanes_, alpha, use, chunk)
     assert out.dtype == dtype
     np.testing.assert_array_equal(np.asarray(out), np.where(np.asarray(use), np.asarray(ref), 0))
+
+
+@pytest.fixture
+def threefry_switch():
+    """Runs a test with the threefry CPU lowering switchable, then puts JAX's rolled CPU lowering back."""
+    if jax.default_backend() != "cpu":
+        pytest.skip("the switch is for XLA:CPU")
+    if not rng.unrolled_threefry_on_cpu(False):
+        pytest.skip("this JAX has no threefry lowering rules")
+    jax.clear_caches()
+    yield
+    rng.unrolled_threefry_on_cpu(False)
+    jax.clear_caches()
+
+
+def _draw_set(dtype):
+    """bits, uniform, normal, gamma and Poisson draws behind split and fold_in, in a fresh jit."""
+    @jax.jit
+    def f(key):
+        k1, k2 = jax.random.split(key)
+        k3 = jax.random.fold_in(k1, 7)
+        return (jax.random.bits(k2, (1000,), jnp.uint32), jax.random.uniform(k3, (1000,), dtype),
+                jax.random.normal(k1, (1000,), dtype), jax.random.gamma(k2, 2.5, (64,), dtype),
+                jax.random.poisson(k3, 3.0, (64,)), jax.random.key_data(jax.random.split(k3, 5)))
+    return f
+
+
+def _bits_hlo():
+    """The lowered (pre-XLA) StableHLO of a bits draw: what the switch controls, whatever XLA later does to loops."""
+    f = jax.jit(lambda key: jax.random.bits(key, (4096,), jnp.uint32))
+    return f.lower(jax.random.PRNGKey(1)).as_text()
+
+
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+def test_unrolled_threefry_draws_bit_identical(threefry_switch, dtype):
+    key = jax.random.PRNGKey(20261225)
+    rolled = [np.asarray(a) for a in _draw_set(dtype)(key)]
+    assert rng.unrolled_threefry_on_cpu(True)
+    jax.clear_caches()
+    unrolled = [np.asarray(a) for a in _draw_set(dtype)(key)]
+    for a, b in zip(rolled, unrolled):
+        assert a.dtype == b.dtype and a.shape == b.shape
+        assert a.tobytes() == b.tobytes()
+
+
+def test_unrolled_threefry_drops_the_cpu_loop_and_restores(threefry_switch):
+    assert "stablehlo.while" in _bits_hlo()
+    assert rng.unrolled_threefry_on_cpu(True)
+    jax.clear_caches()
+    assert "stablehlo.while" not in _bits_hlo()
+    assert rng.unrolled_threefry_on_cpu(False)
+    jax.clear_caches()
+    assert "stablehlo.while" in _bits_hlo()
 
 
 def test_sums_exact_and_order_independent():

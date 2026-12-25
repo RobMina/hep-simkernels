@@ -12,6 +12,11 @@ stops updating a lane at that lane's end), so running lanes in chunks, each loop
 gives the same draws. They use JAX private per-algorithm samplers; poisson_parts() / gamma_one() return None when this
 JAX has none (callers then fall back to the public samplers, which give the same draws).
 
+unrolled_threefry_on_cpu(): lower jax.random's Threefry hash on the CPU unrolled, as JAX does on every other platform,
+instead of JAX's CPU default (a rolled five-round loop): the same uint32 arithmetic, so every draw is bit for bit the
+same, without one host-driven loop per hash. It uses JAX private lowering rules and returns False (nothing changed)
+when this JAX has none.
+
 splitmix64, row_keys, name_salts, counters, keyed_uniform, keyed_normal: keyed counter streams, one code for NumPy and
 JAX. A draw depends only on (key, stream, counter), so an item draws the same numbers in any batch, subset or order,
 on the host and on the device (subset-stable rescoring).
@@ -19,6 +24,8 @@ on the host and on the device (subset-stable rescoring).
 JAX is imported on first use (ReplayRandom and RecordRandom need none), and then x64 is turned on (64-bit keys and
 indices: the precision contract keeps x64 on in both modes).
 """
+import inspect
+
 import numpy as np
 
 _X64 = []
@@ -95,6 +102,47 @@ def _private():
     except ImportError:
         import jax._src.random as jr
     return jr
+
+
+def _threefry_rules():
+    """(threefry2x32 primitive, unrolled lowering, JAX's CPU lowering, mlir), or None if this JAX has no such private
+    rules (they moved from jax._src.prng to jax._src.random.threefry2x32)."""
+    _jax()
+    try:
+        from jax._src.interpreters import mlir
+    except ImportError:
+        return None
+    for name in ("jax._src.random.threefry2x32", "jax._src.prng"):
+        try:
+            mod = __import__(name, fromlist=["threefry2x32_p"])
+        except ImportError:
+            continue
+        got = tuple(getattr(mod, a, None) for a in ("threefry2x32_p", "_threefry2x32_lowering_rule",
+                                                     "_threefry2x32_cpu_lowering_rule"))
+        if None not in got:
+            return got + (mlir,)
+    return None
+
+
+def unrolled_threefry_on_cpu(enable=True):
+    """Lower jax.random's threefry2x32 hash on the CPU unrolled (enable=True), as JAX lowers it on every other
+    platform, or with JAX's CPU default, a five-round rolled loop (enable=False). Both are the same uint32 arithmetic,
+    so every draw is bit for bit the same. On XLA:CPU each rolled hash is a host-driven while loop (one dispatch per
+    round, the carried tuple copied in), which a kernel drawing per lane at many places pays at every call: a
+    transport step with ~240 hashes ran ~240 such loops and ~1,300 copies, ~4.6x the top-level instructions of the
+    unrolled form, which compiles ~10 % slower. Process-wide; it applies to computations lowered after the call (a
+    function already traced and compiled keeps its lowering until jax.clear_caches(); a persistent compilation cache
+    keys entries by their HLO, so the two forms are cached apart). Returns True when set, False when this JAX has no
+    such rules (nothing changed)."""
+    rules = _threefry_rules()
+    if rules is None:
+        return False
+    prim, unrolled, cpu_default, mlir = rules
+    kw = {}
+    if "inline" in inspect.signature(mlir.register_lowering).parameters:
+        kw["inline"] = not enable   # as JAX registers them: the unrolled rule out of line, the rolled one inline
+    mlir.register_lowering(prim, unrolled if enable else cpu_default, platform="cpu", **kw)
+    return True
 
 
 def poisson_parts():
