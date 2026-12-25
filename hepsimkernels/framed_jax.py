@@ -9,8 +9,8 @@ a line enters a frame as (A o, A d). windowed_crossings finds every (frame, line
   2. the (frame, line) pairs that reach, compacted (at most pair_cap), and per pair the `capacity` boxes (grown by
      `grow`) it enters first inside its padded window, `chunk` pairs at a time (no [pairs, boxes] array whole);
   3. each candidate's slab in float64 from the line's frame coordinates (computed in `coords` dtype: what a host
-     computing o @ A.T in that dtype holds) and the exact box: t_in clamped at 0, kept where t_out > t_in, as
-     crossings.crossings computes it;
+     computing o @ A.T in that dtype holds, to float rounding) and the exact box: t_in clamped at 0, kept where
+     t_out > t_in, as crossings.crossings computes it;
   4. the kept rows compacted (at most row_cap) in (frame, line, box) order.
 The grown boxes and padded window only nominate candidates (a superset); step 3 decides, and the caller applies the
 window to whatever entry it defines (t_in, or a clipped entry point). Capacities are resource limits, never cuts:
@@ -88,6 +88,15 @@ def next_caps(rows, capacity, pair_cap, row_cap, chunk):
     return max(capacity, bucket(int(rows.most))), pair_cap, max(row_cap, bucket(int(rows.count)))
 
 
+def _rows_times(A, x):
+    """Frame rotation of 3-vectors as three multiply-adds per component (a GPU may fuse them; einsum's tiny batched
+    matrix-vector products are slow on CPU): A [3, 3] with x [n, 3] gives out[n, i] = sum_j A[i, j] x[n, j]; A [c, 3,
+    3] with x [c, 3] gives out[c, i] = sum_j A[c, i, j] x[c, j]."""
+    if A.ndim == 2:
+        return jnp.stack([x[:, 0] * A[i, 0] + x[:, 1] * A[i, 1] + x[:, 2] * A[i, 2] for i in range(3)], -1)
+    return jnp.stack([A[:, i, 0] * x[:, 0] + A[:, i, 1] * x[:, 1] + A[:, i, 2] * x[:, 2] for i in range(3)], -1)
+
+
 def _slab(o, d, lo, hi, tiny):
     inv = 1.0 / jnp.where(d == 0, tiny, d)
     a = (lo - o) * inv
@@ -104,7 +113,6 @@ def windowed_crossings(fr, o, d, t0, t1, valid, coords="float64", search="float6
     if pair_cap % chunk:
         raise ValueError(f"windowed_crossings: pair_cap {pair_cap} is not a multiple of chunk {chunk}")
     cd, sd = jnp.dtype(coords), jnp.dtype(search)
-    hp = jax.lax.Precision.HIGHEST                      # no TF32 / bf16 passes on GPUs
     n = o.shape[0]
     F, K = fr.ok.shape
     oc, dc = jnp.asarray(o).astype(cd), jnp.asarray(d).astype(cd)
@@ -113,8 +121,8 @@ def windowed_crossings(fr, o, d, t0, t1, valid, coords="float64", search="float6
 
     def reach_one(args):
         A, lo_, hi_ = args
-        ol = jnp.einsum("nj,ij->ni", oc, A.astype(cd), precision=hp).astype(sd)
-        dl = jnp.einsum("nj,ij->ni", dc, A.astype(cd), precision=hp).astype(sd)
+        ol = _rows_times(A.astype(cd), oc).astype(sd)
+        dl = _rows_times(A.astype(cd), dc).astype(sd)
         ti, to = _slab(ol, dl, (lo_ - grow).astype(sd)[None], (hi_ + grow).astype(sd)[None], _TINY_SEARCH)
         return (to > jnp.maximum(ti, 0)) & (to >= t0s) & (ti < t1s) & valid
 
@@ -125,21 +133,19 @@ def windowed_crossings(fr, o, d, t0, t1, valid, coords="float64", search="float6
     live = jnp.arange(pair_cap) < n_pairs
     pf, pl = (sel // n).astype(jnp.int32), (sel % n).astype(jnp.int32)  # (frame, line) order
     k = min(capacity, K)
+    lo_s, hi_s = (fr.lo - grow).astype(sd), (fr.hi + grow).astype(sd)    # [F, K, 3] search bounds, once per call
 
     def candidates(args):
         f, l, lv = args
         A = fr.axes[f].astype(cd)
-        ol = jnp.einsum("cij,cj->ci", A, oc[l], precision=hp)
-        dl = jnp.einsum("cij,cj->ci", A, dc[l], precision=hp)
-        lo_, hi_ = fr.lo[f], fr.hi[f]                                    # [c, K, 3]
-        ti, to = _slab(ol.astype(sd)[:, None], dl.astype(sd)[:, None], (lo_ - grow).astype(sd),
-                       (hi_ + grow).astype(sd), _TINY_SEARCH)
+        ol = _rows_times(A, oc[l])
+        dl = _rows_times(A, dc[l])
+        ti, to = _slab(ol.astype(sd)[:, None], dl.astype(sd)[:, None], lo_s[f], hi_s[f], _TINY_SEARCH)
         ti = jnp.maximum(ti, 0)
         hit = (to > ti) & (to >= t0s[l][:, None]) & (ti < t1s[l][:, None]) & fr.ok[f] & lv[:, None]
         _, kb = jax.lax.top_k(-jnp.where(hit, ti, jnp.inf), k)
         okk = jnp.take_along_axis(hit, kb, axis=1)
-        le = jnp.take_along_axis(lo_, kb[..., None], axis=1)
-        he = jnp.take_along_axis(hi_, kb[..., None], axis=1)
+        le, he = fr.lo[f[:, None], kb], fr.hi[f[:, None], kb]           # [c, k, 3]: the k candidates only
         tin, tout = _slab(ol.astype(jnp.float64)[:, None], dl.astype(jnp.float64)[:, None], le, he, _TINY_EXACT)
         tin = jnp.maximum(tin, 0.0)
         return kb.astype(jnp.int32), tin, tout, okk & (tout > tin), hit.sum(1, dtype=jnp.int32), ol, dl
