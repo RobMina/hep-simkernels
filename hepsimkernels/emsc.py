@@ -32,6 +32,9 @@ Wentzel pieces (G4WentzelOKandVIxSection, light-particle branch): the per-elemen
 the largest angle of scattering on atomic electrons (ComputeMaxElectronScattering), the electron Mott/Rutherford fit
 of G4ScreeningMottCrossSection (G4MottData coefficients, data/mott_G4MottData_11.3.2.npz). Energies in MeV, lengths
 in mm.
+
+The mixed model this module held before option 4 (the class II scheme on the Wentzel cross section itself) stays
+selectable, unchanged, as emsc_mixed.
 """
 import argparse
 import hashlib
