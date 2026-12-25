@@ -308,6 +308,64 @@ def chord_intervals(s, o, d, snap=None, box=None):
     return c, nxt, valid, (contains(s, p) if box is None else _box_contains(*box, p)).reshape(mid.shape)
 
 
+def _sort_net(v):
+    """v (list of [N] arrays) sorted per lane by odd-even transposition (len(v) rounds of compare-exchanges: a sorting
+    network, so lane-parallel and branch-free). The outputs are the inputs' values, reordered."""
+    v = list(v)
+    for r in range(len(v)):
+        for i in range(r % 2, len(v) - 1, 2):
+            v[i], v[i + 1] = jnp.minimum(v[i], v[i + 1]), jnp.maximum(v[i], v[i + 1])
+    return v
+
+
+def _box_first(faces, o, d, snap):
+    """(first_in [N], first_out [N]) of an axis-aligned box: the smallest start of a valid interval of chord_intervals
+    (box=None) whose midpoint is inside / outside, as DeviceNestedNavigator.next_boundary reduces them, bit for bit for
+    finite positions and directions (a NaN or inf lane is masked by the chord box test in either path).
+
+    faces: per face (axis, sign, offset, offset + 1e-10 mm) with the solid's normal sign * e_axis, rounded to the
+    dtype as chord_intervals rounds them. The face roots are chord_intervals' (n . o and n . d of a unit-axis normal
+    are exact), snapped and clipped as there; the distinct values are ordered by a sorting network over the six roots
+    in place of the (N, k, k) next-root search, so each interval [start, next larger value] is the same pair of numbers,
+    its midpoint the same number, and the containment test the same comparisons."""
+    dt = o.dtype
+    r = []
+    for k, sg, off, _ in faces:
+        on, dn = (o[:, k], d[:, k]) if sg > 0 else (-o[:, k], -d[:, k])
+        root = _ratio(_c(off, dt) - on, dn)
+        if snap is not None:
+            root = jnp.where(root < snap, 0.0, root)
+        root = jnp.clip(root, 0, 1)
+        r.append(jnp.where(root == 0, 0.0, root))   # +0 (a -0.0 root, push 0): the general path's zero is c[0] = +0
+    zero, one = jnp.zeros(o.shape[0], dt), jnp.ones(o.shape[0], dt)
+    v = [zero] + _sort_net(r) + [one]
+    first_in = first_out = jnp.full(o.shape[0], _INF, dt)
+    for a, b in zip(v[:-1], v[1:]):
+        mid = 0.5 * (a + b)
+        inside = jnp.ones(o.shape[0], bool)
+        for k, sg, _, tol in faces:
+            p = o[:, k] + mid * d[:, k]
+            inside = inside & ((p if sg > 0 else -p) <= _c(tol, dt))
+        valid = b > a
+        first_in = jnp.minimum(first_in, jnp.where(valid & inside, a, _INF))
+        first_out = jnp.minimum(first_out, jnp.where(valid & ~inside, a, _INF))
+    return first_in, first_out
+
+
+def _axis_box(s):
+    """Faces (axis, sign, offset, offset + 1e-10) of a box solid whose six planes have unit-axis normals (every box
+    read from GDML), else None."""
+    if s.tag != "box" or len(s.planes) != 1 or len(s.planes[0]) != 6:
+        return None
+    q = np.asarray(s.planes[0], float)
+    axis = np.argmax(np.abs(q[:, :3]), axis=1)
+    unit = np.zeros((6, 3))
+    unit[np.arange(6), axis] = np.sign(q[np.arange(6), axis])
+    if not np.array_equal(np.abs(q[:, :3]), np.abs(unit)) or sorted(axis.tolist()) != [0, 0, 1, 1, 2, 2]:
+        return None
+    return tuple((int(k), float(unit[f, k]), q[f, 3], q[f, 3] + 1e-10) for f, k in enumerate(axis))
+
+
 class DeviceNestedNavigator:
     """Device twin of csg.NestedNavigator: inside(x) (as DeviceNavigator), locate(x) -> [N] labels, columns(x0, x1) /
     columns_d(x0, delta) -> [N, M] mm per material (M = the navigator's materials, in order), volume_columns_d(x0,
@@ -327,14 +385,23 @@ class DeviceNestedNavigator:
     it is one side's value or, at an exact tie, the mean of the two. Zero-length chords and chords along a tube's
     axis get zero, not NaN, derivatives where the length or a root has none.
 
-    Every volume, plain tubes included, goes through the interval search of generic_length: k surface roots cost (N, k,
-    k) per lane and volume, on every lane (lanes whose chord box misses a volume's box get zero there). Right for nests
-    of tens of volumes; the own-region lengths are differences of whole-solid lengths, so in float32 a thin wall
-    crossed on a long chord carries ~1e-7 of the chord as rounding."""
+    Every volume, plain tubes included, goes through the interval search of generic_length (boxes in next_boundary
+    excepted, below): k surface roots cost (N, k, k) per lane and volume, on every lane (lanes whose chord box misses a
+    volume's box get zero there). Right for nests of tens of volumes; the own-region lengths are differences of
+    whole-solid lengths, so in float32 a thin wall crossed on a long chord carries ~1e-7 of the chord as rounding.
+
+    Boxes in next_boundary (box_fast=True, the default; without params): a box's six face roots are put in order by a
+    sorting network instead of the (N, k, k) next-root search, and its intervals are classified by the same midpoints
+    and comparisons, so labels and distances are the general path's bit for bit (finite inputs; tested on CPU in
+    float32 and float64, where both graphs compile to the same arithmetic). Derivatives with respect to positions,
+    directions and smax are the general path's too, except at an exact tie of two face roots, where the network's
+    min/max split the derivative between them (the general path takes the first root in face order). With params,
+    and for locate and the columns, every box takes the general path (its derivatives at exact ties, as documented
+    above)."""
 
     inside = DeviceNavigator.inside
 
-    def __init__(self, nested):
+    def __init__(self, nested, box_fast=True):
         self.names = list(nested.materials)
         self.labels = list(nested.labels)
         self.envelopes = list(nested.envelopes)
@@ -349,6 +416,8 @@ class DeviceNestedNavigator:
         for i in self.box_volumes:
             q = np.concatenate(self.volumes[i][0].planes)
             self._box_faces[i] = (q[:, :3], np.argmax(np.abs(q[:, :3]), axis=1))
+        self.box_fast = bool(box_fast)
+        self._fast = {i: f for i, (s, *_) in enumerate(self.volumes) if (f := _axis_box(s)) is not None}
 
     def box_params(self):
         """{"half": [B, 3], "t": [B, 3]} (mm, float64) of the box volumes (box_volumes order), as read."""
@@ -472,10 +541,14 @@ class DeviceNestedNavigator:
         length = _norm(delta)
         snap = push / jnp.where(length > 0, length, 1.0)
         inside, enter, leave = [], [], []
-        for (s, o, d, cand, box), p in zip(self._local(x, delta, params), self.parent):
-            c, _, valid, mask = chord_intervals(s, o, d, snap, box)
-            first_in = jnp.min(jnp.where(valid & mask, c, _INF), axis=1)
-            first_out = jnp.min(jnp.where(valid & ~mask, c, _INF), axis=1)
+        fast = self._fast if (self.box_fast and params is None) else {}
+        for i, ((s, o, d, cand, box), p) in enumerate(zip(self._local(x, delta, params), self.parent)):
+            if i in fast:
+                first_in, first_out = _box_first(fast[i], o, d, snap)
+            else:
+                c, _, valid, mask = chord_intervals(s, o, d, snap, box)
+                first_in = jnp.min(jnp.where(valid & mask, c, _INF), axis=1)
+                first_out = jnp.min(jnp.where(valid & ~mask, c, _INF), axis=1)
             a = cand & (first_in <= 0)
             inside.append(a & inside[p] if p >= 0 else a)
             enter.append(jnp.where(cand, first_in, _INF))
