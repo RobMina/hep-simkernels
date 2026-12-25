@@ -9,8 +9,8 @@ a line enters a frame as (A o, A d). windowed_crossings finds every (frame, line
   2. the (frame, line) pairs that reach, compacted (at most pair_cap), and per pair the `capacity` boxes (grown by
      `grow`) it enters first inside its padded window, `chunk` pairs at a time (no [pairs, boxes] array whole);
   3. each candidate's slab in float64 from the line's frame coordinates (computed in `coords` dtype: what a host
-     computing o @ A.T in that dtype holds, to float rounding) and the exact box: t_in clamped at 0, kept where t_out > t_in, as
-     crossings.crossings computes it;
+     computing o @ A.T in that dtype holds, to float rounding) and the exact box: t_in clamped at 0, kept where
+     t_out > t_in, as crossings.crossings computes it;
   4. the kept rows compacted (at most row_cap) in (frame, line, box) order.
 The grown boxes and padded window only nominate candidates (a superset); step 3 decides, and the caller applies the
 window to whatever entry it defines (t_in, or a clipped entry point). Capacities are resource limits, never cuts:
