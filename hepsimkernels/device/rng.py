@@ -24,6 +24,8 @@ on the host and on the device (subset-stable rescoring).
 JAX is imported on first use (ReplayRandom and RecordRandom need none), and then x64 is turned on (64-bit keys and
 indices: the precision contract keeps x64 on in both modes).
 """
+import inspect
+
 import numpy as np
 
 _X64 = []
@@ -136,7 +138,10 @@ def unrolled_threefry_on_cpu(enable=True):
     if rules is None:
         return False
     prim, unrolled, cpu_default, mlir = rules
-    mlir.register_lowering(prim, unrolled if enable else cpu_default, platform="cpu", inline=not enable)
+    kw = {}
+    if "inline" in inspect.signature(mlir.register_lowering).parameters:
+        kw["inline"] = not enable   # as JAX registers them: the unrolled rule out of line, the rolled one inline
+    mlir.register_lowering(prim, unrolled if enable else cpu_default, platform="cpu", **kw)
     return True
 
 

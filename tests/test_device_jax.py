@@ -242,8 +242,9 @@ def _draw_set(dtype):
 
 
 def _bits_hlo():
+    """The lowered (pre-XLA) StableHLO of a bits draw: what the switch controls, whatever XLA later does to loops."""
     f = jax.jit(lambda key: jax.random.bits(key, (4096,), jnp.uint32))
-    return f.lower(jax.random.PRNGKey(1)).compile().as_text()
+    return f.lower(jax.random.PRNGKey(1)).as_text()
 
 
 @pytest.mark.parametrize("dtype", [np.float64, np.float32])
@@ -259,13 +260,13 @@ def test_unrolled_threefry_draws_bit_identical(threefry_switch, dtype):
 
 
 def test_unrolled_threefry_drops_the_cpu_loop_and_restores(threefry_switch):
-    assert "while" in _bits_hlo()
+    assert "stablehlo.while" in _bits_hlo()
     assert rng.unrolled_threefry_on_cpu(True)
     jax.clear_caches()
-    assert "while" not in _bits_hlo()
+    assert "stablehlo.while" not in _bits_hlo()
     assert rng.unrolled_threefry_on_cpu(False)
     jax.clear_caches()
-    assert "while" in _bits_hlo()
+    assert "stablehlo.while" in _bits_hlo()
 
 
 def test_sums_exact_and_order_independent():
