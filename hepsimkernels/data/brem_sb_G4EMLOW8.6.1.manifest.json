@@ -106,9 +106,10 @@
   }
  ],
  "release": {
-  "commit": "04ab0ca",
-  "entry_point": "python3 -m mu2efastsim.ebrem convert",
-  "repository": "RobMina/mu2e-fastsim"
+  "commit": "0f5cbf5",
+  "entry_point": "python3 -m hepsimkernels.ebrem convert",
+  "note": "the shipped table was built by this converter before it moved to hep-simkernels (RobMina/mu2e-fastsim 04ab0ca); the parsing is unchanged, so it gives the same arrays",
+  "repository": "RobMina/hep-simkernels"
  },
  "rng": {
   "device": "none",
