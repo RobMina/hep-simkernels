@@ -128,6 +128,27 @@ def test_step_transport_max_iter_is_exact():
         T.step_transport(np.random.default_rng(1), column_of(ps), mats, o, d, p, lo, HI, step=500.0, max_iter=1)
 
 
+def test_step_transport_unfinished_tracks_stop_where_they_are_on_request():
+    """unfinished="return": tracks still inside after max_iter steps are marked, not raised, and end where they are;
+    finished tracks get the same output as without the option."""
+    ps, mats, lo, o, d, p = _exit_in_two_steps()
+    out = T.step_transport(np.random.default_rng(1), column_of(ps), mats, o, d, p, lo, HI, step=500.0, max_iter=1,
+                           return_end=True, unfinished="return")
+    seg, dist, pc, stopped, end, dirn, unf = out
+    assert unf.all() and not stopped.any()
+    np.testing.assert_allclose(dist, 500.0)
+    np.testing.assert_allclose(end, o + 500.0 * d)                    # the last segment ends where the track is
+    np.testing.assert_allclose(np.bincount(seg[0], weights=seg[3], minlength=len(o)), 500.0)
+    a = T.step_transport(np.random.default_rng(1), column_of(ps), mats, o, d, p, lo, HI, step=500.0, max_iter=2)
+    b = T.step_transport(np.random.default_rng(1), column_of(ps), mats, o, d, p, lo, HI, step=500.0, max_iter=2,
+                         unfinished="return")
+    assert len(b) == 5 and not b[4].any()
+    for x, y in zip(a[0] + a[1:], b[0] + b[1:4]):
+        np.testing.assert_array_equal(x, y)
+    with pytest.raises(ValueError, match="unfinished"):
+        T.step_transport(np.random.default_rng(1), column_of(ps), mats, o, d, p, lo, HI, unfinished="drop")
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # device twin (float64 suite; float32 in a subprocess below)
 

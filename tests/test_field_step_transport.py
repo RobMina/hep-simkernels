@@ -323,6 +323,15 @@ def test_device_field_is_reproducible_and_fails_closed():
     with pytest.raises(RuntimeError, match="still inside"):
         T.step_transport(np.random.default_rng(1), column_of(ps), mats, o, d, p, lo, hi, step=10.0, max_iter=5,
                          field=tms3(), charge=q)
+    # on request the tracks still inside are marked and end where they are (inside the box), not raised
+    r = T.step_transport(np.random.default_rng(1), column_of(ps), mats, o, d, p, lo, hi, step=10.0, max_iter=5,
+                         field=tms3(), charge=q, return_end=True, unfinished="return")
+    unf, end = r[-1], r[4]
+    assert len(r) == 7 and unf.any() and not (r[3] & unf).any()
+    assert ((end[unf] >= lo - 1e-9) & (end[unf] <= hi + 1e-9)).all()
+    seg = r[0]
+    last = np.r_[seg[0][1:] != seg[0][:-1], True]
+    assert unf[seg[0][last]].sum() == unf.sum()                        # every unfinished track kept its arcs
     # the straight device transport's end state from its segments
     s = TJ.StepTransport(pieces, mats, lo, hi, batch_size=128).run(o, d, p, 5, return_end=True)
     seg = s[0]

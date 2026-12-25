@@ -952,7 +952,7 @@ def tail_constants(mat):
 
 def step_transport(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400, radiative=True, field=None,
                    charge=None, substep=SUBSTEP, ambient=materials.AIR, return_end=False, delta_cut=None, tail=None,
-                   displacement=None, corrections=None, msc_width=None, range_mean=None):
+                   displacement=None, corrections=None, msc_width=None, range_mean=None, unfinished="raise"):
     """Transport of tracks from o along d with |p| p through the material of `column` until they leave the box
     [lo, hi] or range out; straight lines (field=None) or helices in a magnetic field.
 
@@ -991,10 +991,18 @@ def step_transport(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400,
     corrections setting, and the default keeps the straight transport's output for a seed unchanged. On straight lines
     the rule is not validated: field-free Geant4 (validation/g4straightslab) fails with it as without it.
 
+    unfinished: what happens to tracks still inside the box after max_iter steps (max_iter x ceil(step / substep)
+    arcs in a field). "raise" (default): RuntimeError, nothing returned. "return": they stop where they are (not
+    stopped, their last segment ends there) and a last output, unfinished [N] bool, marks them; the caller decides
+    (for example drops and counts them), so one track cannot abort a batch. The device twin
+    (transport_jax.StepTransport) raises in either case.
+
     Returns segments (track [s], start [s, 3], direction [s, 3], length [s], |p| at start [s], path offset [s]) in
     order per track, and per track: path length travelled, |p| at the end, stopped (ranged out inside the box); with
-    return_end=True also the end position [N, 3] and unit direction [N, 3] of each track (the stop point or the point
-    where it left the box)."""
+    return_end=True also the end position [N, 3] and unit direction [N, 3] of each track (the stop point, the point
+    where it left the box, or where an unfinished track was left); with unfinished="return" then unfinished [N]."""
+    if unfinished not in ("raise", "return"):
+        raise ValueError(f"step_transport: unfinished must be 'raise' or 'return', not {unfinished!r}")
     corr = CORRECTIONS if corrections is None else bool(corrections)
     if field is None:
         if (charge is not None or substep != SUBSTEP or ambient is not materials.AIR
@@ -1003,16 +1011,23 @@ def step_transport(rng, column, mats, o, d, p, lo, hi, step=500.0, max_iter=400,
                              "with a field")
         out = _step_transport_straight(rng, column, mats, o, d, p, lo, hi, step, max_iter, radiative, corr,
                                        bool(range_mean), None if delta_cut is None else delta_cuts(delta_cut, mats))
+        out, unf = out[:4], out[4]
         if return_end:
             out = out + _segment_ends(out[0], len(o), o, d)
-        return out
+        if unf.any() and unfinished == "raise":
+            raise RuntimeError(f"step_transport: tracks still inside the box after {max_iter} steps")
+        return out + (unf,) if unfinished == "return" else out
     if range_mean is not None and not range_mean:
         raise ValueError("step_transport: the field transport always takes each slice's mean by Geant4's rule "
                          "(range_mean)")
-    return _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, radiative, field, charge,
-                                 substep, ambient, return_end, delta_cuts(delta_cut, mats),
-                                 True if tail is None else bool(tail),
-                                 True if displacement is None else bool(displacement), corr, _msc_width(msc_width))
+    out = _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, radiative, field, charge,
+                                substep, ambient, return_end, delta_cuts(delta_cut, mats),
+                                True if tail is None else bool(tail),
+                                True if displacement is None else bool(displacement), corr, _msc_width(msc_width))
+    out, unf = out[:-1], out[-1]
+    if unf.any() and unfinished == "raise":
+        raise RuntimeError(f"step_transport: tracks still inside the box after {max_iter} steps")
+    return out + (unf,) if unfinished == "return" else out
 
 
 def _segment_ends(seg, n, o, d):
@@ -1043,8 +1058,10 @@ def _step_transport_straight(rng, column, mats, o, d, p, lo, hi, step=500.0, max
     charge-even range table). cuts: {material name: delta cut [MeV]} (slab_loss tcut; None: no cut).
 
     Returns segments (track [s], start [s, 3], direction [s, 3], length [s], |p| at start [s], path offset [s]) in
-    order per track, and per track: path length travelled, |p| at the end, stopped (ranged out inside the box)."""
+    order per track, and per track: path length travelled, |p| at the end, stopped (ranged out inside the box),
+    unfinished (still inside after max_iter steps: their last segment ends where they are; step_transport decides)."""
     n = len(o)
+    unf = np.zeros(n, bool)
     pos, dirn = np.array(o, float), np.array(d, float)
     pc = np.array(p, float)
     dist, xcum = np.zeros(n), np.zeros(n)
@@ -1132,9 +1149,13 @@ def _step_transport_straight(rng, column, mats, o, d, p, lo, hi, step=500.0, max
             dist[q] += rest
         active = a[pc[a] > 1.0]
     else:                                                   # a track that left on the last allowed step is done
-        if len(active) and (box_exit(pos[active], dirn[active], lo, hi) > 1e-6).any():
-            raise RuntimeError(f"step_transport: tracks still inside the box after {max_iter} steps")
-    op = np.flatnonzero(~stopped)                           # open segments of the tracks that left: to the box exit
+        if len(active):
+            unf[active[box_exit(pos[active], dirn[active], lo, hi) > 1e-6]] = True
+    u = np.flatnonzero(unf)                                 # still inside: the open segment ends where they are
+    if len(u):
+        rows.append((u, seg_start[u].copy(), dirn[u].copy(), dist[u] - seg_dist[u], seg_p[u].copy(),
+                     seg_dist[u].copy()))
+    op = np.flatnonzero(~stopped & ~unf)                    # open segments of the tracks that left: to the box exit
     if len(op):
         rows.append((op, seg_start[op].copy(), dirn[op].copy(), (dist[op] - seg_dist[op]) +
                      box_exit(pos[op], dirn[op], lo, hi), seg_p[op].copy(), seg_dist[op].copy()))
@@ -1142,7 +1163,7 @@ def _step_transport_straight(rng, column, mats, o, d, p, lo, hi, step=500.0, max
     rank = np.concatenate([np.full(len(r[0]), i) for i, r in enumerate(rows)]) if rows else np.zeros(0, np.int64)
     out = [np.concatenate([r[j] for r in rows]) if rows else np.zeros((0, 3) if j in (1, 2) else 0) for j in range(6)]
     order = np.lexsort((rank, rep))
-    return tuple(v[order] for v in out), dist, pc, stopped
+    return tuple(v[order] for v in out), dist, pc, stopped, unf
 
 
 def _log_mean(a, b):
@@ -1229,8 +1250,8 @@ def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, ra
          form-factor angle the chi_c^2-weighted theta_nuclear) above the angle where the tail of the cumulative
          chi_c^2 crosses the cumulative Gaussian core (tail_threshold). The single scatters add to the angle with the
          same lever as the core; a track that left the box is slid back onto the face it crossed.
-    A track whose |p| falls to 1 MeV/c without a range-out (ambient loss) stops where it is. The transport stops
-    with RuntimeError after max_iter x ceil(step / h) arcs.
+    A track whose |p| falls to 1 MeV/c without a range-out (ambient loss) stops where it is. Tracks still inside
+    after max_iter x ceil(step / h) arcs are marked in a last output, unfinished (step_transport decides).
 
     One segment per arc: the arc's start, the unit direction of its chord, its path length (not the chord's) and the
     |p| at its start; path offsets are path lengths. Random draws per arc, in order: the slab losses of the
@@ -1258,6 +1279,7 @@ def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, ra
     varying = callable(field)
     cap = int(max_iter) * int(np.ceil(float(step) / h_sub))
     rows = []
+    unf = np.zeros(n, bool)
     active = np.flatnonzero(pc > 1.0)
     for _ in range(cap):
         if not len(active):
@@ -1430,10 +1452,10 @@ def _step_transport_field(rng, column, mats, o, d, p, lo, hi, step, max_iter, ra
         active = a[live & ~left & (pc[a] > 1.0)]
     else:
         if len(active):
-            raise RuntimeError(f"step_transport: tracks still inside the box after {max_iter} steps")
+            unf[active] = True
     rep = np.concatenate([r[0] for r in rows]) if rows else np.zeros(0, np.int64)
     rank = np.concatenate([np.full(len(r[0]), i) for i, r in enumerate(rows)]) if rows else np.zeros(0, np.int64)
     seg = [np.concatenate([r[j] for r in rows]) if rows else np.zeros((0, 3) if j in (1, 2) else 0) for j in range(6)]
     order = np.lexsort((rank, rep))
     out = (tuple(v[order] for v in seg), dist, pc, stopped)
-    return out + (pos, dirn) if return_end else out
+    return (out + (pos, dirn) if return_end else out) + (unf,)
