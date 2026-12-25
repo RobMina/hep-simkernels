@@ -141,7 +141,8 @@ def test_faces_edges_corners_bit_for_bit(navs, dt):
 
 @pytest.mark.parametrize("dt", DTYPES)
 def test_zero_push_and_zero_direction_bit_for_bit(navs, dt):
-    """push 0 (a root of -0.0 on a face is not snapped) and zero-length directions."""
+    """push 0 (a root of -0.0 on a face is not snapped) and zero-length directions (every distance is then 0, so
+    those calls compare the labels)."""
     nav, fast, general = navs
     x, u = _face_points(nav, 0.0)
     x, u = x.astype(dt), u.astype(dt)
@@ -152,26 +153,35 @@ def test_zero_push_and_zero_direction_bit_for_bit(navs, dt):
 
 @pytest.mark.parametrize("dt", DTYPES)
 def test_derivatives_match_away_from_ties(navs, dt):
-    """d(distance)/d(position, direction) on random chords: the general path's (no exact root ties there)."""
+    """d(distance)/d(position, direction, smax) on random chords, rotated boxes included: the general path's (no exact
+    root ties there; compared to a tolerance, as the two paths' backward passes differ in their operations)."""
     nav, fast, general = navs
     a, _ = T.random_chords(2000, 41)
-    x = a.astype(dt)
+    extra = np.random.default_rng(43).uniform([-600, 1300, -2900], [600, 2300, -2100], (1000, 3))   # tilted boxes
+    x = np.vstack([a, extra]).astype(dt)
     u = T.unit(np.random.default_rng(42).normal(size=x.shape)).astype(dt)
+    smax = np.random.default_rng(44).uniform(1.0, 600.0, len(x)).astype(dt)
 
     def grads(n):
-        return jax.jit(jax.grad(lambda p, q: jnp.sum(n.next_boundary(p, q, 300.0)[1]), argnums=(0, 1)))(x, u)
+        return jax.jit(jax.grad(lambda p, q, s: jnp.sum(n.next_boundary(p, q, s)[1]), argnums=(0, 1, 2)))(x, u, smax)
 
     tol = dict(rtol=1e-12, atol=1e-12) if dt == np.float64 else dict(rtol=1e-5, atol=1e-5)
     for gf, gg in zip(grads(fast), grads(general)):
         np.testing.assert_allclose(np.asarray(gf), np.asarray(gg), **tol)
 
 
-def test_params_take_the_general_path(navs):
-    """With box parameters both navigators run the general path (its documented derivatives): the same results."""
+@pytest.mark.parametrize("dt", DTYPES)
+def test_params_take_the_general_path(navs, dt):
+    """With box parameters both navigators run the general path on the parameters given: moved and resized boxes give
+    the same results from both, and differ from the geometry as read (a fast path on the solids' own planes would)."""
     nav, fast, general = navs
     x, u = _face_points(nav, 1e-9)
-    p = fast.box_params()
+    x, u = x.astype(dt), u.astype(dt)
+    p0 = fast.box_params()
+    p = {"half": jnp.asarray(p0["half"]) * 1.02, "t": jnp.asarray(p0["t"]) + jnp.asarray([0.5, -0.25, 0.75])}
     lf, df = jax.jit(lambda a, b: fast.next_boundary(a, b, 300.0, params=p))(x, u)
     lg, dg = jax.jit(lambda a, b: general.next_boundary(a, b, 300.0, params=p))(x, u)
     np.testing.assert_array_equal(np.asarray(lf), np.asarray(lg))
     np.testing.assert_array_equal(_bits(df), _bits(dg))
+    l0, d0 = jax.jit(lambda a, b: fast.next_boundary(a, b, 300.0))(x, u)
+    assert np.mean((np.asarray(lf) != np.asarray(l0)) | (_bits(df) != _bits(d0))) > 0.1

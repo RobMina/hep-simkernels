@@ -385,18 +385,19 @@ class DeviceNestedNavigator:
     it is one side's value or, at an exact tie, the mean of the two. Zero-length chords and chords along a tube's
     axis get zero, not NaN, derivatives where the length or a root has none.
 
-    Every volume, plain tubes included, goes through the interval search of generic_length: k surface roots cost (N, k,
-    k) per lane and volume, on every lane (lanes whose chord box misses a volume's box get zero there). Right for nests
-    of tens of volumes; the own-region lengths are differences of whole-solid lengths, so in float32 a thin wall
-    crossed on a long chord carries ~1e-7 of the chord as rounding.
+    Every volume, plain tubes included, goes through the interval search of generic_length (boxes in next_boundary
+    excepted, below): k surface roots cost (N, k, k) per lane and volume, on every lane (lanes whose chord box misses a
+    volume's box get zero there). Right for nests of tens of volumes; the own-region lengths are differences of
+    whole-solid lengths, so in float32 a thin wall crossed on a long chord carries ~1e-7 of the chord as rounding.
 
     Boxes in next_boundary (box_fast=True, the default; without params): a box's six face roots are put in order by a
     sorting network instead of the (N, k, k) next-root search, and its intervals are classified by the same midpoints
-    and comparisons, so labels and distances are the general path's bit for bit (finite inputs). Derivatives with
-    respect to positions, directions and smax are the general path's too, except at an exact tie of two face roots,
-    where the network's min/max split the derivative between them (the general path takes the first root in face
-    order). With params, and for locate and the columns, every box takes the general path (its derivatives at exact
-    ties, as documented above)."""
+    and comparisons, so labels and distances are the general path's bit for bit (finite inputs; tested on CPU in
+    float32 and float64, where both graphs compile to the same arithmetic). Derivatives with respect to positions,
+    directions and smax are the general path's too, except at an exact tie of two face roots, where the network's
+    min/max split the derivative between them (the general path takes the first root in face order). With params,
+    and for locate and the columns, every box takes the general path (its derivatives at exact ties, as documented
+    above)."""
 
     inside = DeviceNavigator.inside
 

@@ -69,7 +69,8 @@ cryostat):
   phi sectors, constant-radius cones, xtru, booleans), the innermost volume at a point, own-region lengths and moments,
   and the next boundary along a step for a stepping loop with `transport.material_step`. Every volume is computed on
   every chord, so it suits nests of up to some tens of volumes where thin walls or curved edges matter (on the device,
-  `next_boundary` skips the pairwise root search for plain boxes, with the same results bit for bit). Give it to
+  `next_boundary` skips the pairwise root search for volumes that are a single box, placed rotated or not, with the
+  same results bit for bit on CPU; boolean solids of boxes, and calls with `params=`, keep it). Give it to
   `transport_jax.StepTransport(None, mats, lo, hi, navigator=...)`, or place it inside a large pieces world as
   `navigator`'s exact model (`csg.nested_exact_builder`, device `csg_jax.NestedExactDevice`).
 
