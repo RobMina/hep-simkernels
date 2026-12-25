@@ -54,52 +54,27 @@ def ranks(idx, valid, bound):
 
 
 def _at_ordered(acc, idx, vals, valid, op):
-    """The rows of each element folded in row order, without a scatter per pass. The valid rows are sorted stably by
-    element (row order within an element); the touched elements (at most one per row) are compacted with their runs;
-    pass j adds (multiplies) the j-th row of every run that has one; one scatter of the touched elements' results ends
-    it (distinct targets). Passes = the most rows on one element, each O(rows); untouched elements are never read
-    back or changed. Before, each pass was a masked scatter over all rows, which XLA's CPU backend compiles to a dense
-    select-reduce. The pass count is traced (a while loop): many rows on one element mean many serial passes, as in
-    any exact sequential fold."""
-    from . import keysort
-    acc = jnp.asarray(acc)
-    vals = jnp.asarray(vals)
     r = idx.shape[0]
-    if vals.shape[:1] != (r,) or vals.shape[1:] != acc.shape[1:]:
-        raise ValueError(f"ordered sums: vals {vals.shape} must be [{r}] + acc's trailing shape {acc.shape[1:]}")
-    if r == 0:
-        return acc
-    valid = jnp.ones(r, bool) if valid is None else jnp.asarray(valid).astype(bool)
+    if valid is None:
+        valid = jnp.ones(r, bool)
     k = acc.shape[0]
-    key = jnp.where(valid & (idx >= 0) & (idx < k), idx, k).astype(jnp.int64)
-    o = keysort.stable_order(key, k)
-    ks = key[o]
-    vs = vals[o].astype(acc.dtype)
-    nv = jnp.sum(ks < k)                                                   # valid rows: the sorted prefix
-    start = (ks < k) & jnp.concatenate([jnp.ones(1, bool), ks[1:] != ks[:-1]])
-    (p,) = jnp.nonzero(start, size=r, fill_value=r)                        # run starts; padding r (static)
-    count = jnp.maximum(jnp.minimum(jnp.concatenate([p[1:], jnp.full(1, r, p.dtype)]), nv) - p, 0)
-    elem = jnp.where(count > 0, ks[jnp.minimum(p, r - 1)], k)              # touched element per run, else k
-    top = jnp.max(count, initial=0)
-    lead = (r,) + (1,) * (acc.ndim - 1)
-    a0 = acc[jnp.minimum(elem, k - 1)] if k else jnp.zeros((r,) + acc.shape[1:], acc.dtype)
+    rank = ranks(idx, valid, k)
+    top = jnp.max(jnp.where(valid, rank, -1), initial=-1)
+    sel_shape = (r,) + (1,) * (vals.ndim - 1)
 
-    def body(j, a):
-        use = (j < count).reshape(lead)
-        v = vs[jnp.minimum(p + j, r - 1)]
-        return jnp.where(use, a + v if op == "add" else a * v, a)
-    out = jax.lax.fori_loop(0, top, body, a0)
-    return acc.at[elem].set(out, mode="drop", indices_are_sorted=True)            # runs ascend, padding k last
+    def body(i, a):
+        sel = valid & (rank == i)
+        tgt = jnp.where(sel, idx, k)
+        if op == "add":
+            return a.at[tgt].add(jnp.where(sel.reshape(sel_shape), vals, 0), mode="drop")
+        return a.at[tgt].multiply(jnp.where(sel.reshape(sel_shape), vals, 1), mode="drop")
+    return jax.lax.fori_loop(0, top + 1, body, acc)
 
 
 def add_at_ordered(acc, idx, vals, valid=None):
-    """np.add.at(acc, idx, vals) bit for bit: acc [k, ...] float, idx [r] in 0..k - 1 (other indices are dropped),
-    vals [r, ...] with acc's trailing shape (cast to acc's dtype: NumPy matches when vals already have it); the rows
-    that land on one element are added in row order, one row per element per pass (passes = the most rows on one
-    element), so no two additions race and the sum is NumPy's sequential one. valid [r]: rows to use (default
-    all). Negative indices are dropped, not wrapped as in NumPy. Bit for bit with NumPy's IEEE arithmetic: a backend
-    that flushes subnormals (XLA's CPU client does) differs where a touched element's inputs or partial results are
-    subnormal; untouched elements keep their bits on any backend."""
+    """np.add.at(acc, idx, vals) bit for bit: acc [k, ...] float, idx [r] in 0..k - 1, vals [r, ...]; the rows that
+    land on one element are added in row order, one row per element per pass (passes = the most rows on one
+    element), so no two additions race and the sum is NumPy's sequential one. valid [r]: rows to use (default all)."""
     return _at_ordered(acc, idx, vals, valid, "add")
 
 
