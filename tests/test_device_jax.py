@@ -188,6 +188,84 @@ def test_poisson_chunks_bit_identical(chunk):
     np.testing.assert_array_equal(np.asarray(rng.poisson_chunks(raw, mean, chunk)), np.asarray(ref))
 
 
+def _poisson_reference(key, lam):
+    """One lane of jax.random.poisson's algorithms, decided on the host in float64 (math.log, math.lgamma) from the
+    same float32 uniforms."""
+    import math
+    lam = float(np.float32(lam))
+    if lam == 0:
+        return 0
+    if lam < 10:
+        k, log_prod = 0, 0.0
+        while log_prod > -lam:
+            key, sub = jax.random.split(key)
+            k += 1
+            log_prod += math.log(float(jax.random.uniform(sub, (), np.float32)))
+        return k - 1
+    b = 0.931 + 2.53 * math.sqrt(lam)
+    a = -0.059 + 0.02483 * b
+    inv_alpha, v_r = 1.1239 + 1.1328 / (b - 3.4), 0.9277 - 3.6224 / (b - 2)
+    while True:
+        key, s0, s1 = jax.random.split(key, 3)
+        u = float(jax.random.uniform(s0, (), np.float32)) - 0.5
+        v = float(jax.random.uniform(s1, (), np.float32))
+        us = 0.5 - abs(u)
+        k = math.floor((2 * a / us + b) * u + lam + 0.43)
+        if (us >= 0.07) & (v <= v_r):
+            return k
+        if k < 0 or (us < 0.013 and v > us):
+            continue
+        if math.log(v * inv_alpha / (a / (us * us) + b)) <= -lam + k * math.log(lam) - math.lgamma(k + 1):
+            return k
+
+
+def test_log_factorial_matches_lgamma():
+    rng.key_from(np.random.default_rng(0))                      # rng's first use turns x64 on
+    import math
+    k = np.r_[np.arange(0, 3000), [1e4, 12345, 1e6, 3e7]]
+    got = np.asarray(rng.log_factorial(jnp.asarray(k, jnp.float64)))
+    ref = np.array([math.lgamma(x + 1) for x in k])
+    np.testing.assert_allclose(got, ref, rtol=2e-15, atol=1e-15)
+
+
+def test_poisson_stable_decides_in_float64():
+    rng.key_from(np.random.default_rng(0))                      # rng's first use turns x64 on
+    keys = jax.random.split(jax.random.key(11), 160)
+    mean = np.r_[np.random.default_rng(4).exponential(12.0, 150), [0.0, 0.3, 9.99, 10.0, 10.01, 35.0, 250.0,
+                                                                     2e3, 1e4, 1e5]]
+    out = np.asarray(jax.jit(rng.poisson_stable)(keys, jnp.asarray(mean)))
+    ref = [_poisson_reference(k, m) for k, m in zip(keys, mean)]
+    np.testing.assert_array_equal(out, ref)
+    for chunk in (1, 7, 64):
+        np.testing.assert_array_equal(np.asarray(rng.poisson_chunks(keys, jnp.asarray(mean), chunk, stable=True)), out)
+    np.testing.assert_array_equal(np.asarray(rng.poisson_stable(jax.random.key_data(keys), jnp.asarray(mean))), out)
+    assert rng.poisson_stable(keys[:0], jnp.zeros(0)).shape == (0,)
+
+
+def test_poisson_stable_draws_are_jax_poisson_s_but_a_few():
+    rng.key_from(np.random.default_rng(0))                      # rng's first use turns x64 on
+    n = 40000
+    keys = jax.random.split(jax.random.key(5), n)
+    mean = jnp.asarray(np.random.default_rng(6).exponential(15.0, n))
+    ref = np.asarray(jax.vmap(lambda k, m: jax.random.poisson(k, m, dtype=jnp.int64))(keys, mean))
+    out = np.asarray(jax.jit(rng.poisson_stable)(keys, mean))
+    assert np.mean(out != ref) < 1e-3                  # float32 decisions within their rounding of the boundary
+    assert abs(out.mean() - np.asarray(mean).mean()) < 4 * np.sqrt(np.asarray(mean).mean() / n)
+
+
+def test_poisson_stable_is_the_same_on_cpu_and_gpu():
+    rng.key_from(np.random.default_rng(0))                      # rng's first use turns x64 on
+    gpus = [d for d in jax.devices() if d.platform == "gpu"] if jax.default_backend() == "gpu" else []
+    if not gpus:
+        pytest.skip("needs a GPU backend next to the CPU")
+    n = 200000
+    keys = jax.random.key_data(jax.random.split(jax.random.key(9), n))
+    mean = np.random.default_rng(8).exponential(15.0, n)
+    run = jax.jit(rng.poisson_stable)
+    on = lambda d: np.asarray(run(jax.device_put(keys, d), jax.device_put(mean, d)))
+    np.testing.assert_array_equal(on(jax.devices("cpu")[0]), on(gpus[0]))
+
+
 def test_chunked_samplers_take_empty_batches():
     keys = jax.random.split(jax.random.key(3), 0)
     if rng.poisson_parts() is not None:
