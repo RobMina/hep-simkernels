@@ -42,9 +42,14 @@ def nest(tmp_path_factory):
     return nav, csg_jax.DeviceNestedNavigator(nav)
 
 
-@pytest.fixture(scope="module", params=range(len(CELLS)), ids=["c100", "c250", "aniso"])
+@pytest.fixture(scope="module", params=range(len(CELLS) + 1), ids=["c100", "c250", "aniso", "crop"])
 def grid(nest, request):
-    return nest[1], csg_jax.GridNestedNavigator(nest[1], CELLS[request.param])
+    if request.param < len(CELLS):
+        return nest[1], csg_jax.GridNestedNavigator(nest[1], CELLS[request.param])
+    # a grid over the middle of the nest only: boxes outside it are listed in its boundary cells
+    whole = csg_jax.GridNestedNavigator(nest[1], 150.0)
+    lo, hi = whole.lo, whole.lo + whole.cell * whole.shape
+    return nest[1], csg_jax.GridNestedNavigator(nest[1], 150.0, lo=lo + 0.3 * (hi - lo), hi=hi - 0.3 * (hi - lo))
 
 
 def _bits(a):
@@ -129,7 +134,10 @@ def test_lists_hold_every_overlapping_box_and_its_ancestors(grid):
             assert np.all(listed[listed[:, i], p]), (i, p)
     t = g.table
     assert np.all((np.diff(t, axis=1) > 0) | (t[:, 1:] == v))           # nest order, padding last
-    assert g.k < v                                                        # the grid actually prunes this nest
+    if np.all(g.shape >= 3) and np.all(g.lo <= np.min([csg._box_corners(np.asarray(lo, float), np.asarray(hi, float),
+                                         np.asarray(R, float), np.asarray(t, float))[0]
+                                         for _, R, t, lo, hi in full.volumes], axis=0)):
+        assert g.k < v                                                    # a grid over the whole nest prunes it
 
 
 @pytest.mark.parametrize("dt", DTYPES)

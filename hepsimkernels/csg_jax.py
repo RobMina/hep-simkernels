@@ -579,12 +579,15 @@ class GridNestedNavigator:
 
     next_boundary(x, u, smax, push=None) returns (label, distance) of nav.next_boundary(x, u, s, push) with s =
     max(min(smax, e), push), e the distance from x along u to the exit of x's grid cell, and the distance then capped at
-    min(e, smax): the same labels and distances bit for bit (finite inputs, push <= margin / 8) as the full search with
-    that step limit, since a chord no longer than max(s, 4 push, csg.CLASSIFY_MM) from a point within push of its cell
-    meets only volumes listed there; each listed box is tested with the box fast path's
-    arithmetic on gathered placements (DeviceNestedNavigator, box_fast). The cell of a point is chosen as
-    lattice.BoxLattice chooses its cell: a point on a grid face, or within push of it along u (or 1.5 ulps of the
-    coordinate), goes per axis to the cell u leads into; an axis along which u is 0 never moves a point across a face.
+    min(e, smax): the same labels and distances bit for bit (finite inputs, push <= margin / 8; tested on CPU, as the
+    box fast path's equality) as the full search with that step limit, since a chord no longer than max(s, 4 push,
+    csg.CLASSIFY_MM) from a point within push of its cell meets only volumes listed there; each listed box is tested
+    with the box fast path's arithmetic on gathered placements (DeviceNestedNavigator, box_fast). The margin must also
+    cover the rounding of the grid faces in the computing dtype (a few ulps of |lo| and |hi|: about 1e-4 mm in float32
+    at 1e3 mm), so keep it well above that in large float32 worlds. The cell of a point is chosen per axis by the
+    floor of its position; a point on a grid face, or within push of it along u (or 1.5 ulps of the coordinate), goes
+    to the cell u leads into (as lattice.BoxLattice does for its cells; unlike BoxLattice, a point is never moved
+    against u); an axis along which u is 0 never moves a point across a face.
     The grid's outer faces end no step (e is the distance to an inner face, inf where there is none). locate(x) is
     nav.locate(x) on the cell holding x. Derivatives follow the full search's with that step limit (the cell exit
     enters through s); the cell choice carries none.
@@ -602,6 +605,8 @@ class GridNestedNavigator:
         self.labels, self.names = nav.labels, nav.names
         self.material_index, self.parent = nav.material_index, nav.parent
         v = len(nav.volumes)
+        if v == 0:
+            raise ValueError("GridNestedNavigator: the nest has no volumes")
         boxes = [_box_corners(np.asarray(blo, float), np.asarray(bhi, float), np.asarray(R, float),
                               np.asarray(t, float)) for s, R, t, blo, bhi in nav.volumes]
         glo = np.array([b[0] for b in boxes]).reshape(v, 3)
@@ -624,8 +629,8 @@ class GridNestedNavigator:
                     lists[c].add(p)
                     p = int(nav.parent[p])
         self.k = k = max(1, max(len(c) for c in lists))
-        table = np.full((len(lists), k), v, np.int64)                  # v: the padding volume
-        pslot = np.full((len(lists), k), -1, np.int64)
+        table = np.full((len(lists), k), v, np.int32)                  # v: the padding volume
+        pslot = np.full((len(lists), k), -1, np.int32)
         for c, members in enumerate(lists):
             order = sorted(members)
             slot = {vol: m for m, vol in enumerate(order)}
@@ -719,7 +724,7 @@ class GridNestedNavigator:
         score = jnp.where(inside, jnp.take(jnp.asarray(self._score), vid), 0)
         best = jnp.argmax(score, axis=1)
         vbest = jnp.take_along_axis(vid, best[:, None], axis=1)[:, 0]
-        return jnp.where(jnp.max(score, axis=1) > 0, vbest + 1, 0), best
+        return jnp.where(jnp.max(score, axis=1) > 0, (vbest + 1).astype(best.dtype), 0), best
 
     def locate(self, x):
         """[N] label of the innermost volume holding each point (0: none), as nav.locate."""
