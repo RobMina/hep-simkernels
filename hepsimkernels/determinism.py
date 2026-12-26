@@ -10,13 +10,20 @@ same result in every process on one GPU model. It has no effect on CPU backends.
 
 Turning autotuning off is enough for kernels without a floating-point scatter-add. A scatter-add on a GPU sums the
 values that land on one element with atomics, in an order that is not fixed, so its float result may differ in the
-last bits between runs. Two device paths use one:
+last bits between runs. Three device paths use one:
 - the CRV waveform synthesis in scatter mode (`mixing.device_crv._synth_scatter`, the W6 default): 24 same-seed pairs
   of W6 runs (240 batches, A100, autotuning off, float32 and float64) gave bit-identical outputs. That is a measured
   repeatability, not a guarantee;
-- the calorimeter waveforms (`calofastsim.device_chain._waveforms`): not yet checked.
-`--xla_gpu_deterministic_ops=true` would cover both, at a large cost in the integer scatters of the SiPM kernel (see
-the CRV device-precision doc).
+- the calorimeter waveforms (`calofastsim.device_chain._waveforms`): not yet checked;
+- the step transport's per-track material columns (`world_jax.column_grid` above `StepTransport.GRID_MIN` pieces,
+  `world_jax.column` below): two runs of the same code and seed differ by float rounding (in a CRV cosmic design chain,
+  float32, a segment count moved by 2 in 500k events), so they are equivalent, not bit for bit.
+
+`--xla_gpu_deterministic_ops=true` makes every scatter-add ordered, and so every run on one GPU model bit for bit. It is
+off by default and this module never sets it: validation runs and paired A/B comparisons put it in XLA_FLAGS themselves
+(a value there is left alone). Measured costs: the CRV cosmic design chain's below stage is 1.5x (float32) to 1.65x
+(float64) slower warm on a V100, and its cold compile 10-13x longer (~4-5 min instead of ~23 s); the CRV SiPM stage,
+with its integer scatters, 3.3x slower (the CRV device-precision doc).
 
 XLA reads XLA_FLAGS when JAX creates its first backend, so `apply()` runs when the `hepsimkernels` package is imported;
 every device module of the fast simulation imports it before using JAX. A value the user already put in XLA_FLAGS for
