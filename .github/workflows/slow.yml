@@ -1,0 +1,54 @@
+# Slow tier (nightly, on demand, and on a pull request that carries the "runslow" label): the @pytest.mark.slow tests,
+# including the parameter ids outside @pytest.mark.pr_params, which neither ci.yml nor nightly.yml runs (both leave
+# --runslow off). Without this job a slow test can break unseen: the eslab finite-state and mixed-layer cases failed
+# in this repository unseen after the option-4 msc step (no job ran --runslow) and were found only by mu2e-fastsim's
+# own --runslow copies. One configuration, the tested pins on Python 3.13 (the current job of ci.yml); weekly
+# validations stay opt-in (--runweekly). -m slow selects only the slow tier (the other tests run per PR and nightly
+# already); --runnightly too, because a slow parameter id of a test listed as nightly in tests/ci_tiers.txt is
+# otherwise skipped as nightly. -rs lists every skip with its reason.
+name: slow
+on:
+  schedule:
+    - cron: "53 5 * * *"
+  workflow_dispatch:
+  pull_request:
+    types: [labeled, synchronize, reopened]
+permissions:
+  contents: read
+jobs:
+  pytest:
+    name: slow (Python 3.13)
+    # on a pull request: only with the runslow label, and a labelled event only for that label (another label added
+    # to the pull request starts no run and, with the concurrency group on the job, cancels none)
+    if: >-
+      github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'runslow') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'runslow'))
+    concurrency:
+      group: slow-${{ github.ref }}
+      cancel-in-progress: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      JAX_PLATFORMS: cpu
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Install
+        run: |
+          ref=f6336ca7517cac6431373055fe3433d0506d1113   # the pin of ci.yml: move it with ci.yml and nightly.yml
+          python -m pip install -r ci/requirements.txt pytest-xdist==3.9.0
+          simlib="hep-simlib @ git+https://github.com/RobMina/hep-simlib.git@$ref"
+          python -m pip install -c ci/requirements.txt "$simlib"
+          python -m pip install -c ci/requirements.txt -e '.[jax,test]'
+          python -m pip check
+          python -c "import importlib.metadata as m; print('hep-simlib', m.distribution('hep-simlib')
+            .read_text('direct_url.json'))"
+          python -c "import jax, numpy as n, scipy as s; print('jax', jax.__version__, 'numpy', n.__version__,
+            'scipy', s.__version__)"
+      - name: Test (slow tier)
+        run: >-
+          python -m pytest -q -p no:cacheprovider -n 4 --dist worksteal --runslow --runnightly -m slow -rs
+          --durations=100

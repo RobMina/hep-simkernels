@@ -148,7 +148,10 @@ def test_empty_and_finished_lanes_have_safe_zero_records(tables):
 def test_finite_state_only_matches_records_with_physical_tables(tables, positron, msc, field):
     from hepsimkernels.geometry import annulus_jax as A
 
-    n, steps = 32, 6
+    # below 100 MeV (here after a first brems step from 105 MeV) Geant4's option-4 GS msc step (fUseSafetyPlus) keeps
+    # a lane near a face in steps within the safety: a lane 0.017 mm from the outer face creeps to it in shrinking
+    # steps (seed 4, W: 12 steps), so 24 steps, not 6
+    n, steps = 32, 24
     lt = tables[positron, msc]
     mi = jnp.arange(n) % 2
     T = np.full(n, 105.0)
@@ -197,7 +200,11 @@ def test_finite_state_only_matches_records_with_physical_tables(tables, positron
                     assert np.isfinite(av).all(), name
                 else:
                     np.testing.assert_array_equal(av, bv, err_msg=name)
-        assert np.asarray(final["exited"])[4:16].all()
+        # every near-face lane leaves through the face, unless a positron annihilates in flight first: the numbers of
+        # interaction lengths left are kept from step to step, as Geant4 keeps them, and seed 4's W lane draws 7.8e-5
+        # of them for annihilation, used up within 0.01 mm
+        out = np.asarray(final["exited"])[4:16]
+        assert (out | (positron & np.asarray(final["annih"])[4:16])).all() and (~out).sum() <= 1
         assert np.asarray(photons.valid).any()
         np.testing.assert_array_equal(np.asarray(rhistory["nph"])[-1], np.asarray(photons.valid).sum(axis=0))
         assert not np.asarray(photons.valid)[:, :4].any()

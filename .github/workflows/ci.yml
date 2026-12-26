@@ -5,14 +5,15 @@
 # The full matrix (Python 3.10-3.14, the hep-simlib main canary) runs nightly (nightly.yml), with the tests that
 # tests/ci_tiers.txt moves out of pull-request CI for time: its "nightly" entries run only there, its "floor" entries
 # run per PR in the current job and are skipped in the floor job (--floor-pins), its "current" entries run per PR in
-# the floor job and are skipped in the current job (--current-pins). The @pytest.mark.slow and weekly
-# tiers stay opt-in (--runslow, --runweekly). pytest runs on the runner's 4 cores with pytest-xdist (--dist worksteal:
-# idle workers take queued tests from busy ones). JAX's persistent compilation cache (shared by the workers) is
-# restored from main's last run of the same job on the same processor model and saved by runs on main: XLA compiles
-# CPU programs for the host processor, so the key holds the runner's /proc/cpuinfo model name (8 hex digits of its
-# hash; the hosted pool has several models) and an entry saved on another model is never read. JAX keys each entry by
-# program, compile options and jax/jaxlib version, so an older cache only supplies the programs that are still valid.
-# A run by hand with jax_cache=false skips the restore: the cold case each job must fit in 15 minutes, on any model.
+# the floor job and are skipped in the current job (--current-pins). The @pytest.mark.slow tier runs in slow.yml
+# (nightly, or on a pull request labelled "runslow"); weekly validations stay opt-in (--runweekly). pytest runs on the
+# runner's 4 cores with pytest-xdist (--dist worksteal: idle workers take queued tests from busy ones). JAX's persistent
+# compilation cache (shared by the workers) is restored from main's last run of the same job on the same processor model
+# and saved by runs on main: XLA compiles CPU programs for the host processor, so the key holds the runner's
+# /proc/cpuinfo model name (8 hex digits of its hash; the hosted pool has several models) and an entry saved on another
+# model is never read. JAX keys each entry by program, compile options and jax/jaxlib version, so an older cache only
+# supplies the programs that are still valid. A run by hand with jax_cache=false skips the restore: the cold case each
+# job must fit in 15 minutes, on any model.
 name: ci
 on:
   push:
@@ -66,6 +67,7 @@ jobs:
       - name: Install (the pins, then hep-simlib at the pin, then the package; pip check)
         run: |
           python -m pip install -r ${{ matrix.pins }} pytest-xdist==3.9.0
+          # the hep-simlib pin: move it with nightly.yml and slow.yml (README, "hep-simlib pairing")
           python -m pip install -c ${{ matrix.pins }} 'hep-simlib @ git+https://github.com/RobMina/hep-simlib.git@f6336ca7517cac6431373055fe3433d0506d1113'
           python -m pip install -c ${{ matrix.pins }} -e '.[jax,test]'
           python -m pip check
