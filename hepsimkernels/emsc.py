@@ -185,8 +185,11 @@ def mott_manifest_fields(arrays):
         source=dict(description="Geant4 11.3.2 G4MottData.hh, fMottCoef block", samples=[],
                     files=[dict(file="G4MottData.hh", sha256=str(arrays["sha256"]))]),
         generator=dict(name="Geant4", release="11.3.2", physics_list=None, configuration="G4MottData.hh"),
-        release=dict(repository="RobMina/mu2e-fastsim", commit="2dde6c6",
-                     entry_point="mu2efastsim.emsc.convert_mott"),
+        release=dict(repository="RobMina/hep-simkernels", commit="0f5cbf5",
+                     entry_point="python3 -m hepsimkernels.emsc convert-mott",
+                     note="the shipped table was built by this converter before it moved to hep-simkernels "
+                          "(RobMina/mu2e-fastsim 2dde6c6); the parsing is unchanged, so it gives the same arrays "
+                          "(the converter now also embeds the manifest; the shipped file keeps it in this sidecar)"),
         seeds={}, geometry=dict(tag="none (element data)", hash=None), config_hash=None,
         split=dict(training=None, held_out=None, rule="not trained: Geant4 constants converted unchanged"),
         dtype=dict(storage={"coef": "float64"}, compute=["float32", "float64"],

@@ -106,9 +106,10 @@
   }
  ],
  "release": {
-  "commit": "04ab0ca",
-  "entry_point": "python3 -m mu2efastsim.ebrem convert",
-  "repository": "RobMina/mu2e-fastsim"
+  "commit": "0ecba79",
+  "entry_point": "python3 -m hepsimkernels.ebrem convert",
+  "note": "built by this converter at this commit with the default materials.ELEMENTS (37 elements)",
+  "repository": "RobMina/hep-simkernels"
  },
  "rng": {
   "device": "none",
