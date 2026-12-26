@@ -12,7 +12,7 @@ stops updating a lane at that lane's end), so running lanes in chunks, each loop
 gives the same draws. They use JAX private per-algorithm samplers; poisson_parts() / gamma_one() return None when this
 JAX has none (callers then fall back to the public samplers, which give the same draws).
 
-poisson_stable() / poisson_chunks(..., stable=True): the same two algorithms with the same keys and float32 uniforms,
+poisson_stable() / poisson_chunks(..., stable=True) / poisson_stable_array(): the same two algorithms with the same keys and float32 uniforms,
 their decisions evaluated in float64 with an exact log-factorial instead of lgamma, so a draw is the same on every
 backend: jax.random.poisson decides in float32 and through lgamma, whose CPU and GPU implementations differ by up to
 ~1e5 ulps, so about 4 in 1e6 of its counts differ between the CPU and a GPU. Its draws equal jax.random.poisson's
@@ -255,6 +255,21 @@ def poisson_stable(keys, mean):
         b = _rejection_stable(k, jnp.where(use_knuth, jnp.float32(1e5), m), (), dtype, max_iters)
         return jnp.where(m == 0, 0, jnp.where(use_knuth, a, b)).astype(jnp.int64)
     return jax.vmap(one)(keys, lam)
+
+
+def poisson_stable_array(key, lam, dtype=np.int64):
+    """jax.random.poisson(key, lam, dtype=dtype) (one key, lam of any shape: the same key use and float32 uniforms)
+    with poisson_stable()'s float64 decisions, so the counts are the same on every backend."""
+    jax, jnp, _, random = _jax()
+    if not jnp.issubdtype(jnp.asarray(key).dtype, jax.dtypes.prng_key):
+        key = random.wrap_key_data(key)
+    dtype = np.dtype(dtype)
+    lam = jnp.asarray(lam).astype(jnp.float32)
+    max_iters = dtype.type(np.iinfo(dtype).max)
+    use_knuth = jnp.isnan(lam) | (lam < 10)
+    a = _knuth_stable(key, jnp.where(use_knuth, lam, 0.0), lam.shape, dtype, max_iters)
+    b = _rejection_stable(key, jnp.where(use_knuth, jnp.float32(1e5), lam), lam.shape, dtype, max_iters)
+    return jnp.where(lam == 0, 0, jnp.where(use_knuth, a, b)).astype(dtype)
 
 
 def gamma_one():

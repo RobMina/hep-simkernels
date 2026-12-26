@@ -253,6 +253,18 @@ def test_poisson_stable_draws_are_jax_poisson_s_but_a_few():
     assert abs(out.mean() - np.asarray(mean).mean()) < 4 * np.sqrt(np.asarray(mean).mean() / n)
 
 
+def test_poisson_stable_array_is_jax_poisson_s_but_a_few():
+    rng.key_from(np.random.default_rng(0))                      # rng's first use turns x64 on
+    key = jax.random.key(13)
+    lam = jnp.asarray(np.random.default_rng(7).exponential(15.0, (200, 40)))
+    ref = np.asarray(jax.random.poisson(key, lam, dtype=jnp.int64))
+    out = np.asarray(jax.jit(rng.poisson_stable_array)(key, lam))
+    assert out.shape == lam.shape and out.dtype == np.int64
+    assert np.mean(out != ref) < 1e-3
+    np.testing.assert_array_equal(np.asarray(rng.poisson_stable_array(jax.random.key_data(key), lam)), out)
+    assert np.all(np.asarray(rng.poisson_stable_array(key, jnp.zeros(5))) == 0)
+
+
 def test_poisson_stable_is_the_same_on_cpu_and_gpu():
     rng.key_from(np.random.default_rng(0))                      # rng's first use turns x64 on
     gpus = [d for d in jax.devices() if d.platform == "gpu"] if jax.default_backend() == "gpu" else []
@@ -263,6 +275,10 @@ def test_poisson_stable_is_the_same_on_cpu_and_gpu():
     mean = np.random.default_rng(8).exponential(15.0, n)
     run = jax.jit(rng.poisson_stable)
     on = lambda d: np.asarray(run(jax.device_put(keys, d), jax.device_put(mean, d)))
+    np.testing.assert_array_equal(on(jax.devices("cpu")[0]), on(gpus[0]))
+    lam = mean.reshape(400, 500)
+    arr = jax.jit(rng.poisson_stable_array)
+    on = lambda d: np.asarray(arr(jax.device_put(keys[0], d), jax.device_put(lam, d)))
     np.testing.assert_array_equal(on(jax.devices("cpu")[0]), on(gpus[0]))
 
 
