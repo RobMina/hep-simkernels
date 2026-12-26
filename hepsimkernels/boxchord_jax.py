@@ -15,9 +15,13 @@ this module computes them with exact derivatives between the kinks.
   roots.
 * :func:`candidates`: per line, the boxes whose axis-aligned bounding box, widened by a margin, the line crosses, as
   a padded index list with a capacity and an overflow flag (as ``crossings_jax.topk``, for whole lines rather than
-  rays). With the margin at least the largest displacement of any point of any box over the geometries a fit visits,
-  every box a moved line can cross is a candidate, so the candidate set (an integer structure, not differentiable)
-  is chosen once and the chords are then traced over it. :func:`aabb` gives the bounding boxes of oriented boxes.
+  rays). For fixed lines and a margin at least the largest displacement of any point of any box over the geometries a
+  fit visits, every box a line can cross in any of those geometries is a candidate, so the candidate set (an integer
+  structure, not differentiable) is chosen once and the chords are then traced over it. If the lines move too (fitted
+  line parameters), the margin must also cover the largest displacement of the line over the region the boxes occupy
+  (offset plus direction change times the distance from ``o``); the candidates are those of the whole line, so boxes
+  outside a segment that is later clipped still count towards the capacity. :func:`aabb` gives the bounding boxes of
+  oriented boxes.
 
 Kinks and their derivatives. ``lam_in`` (``lam_out``) is a maximum (minimum) over the three axes: where two face roots
 tie (the line through an edge or corner of the box), the derivative is that of one of them (the first in axis order
@@ -112,7 +116,7 @@ def box_chords(o, u, centre, axes, half, lam_lo=None, lam_hi=None):
         hi = jnp.broadcast_to(jnp.asarray(lam_hi, dt), lam_out.shape)
         clip_out = hi < lam_out
         lam_out = jnp.where(clip_out, hi, lam_out)
-    hit = (lam_out > lam_in) & jnp.isfinite(lam_in) & jnp.isfinite(lam_out)
+    hit = (lam_out > lam_in) & jnp.isfinite(lam_in) & jnp.isfinite(lam_out) & (un > 0)    # u = 0 crosses nothing
     lam_in = jnp.where(hit, lam_in, 0.0)
     lam_out = jnp.where(hit, lam_out, 0.0)
     length = (lam_out - lam_in) * un

@@ -135,16 +135,19 @@ def _expm_skew(w):
     return expm(K)
 
 
-def _perturbed(pairs, dt):
-    """F(x) [n * 15 outputs] of x [15] = (d o, d u, d centre, rotation w, d half) applied to every pair. Direction and
-    rotation are in milliradians, so that a float32 finite-difference step (~5e-3) moves the entry and exit points by
-    microns, far less than their distance to any kink, rather than millimetres."""
+def _perturbed(pairs, dt, clip=None):
+    """F(x) [n * 15 outputs] of x [15] = (d o, d u, d centre, rotation w, d half) applied to every pair, or x [17] with
+    (d lam_lo, d lam_hi) when ``clip`` = (lam_lo, lam_hi) [n] is given. Direction and rotation are in milliradians, so
+    that a float32 finite-difference step (~5e-3) moves the entry and exit points by microns, far less than their
+    distance to any kink, rather than millimetres."""
     o, u, centre, axes, half = (jnp.asarray(v, dt) for v in pairs)
 
     def F(x):
         R = _expm_skew(x[9:12] * 1e-3)
+        kw = {} if clip is None else dict(lam_lo=jnp.asarray(clip[0], dt) + x[15],
+                                          lam_hi=jnp.asarray(clip[1], dt) + x[16])
         c = BC.box_chords(o + x[0:3], u + x[3:6] * 1e-3, centre + x[6:9], jnp.einsum("nij,jk->nik", axes, R.T),
-                          half + x[12:15])
+                          half + x[12:15], **kw)
         return jnp.concatenate([c.lam_in, c.lam_out, c.length, c.local_in.ravel(), c.local_out.ravel()])
     return F
 
@@ -162,6 +165,24 @@ def test_gradients_match_finite_differences(dtype, capsys):
     rep.assert_ok()
 
 
+@pytest.mark.parametrize("dtype", DTYPES)
+def test_gradients_of_clipped_segments_match_finite_differences(dtype):
+    """Segments that start and end inside their box (both ends clipped, faces -1, points not snapped): derivatives in
+    the line, the box and the clip parameters."""
+    pairs = _smooth_pairs(np.random.default_rng(7), 6)
+    o, u, centre, axes, half = pairs
+    c = BC.box_chords(o, u, centre, axes, half)
+    lin, lout = np.asarray(c.lam_in), np.asarray(c.lam_out)
+    clip = (lin + 0.3 * (lout - lin), lout - 0.3 * (lout - lin))
+    F = jax.jit(_perturbed(pairs, dtype, clip))
+    cc = BC.box_chords(o, u, centre, axes, half, lam_lo=clip[0], lam_hi=clip[1])
+    assert np.all(np.asarray(cc.face_in) == -1) and np.all(np.asarray(cc.face_out) == -1)
+    np.testing.assert_allclose(np.asarray(cc.length), 0.4 * (lout - lin), rtol=1e-12)
+    x = np.zeros(17, dtype)
+    assert F(jnp.asarray(x)).dtype == np.dtype(dtype)
+    GC.check_jacobian(F, x).assert_ok()
+
+
 def test_reverse_mode_equals_forward_mode():
     pairs = _smooth_pairs(np.random.default_rng(4), 6)
     F = _perturbed(pairs, np.float64)
@@ -170,22 +191,38 @@ def test_reverse_mode_equals_forward_mode():
     np.testing.assert_allclose(jr, jf, rtol=1e-10, atol=1e-10 * np.abs(jf).max())
 
 
-def test_parallel_and_missing_lines_have_finite_derivatives():
+@pytest.mark.parametrize("dtype", DTYPES)
+def test_parallel_and_missing_lines_have_finite_derivatives(dtype):
+    """A line along a box axis (two local direction components exactly 0) through the box, the same line clipped to a
+    segment inside the box, and a line beside the box: finite derivatives in every input (line, box centre,
+    half-widths, direction, box rotation) in both modes, and the known derivatives of the length."""
     centre, axes, half = np.zeros(3), np.eye(3), np.array([10.0, 25.0, 300.0])
-    o_hit = np.array([3.0, 100.0, 50.0])          # vertical line through the box (two local components exactly 0)
+    o_hit = np.array([3.0, 100.0, 50.0])          # vertical line through the box
     o_miss = np.array([30.0, 100.0, 50.0])        # vertical line beside it
     u = np.array([0.0, -1.0, 0.0])
 
-    def L(x, o):
-        return BC.box_chords(o + x[:3], u, centre + x[3:6], axes, half + x[6:9]).length
+    def F(x, o, clip):
+        R = _expm_skew(x[12:15])
+        kw = {} if clip is None else dict(lam_lo=clip[0], lam_hi=clip[1])
+        c = BC.box_chords(jnp.asarray(o, dtype) + x[:3], jnp.asarray(u, dtype) + x[9:12],
+                          jnp.asarray(centre, dtype) + x[3:6], jnp.asarray(axes, dtype) @ R.T,
+                          jnp.asarray(half, dtype) + x[6:9], **kw)
+        return jnp.concatenate([c.length[None], c.lam_in[None], c.lam_out[None], c.local_in, c.local_out])
 
-    for o, want, g_want in ((o_hit, 50.0, np.r_[0, 0, 0, 0, 0, 0, 0, 2, 0]), (o_miss, 0.0, np.zeros(9))):
-        x = jnp.zeros(9)
-        assert float(L(x, o)) == want
-        for g in (jax.grad(L)(x, o), jax.jacfwd(L)(x, o)):
-            g = np.asarray(g)
-            assert np.all(np.isfinite(g))
-            np.testing.assert_allclose(g, g_want, atol=1e-12)
+    # length = (lam_out - lam_in) |u|: through the box 2 h_y |u| / |u_y| (d/dh_y = 2, d/du_y = 0 at u_y = -1); clipped
+    # to lam in [90, 110], 20 |u| (d/du_y = -20); beside the box 0. Tilts change it only at second order.
+    cases = ((o_hit, None, 50.0, np.r_[0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0]),
+             (o_hit, (90.0, 110.0), 20.0, np.r_[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -20, 0, 0, 0, 0]),
+             (o_miss, None, 0.0, np.zeros(15)))
+    tol = 1e-12 if dtype is np.float64 else 1e-5
+    for o, clip, want, g_want in cases:
+        x = jnp.zeros(15, dtype)
+        v = F(x, o, clip)
+        assert v.dtype == np.dtype(dtype) and float(v[0]) == want
+        for J in (jax.jacfwd(F)(x, o, clip), jax.jacrev(F)(x, o, clip)):
+            J = np.asarray(J)
+            assert np.all(np.isfinite(J))
+            np.testing.assert_allclose(J[0], g_want, atol=tol)
 
 
 def test_float32_matches_float64():
@@ -196,8 +233,13 @@ def test_float32_matches_float64():
     c32 = BC.box_chords(*(np.asarray(v, np.float32) for v in (rel, u, np.zeros(3), axes, half)))
     assert c32.length.dtype == np.float32
     np.testing.assert_array_equal(np.asarray(c32.hit), np.asarray(c64.hit))
+    np.testing.assert_array_equal(np.asarray(c32.face_in), np.asarray(c64.face_in))
+    np.testing.assert_array_equal(np.asarray(c32.face_out), np.asarray(c64.face_out))
     np.testing.assert_allclose(np.asarray(c32.length), np.asarray(c64.length), rtol=2e-5, atol=1e-4)
-    np.testing.assert_allclose(np.asarray(c32.local_in), np.asarray(c64.local_in), atol=1e-3)
+    for f in ("lam_in", "lam_out"):
+        np.testing.assert_allclose(np.asarray(getattr(c32, f)), np.asarray(getattr(c64, f)), rtol=2e-5, atol=1e-3)
+    for f in ("local_in", "local_out"):
+        np.testing.assert_allclose(np.asarray(getattr(c32, f)), np.asarray(getattr(c64, f)), atol=1e-3)
 
 
 def _brute_candidates(o, u, lo, hi):
@@ -231,6 +273,18 @@ def test_candidates_cover_every_box_a_moved_line_crosses():
         moved_hit = np.asarray(c.hit)
         assert moved_hit.sum() > 20
         assert np.all(got | ~moved_hit)
+    # the margin itself: lines parallel to a face of an axis-aligned box, 1 mm outside it (inside the 3 mm margin),
+    # cross the box once it moves 2 mm towards them; they are candidates with the margin and not without it
+    c0, a0, h0 = np.zeros((1, 3)), np.eye(3)[None], np.array([[10.0, 25.0, 300.0]])
+    ol = np.array([[11.0, 0.0, 0.0], [0.0, -26.0, 0.0], [-11.0, 5.0, 0.0]])
+    ul = np.array([[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+    shift = np.array([[2.0, 0, 0], [0, -2.0, 0], [-2.0, 0, 0]])
+    for m, want_c in ((margin, True), (0.0, False)):
+        cl = BC.candidates(ol, ul, *BC.aabb(jnp.asarray(c0), jnp.asarray(a0), jnp.asarray(h0), m), capacity=1)
+        np.testing.assert_array_equal(np.asarray(cl.valid)[:, 0], want_c)
+    for i in range(3):
+        assert not bool(BC.box_chords(ol[i], ul[i], c0[0], a0[0], h0[0]).hit)
+        assert bool(BC.box_chords(ol[i], ul[i], c0[0] + shift[i], a0[0], h0[0]).hit)
     # capacity: the overflow flag
     small = BC.candidates(o, u, lo, hi, capacity=1)
     np.testing.assert_array_equal(np.asarray(small.overflow), want.sum(1) > 1)
