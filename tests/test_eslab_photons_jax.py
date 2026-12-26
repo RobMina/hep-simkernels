@@ -204,7 +204,7 @@ def test_finite_state_only_matches_records_with_physical_tables(tables, positron
         # interaction lengths left are kept from step to step, as Geant4 keeps them, and seed 4's W lane draws 7.8e-5
         # of them for annihilation, used up within 0.01 mm
         out = np.asarray(final["exited"])[4:16]
-        assert (out | (positron & np.asarray(final["annih"])[4:16])).all() and out.any()
+        assert (out | (positron & np.asarray(final["annih"])[4:16])).all() and (~out).sum() <= 1
         assert np.asarray(photons.valid).any()
         np.testing.assert_array_equal(np.asarray(rhistory["nph"])[-1], np.asarray(photons.valid).sum(axis=0))
         assert not np.asarray(photons.valid)[:, :4].any()

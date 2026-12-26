@@ -272,7 +272,8 @@ def test_boundary_starts_exit_outward_and_transport_inward(dtype, msc, chunk):
 
 # True-field1-float32 stays slow: one W lane creeps to the face in safety-limited msc steps of 3e-6 to 3e-5 mm, a few
 # hundred float32 ulps of z, so the two compiled graphs round into different tiny steps and draw different angles (exit
-# direction 9 mrad apart, same counts, energy and path); the same loop with a traced step bound matches lane_step
+# direction 9 mrad apart; same counts, T 3 ulps and path 48 ulps apart), the tolerance for exit direction and point in
+# the test body; the same loop with a traced step bound matches lane_step
 @pytest.mark.pr_params("True-None-float64", "True-field1-float64", "False-field2-float64", "True-None-float32",
                        "False-field2-float32")
 @pytest.mark.parametrize("dtype", [np.float64, np.float32])
