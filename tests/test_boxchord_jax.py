@@ -83,8 +83,8 @@ def test_rotated_boxes_and_clipped_segments_match_csg_chord_intervals():
     n = 400
     centre, axes, half = _boxes(rng, n, spread=0.0)
     # segments around each box: some cross it, some start or end inside it, some miss
-    o = rng.uniform(-1, 1, (n, 3)) * (half.max(1, keepdims=True) * 1.5)
-    d = rng.normal(size=(n, 3)) * rng.uniform(5, 800, (n, 1))
+    o = np.einsum("nji,nj->ni", axes, rng.uniform(-1.3, 1.3, (n, 3)) * half)   # near each box, in its frame
+    d = _unit(rng.normal(size=(n, 3))) * rng.uniform(5, 800, (n, 1))
     c = BC.box_chords(o, d, centre, axes, half, lam_lo=0.0, lam_hi=1.0)
     ref = _csg_length(o, d, centre, axes, half)
     hit = np.asarray(c.hit)
@@ -136,12 +136,14 @@ def _expm_skew(w):
 
 
 def _perturbed(pairs, dt):
-    """F(x) [n * 15 outputs] of x [15] = (d o, d u, d centre, rotation w, d half) applied to every pair."""
+    """F(x) [n * 15 outputs] of x [15] = (d o, d u, d centre, rotation w, d half) applied to every pair. Direction and
+    rotation are in milliradians, so that a float32 finite-difference step (~5e-3) moves the entry and exit points by
+    microns, far less than their distance to any kink, rather than millimetres."""
     o, u, centre, axes, half = (jnp.asarray(v, dt) for v in pairs)
 
     def F(x):
-        R = _expm_skew(x[9:12])
-        c = BC.box_chords(o + x[0:3], u + x[3:6], centre + x[6:9], jnp.einsum("nij,jk->nik", axes, R.T),
+        R = _expm_skew(x[9:12] * 1e-3)
+        c = BC.box_chords(o + x[0:3], u + x[3:6] * 1e-3, centre + x[6:9], jnp.einsum("nij,jk->nik", axes, R.T),
                           half + x[12:15])
         return jnp.concatenate([c.lam_in, c.lam_out, c.length, c.local_in.ravel(), c.local_out.ravel()])
     return F
