@@ -6,7 +6,7 @@
 # - JAX floor, Python 3.10: the floor pins (ci/requirements-floor.txt);
 # - hep-simlib main, Python 3.12 (not required): hep-simlib's main branch instead of the pin, so a hep-simlib change
 #   that breaks these kernels shows before a project moves its pins (README, "hep-simlib pairing").
-# @pytest.mark.slow and weekly validations stay opt-in (--runslow, --runweekly), as before.
+# @pytest.mark.slow runs in slow.yml (--runslow -m slow); weekly validations stay opt-in (--runweekly).
 name: nightly
 on:
   schedule:
@@ -49,7 +49,7 @@ jobs:
           PINS: ${{ matrix.pins }}
           SIMLIB: ${{ matrix.simlib }}
         run: |
-          ref=f6336ca7517cac6431373055fe3433d0506d1113   # the pin of ci.yml: move both together
+          ref=f6336ca7517cac6431373055fe3433d0506d1113   # the pin of ci.yml: move it with ci.yml and slow.yml
           [ "$SIMLIB" = main ] && ref=main
           if [ -n "$PINS" ]; then
             python -m pip install -r "$PINS" pytest-xdist==3.9.0

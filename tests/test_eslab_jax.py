@@ -310,9 +310,20 @@ def test_lane_step_with_mixed_layer_types_equals_one_slab_call_per_type(dtype, m
                      (st["nph"], r.n_photons), (st["nde"], r.n_deltas)):
             assert np.array_equal(a[j], b[j])
         tol = 1e-11 if dtype == np.float64 else 2e-5
-        for a, b in ((st["T"], r.T), (st["d"], r.direction), (st["x"], r.position), (st["path"], r.path),
-                     (st["eph"], r.photon_energy), (st["ede"], r.delta_energy)):
+        for a, b in ((st["T"], r.T), (st["path"], r.path), (st["eph"], r.photon_energy), (st["ede"], r.delta_energy)):
             assert np.allclose(a[j], b[j], rtol=tol, atol=tol)
+        # exit direction and point: in float32 a lane that creeps to a face in steps of 3e-6 to 3e-5 mm (a few hundred
+        # float32 ulps of z) rounds into different tiny steps in the two graphs and so draws different angles
+        # (True-field1-float32: one W lane 9.0 mrad and 5.5e-5 mm apart, its T 3 ulps and path 48 ulps apart):
+        # equivalent, not equal. At most one such lane per material: exited through the same face, within 1e-3 mm
+        # and 50 mrad
+        far = ~(np.isclose(st["d"][j], r.direction[j], rtol=tol, atol=tol).all(1)
+                & np.isclose(st["x"][j], r.position[j], rtol=tol, atol=tol).all(1))
+        assert far.sum() <= (1 if dtype == np.float32 and msc else 0), np.flatnonzero(j)[far]
+        assert st["exited"][j][far].all()
+        assert np.allclose(st["x"][j][far, 2], r.position[j][far, 2], rtol=tol, atol=tol)
+        assert (np.abs(st["x"][j][far] - r.position[j][far]) < 1e-3).all()
+        assert (np.einsum("ij,ij->i", st["d"][j][far], r.direction[j][far]) > np.cos(0.05)).all()
 
 
 @pytest.mark.slow   # unroll identity nightly: test_eloss_jax::test_unrolled_sampler_same_draws
