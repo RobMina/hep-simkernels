@@ -27,7 +27,9 @@ jobs:
       group: slow-${{ github.ref }}
       cancel-in-progress: true
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    # measured cold (no JAX cache), December 2026: 133 tests in 18 min (job 19 min) with 4 workers; the limit leaves
+    # room for the slower runner models
+    timeout-minutes: 45
     env:
       PYTHONDONTWRITEBYTECODE: "1"
       JAX_PLATFORMS: cpu
