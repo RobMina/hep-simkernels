@@ -28,7 +28,7 @@ import jax.numpy as jnp
 from jax import lax
 
 from . import precision as dprec
-from .csg import BOOLEANS, CLASSIFY_MM, FULL_PHI
+from .csg import BOOLEANS, CLASSIFY_MM, FULL_PHI, _box_corners
 
 jax.config.update("jax_enable_x64", True)
 dprec.register(__name__)
@@ -561,6 +561,229 @@ class DeviceNestedNavigator:
         out = jnp.where(label > 0, jnp.take_along_axis(leave, jnp.maximum(cur, 0)[:, None], axis=1)[:, 0], _INF)
         out = jnp.minimum(out, jnp.min(jnp.where(self.parent[None] == cur[:, None], enter, _INF), axis=1))
         return label, jnp.minimum(jnp.minimum(out, 1.0) * length, smax)
+
+
+
+class GridNestedNavigator:
+    """DeviceNestedNavigator.next_boundary and locate for a nest of boxes, through a uniform grid of candidate lists:
+    each lane tests the K boxes listed for its grid cell instead of every box of the nest, and its step ends at the
+    grid cell's faces too.
+
+    ``GridNestedNavigator(nav, cell, lo=None, hi=None, margin=0.1)``: nav a DeviceNestedNavigator whose volumes are all
+    single boxes with unit-axis face normals (every box read from GDML; rotated placements are fine), else ValueError.
+    The grid covers lo..hi (mm, nav's frame; default the union of the volumes' bounding boxes) with cells of size cell
+    (mm, scalar or per axis; the last cell along an axis may reach past hi); the cells on the grid's boundary extend
+    to infinity outward. A cell lists every volume whose placed bounding box, widened by margin, overlaps it, and their
+    ancestors, ordered as the nest (a parent before its daughters); K is the longest list (``self.k``), padded with a
+    volume that never meets a chord.
+
+    next_boundary(x, u, smax, push=None) returns (label, distance) of nav.next_boundary(x, u, s, push) with s =
+    max(min(smax, e), push), e the distance from x along u to the exit of x's grid cell, and the distance then capped at
+    min(e, smax): the same labels and distances bit for bit (finite inputs, push <= margin / 8; tested on CPU, as the
+    box fast path's equality) as the full search with that step limit, since a chord no longer than max(s, 4 push,
+    csg.CLASSIFY_MM) from a point within push of its cell meets only volumes listed there; each listed box is tested
+    with the box fast path's arithmetic on gathered placements (DeviceNestedNavigator, box_fast). The margin must also
+    cover the rounding of the grid faces in the computing dtype (a few ulps of |lo| and |hi|: about 1e-4 mm in float32
+    at 1e3 mm), so keep it well above that in large float32 worlds. The cell of a point is chosen per axis by the
+    floor of its position; a point on a grid face, or within push of it along u (or 1.5 ulps of the coordinate), goes
+    to the cell u leads into (as lattice.BoxLattice does for its cells; unlike BoxLattice, a point is never moved
+    against u); an axis along which u is 0 never moves a point across a face.
+    The grid's outer faces end no step (e is the distance to an inner face, inf where there is none). locate(x) is
+    nav.locate(x) on the cell holding x. Derivatives follow the full search's with that step limit (the cell exit
+    enters through s); the cell choice carries none.
+
+    Cost per lane and call: K boxes, independent of the nest's size; the extra steps at grid faces are the price."""
+
+    def __init__(self, nav, cell, lo=None, hi=None, margin=0.1):
+        faces = []
+        for i, (s, R, t, blo, bhi) in enumerate(nav.volumes):
+            f = _axis_box(s)
+            if f is None:
+                raise ValueError(f"GridNestedNavigator: volume {i} ({s.tag}) is not a single axis-face box")
+            faces.append(sorted(f, key=lambda q: (q[0], q[1])))
+        self.nav, self.margin = nav, float(margin)
+        self.labels, self.names = nav.labels, nav.names
+        self.material_index, self.parent = nav.material_index, nav.parent
+        v = len(nav.volumes)
+        if v == 0:
+            raise ValueError("GridNestedNavigator: the nest has no volumes")
+        boxes = [_box_corners(np.asarray(blo, float), np.asarray(bhi, float), np.asarray(R, float),
+                              np.asarray(t, float)) for s, R, t, blo, bhi in nav.volumes]
+        glo = np.array([b[0] for b in boxes]).reshape(v, 3)
+        ghi = np.array([b[1] for b in boxes]).reshape(v, 3)
+        lo = glo.min(axis=0) if lo is None else np.asarray(lo, float)
+        hi = ghi.max(axis=0) if hi is None else np.asarray(hi, float)
+        cell = np.broadcast_to(np.asarray(cell, float), (3,)).copy()
+        if np.any(cell <= 0) or np.any(hi <= lo):
+            raise ValueError("GridNestedNavigator: cell sizes must be positive and lo < hi")
+        n = np.maximum(np.ceil((hi - lo) / cell - 1e-12).astype(np.int64), 1)
+        self.lo, self.cell, self.shape = lo, cell, n
+        i0 = np.clip(np.floor((glo - self.margin - lo) / cell).astype(np.int64), 0, n - 1)
+        i1 = np.clip(np.floor((ghi + self.margin - lo) / cell).astype(np.int64), 0, n - 1)
+        lists = [set() for _ in range(int(np.prod(n)))]
+        flat = np.arange(int(np.prod(n))).reshape(tuple(n))
+        for j in range(v):
+            for c in flat[i0[j, 0]:i1[j, 0] + 1, i0[j, 1]:i1[j, 1] + 1, i0[j, 2]:i1[j, 2] + 1].ravel():
+                p = j
+                while p >= 0 and p not in lists[c]:
+                    lists[c].add(p)
+                    p = int(nav.parent[p])
+        self.k = k = max(1, max(len(c) for c in lists))
+        table = np.full((len(lists), k), v, np.int32)                  # v: the padding volume
+        pslot = np.full((len(lists), k), -1, np.int32)
+        for c, members in enumerate(lists):
+            order = sorted(members)
+            slot = {vol: m for m, vol in enumerate(order)}
+            table[c, :len(order)] = order
+            pslot[c, :len(order)] = [slot.get(int(nav.parent[vol]), -1) for vol in order]
+        self.table, self.pslot = table, pslot
+        # per volume (and the padding volume, last): placement, local box, faces ordered by (axis, sign), score
+        self._R = np.concatenate([np.array([np.asarray(R, float) for _, R, *_ in nav.volumes]).reshape(v, 3, 3),
+                                  np.eye(3)[None]])
+        self._t = np.concatenate([np.array([np.asarray(t, float) for _, _, t, *_ in nav.volumes]).reshape(v, 3),
+                                  np.zeros((1, 3))])
+        self._blo = np.concatenate([np.array([np.asarray(b, float) for *_, b, _ in nav.volumes]).reshape(v, 3) - 1e-9,
+                                    np.full((1, 3), np.inf)])
+        self._bhi = np.concatenate([np.array([np.asarray(b, float) for *_, b in nav.volumes]).reshape(v, 3) + 1e-9,
+                                    np.full((1, 3), -np.inf)])
+        self._axis = np.array([q[0] for q in faces[0]]) if faces else np.array([0, 0, 1, 1, 2, 2])
+        if any([q[0] for q in f] != self._axis.tolist() for f in faces):
+            raise ValueError("GridNestedNavigator: face axes differ between boxes")
+        self._sgn = np.concatenate([np.array([[q[1] for q in f] for f in faces]).reshape(v, 6), np.ones((1, 6))])
+        self._off = np.concatenate([np.array([[q[2] for q in f] for f in faces]).reshape(v, 6), np.zeros((1, 6))])
+        self._tol = np.concatenate([np.array([[q[3] for q in f] for f in faces]).reshape(v, 6), np.zeros((1, 6))])
+        self._score = np.concatenate([np.asarray(nav.score, np.int64), [0]])
+        self._vparent = np.concatenate([np.asarray(nav.parent, np.int64), [-2]])
+
+    def _cell(self, x, u=None, push=None):
+        """(flat cell index [N], ijk [N, 3]) of the points: per axis by floor, then (with u) a point on a face, or
+        within push of it along u (or 1.5 ulps of the coordinate), goes to the cell u leads into; clipped to the
+        grid."""
+        dt = x.dtype
+        lo, cell = _c(self.lo, dt), _c(self.cell, dt)
+        n = np.asarray(self.shape, np.int64)
+        ijk = jnp.clip(jnp.floor((x - lo) / cell), 0, n - 1)
+        if u is not None:
+            q = x - (lo + ijk * cell)
+            ulp = jnp.finfo(dt).eps * jnp.exp2(jnp.floor(jnp.log2(jnp.maximum(jnp.abs(x), 1.0))))
+            reach = jnp.maximum(push[:, None] * jnp.abs(u), 1.5 * ulp)
+            up = (u > 0) & (q >= cell - reach)
+            down = (u < 0) & (q <= reach)
+            ijk = jnp.clip(ijk + up.astype(dt) - down.astype(dt), 0, n - 1)
+        ijk = lax.stop_gradient(ijk).astype(jnp.int64)
+        return (ijk[:, 0] * n[1] + ijk[:, 1]) * n[2] + ijk[:, 2], ijk
+
+    def cell_exit(self, x, u, push=None):
+        """(flat [N], e [N]): the grid cell of each step from x along u (as next_boundary chooses it) and the distance
+        to its exit through an inner face (inf: none ahead)."""
+        dt = _float(x, u)
+        x, u = jnp.asarray(x, dt), jnp.asarray(u, dt)
+        push = self._push(x, push)
+        flat, ijk = self._cell(x, u, push)
+        lo, cell = _c(self.lo, dt), _c(self.cell, dt)
+        n = np.asarray(self.shape, np.int64)
+        base = lo + ijk.astype(dt) * cell
+        safe = jnp.where(u == 0, 1.0, u)
+        up = jnp.where((u > 0) & (ijk < n - 1), (base + cell - x) / safe, _INF)
+        down = jnp.where((u < 0) & (ijk > 0), (base - x) / safe, _INF)
+        return flat, jnp.maximum(jnp.min(jnp.minimum(up, down), axis=1), 0.0)
+
+    def _push(self, x, push):
+        n = x.shape[0]
+        if push is None:
+            push = 16 * jnp.finfo(x.dtype).eps * jnp.maximum(1.0, jnp.max(jnp.abs(x), axis=1))
+        return jnp.broadcast_to(jnp.asarray(push, x.dtype), (n,))
+
+    def _gather(self, flat, dt):
+        vid = jnp.take(jnp.asarray(self.table), flat, axis=0)                 # [N, K]
+        pslot = jnp.take(jnp.asarray(self.pslot), flat, axis=0)
+        g = {name: jnp.take(jnp.asarray(_c(getattr(self, name), dt)), vid, axis=0)
+             for name in ("_R", "_t", "_blo", "_bhi", "_sgn", "_off", "_tol")}
+        return vid, pslot, g
+
+    @staticmethod
+    def _frame(x, t, R):
+        """(x - t) @ R per candidate, written as _mm writes it ([N, 3] and [N, K, 3], [N, K, 3, 3] -> [N, K, 3])."""
+        a = x[:, None, :] - t if t is not None else x
+        return a[..., 0, None] * R[..., 0, :] + a[..., 1, None] * R[..., 1, :] + a[..., 2, None] * R[..., 2, :]
+
+    def _chain(self, a, pslot):
+        """inside [N, K]: a with every listed ancestor's a (slots in nest order, a parent before its daughters)."""
+        cols = []
+        for m in range(a.shape[1]):
+            c = a[:, m]
+            if m:
+                prev = jnp.stack(cols, axis=1)
+                pm = pslot[:, m]
+                c = c & jnp.where(pm >= 0, jnp.take_along_axis(prev, jnp.clip(pm, 0, m - 1)[:, None], axis=1)[:, 0],
+                                  True)
+            cols.append(c)
+        return jnp.stack(cols, axis=1)
+
+    def _pick(self, inside, vid):
+        score = jnp.where(inside, jnp.take(jnp.asarray(self._score), vid), 0)
+        best = jnp.argmax(score, axis=1)
+        vbest = jnp.take_along_axis(vid, best[:, None], axis=1)[:, 0]
+        return jnp.where(jnp.max(score, axis=1) > 0, (vbest + 1).astype(best.dtype), 0), best
+
+    def locate(self, x):
+        """[N] label of the innermost volume holding each point (0: none), as nav.locate."""
+        x = jnp.asarray(x, _float(x))
+        dt = x.dtype
+        flat, _ = self._cell(x)
+        vid, pslot, g = self._gather(flat, dt)
+        q = self._frame(x, g["_t"], g["_R"])                                  # [N, K, 3]
+        c = jnp.ones(vid.shape, bool)
+        for f, k in enumerate(self._axis):
+            c = c & (g["_sgn"][..., f] * q[..., k] <= g["_tol"][..., f])
+        c = c & (vid < len(self.nav.volumes))
+        return self._pick(self._chain(c, pslot), vid)[0]
+
+    def next_boundary(self, x, u, smax, push=None):
+        """(label [N], distance [N]) of steps from x along u, at most smax and at most the grid cell's exit; see the
+        class."""
+        dt = _float(x, u)
+        x, u = jnp.asarray(x, dt), jnp.asarray(u, dt)
+        n = x.shape[0]
+        smax = jnp.broadcast_to(jnp.asarray(smax, dt), (n,))
+        push = self._push(x, push)
+        flat, e = self.cell_exit(x, u, push)
+        lim = jnp.maximum(jnp.minimum(smax, e), push)
+        delta = u * jnp.maximum(lim, jnp.maximum(4 * push, _c(CLASSIFY_MM, dt)))[:, None]
+        length = _norm(delta)
+        snap = (push / jnp.where(length > 0, length, 1.0))[:, None]
+        vid, pslot, g = self._gather(flat, dt)
+        o = self._frame(x, g["_t"], g["_R"])
+        d = self._frame(delta[:, None, :], None, g["_R"])
+        cand = jnp.all((jnp.maximum(o, o + d) >= g["_blo"]) & (jnp.minimum(o, o + d) <= g["_bhi"]), axis=-1)
+        r = []
+        for f, k in enumerate(self._axis):
+            sg = g["_sgn"][..., f]
+            root = _ratio(g["_off"][..., f] - sg * o[..., k], sg * d[..., k])
+            root = jnp.where(root < snap, 0.0, root)
+            root = jnp.clip(root, 0, 1)
+            r.append(jnp.where(root == 0, 0.0, root))
+        zero, one = jnp.zeros(vid.shape, dt), jnp.ones(vid.shape, dt)
+        v = [zero] + _sort_net(r) + [one]
+        first_in = first_out = jnp.full(vid.shape, _INF, dt)
+        for a, b in zip(v[:-1], v[1:]):
+            mid = 0.5 * (a + b)
+            inside = jnp.ones(vid.shape, bool)
+            for f, k in enumerate(self._axis):
+                p = o[..., k] + mid * d[..., k]
+                inside = inside & (g["_sgn"][..., f] * p <= g["_tol"][..., f])
+            valid = b > a
+            first_in = jnp.minimum(first_in, jnp.where(valid & inside, a, _INF))
+            first_out = jnp.minimum(first_out, jnp.where(valid & ~inside, a, _INF))
+        label, best = self._pick(self._chain(cand & (first_in <= 0), pslot), vid)
+        cur = label - 1
+        enter = jnp.where(cand, first_in, _INF)
+        leave = jnp.where(cand, first_out, 0.0)
+        out = jnp.where(label > 0, jnp.take_along_axis(leave, best[:, None], axis=1)[:, 0], _INF)
+        kids = jnp.take(jnp.asarray(self._vparent), vid) == cur[:, None]
+        out = jnp.minimum(out, jnp.min(jnp.where(kids, enter, _INF), axis=1))
+        dist = jnp.minimum(jnp.minimum(out, 1.0) * length, lim)
+        return label, jnp.minimum(jnp.minimum(dist, e), smax)
 
 
 class NestedExactDevice:
