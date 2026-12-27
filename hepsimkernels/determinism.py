@@ -30,6 +30,21 @@ off by default and this module never sets it: validation runs and paired A/B com
 (float64) slower warm on a V100, and its cold compile 10-13x longer (~4-5 min instead of ~23 s); the CRV SiPM stage,
 with its integer scatters, 3.3x slower (the CRV device-precision doc).
 
+Between GPU models, float64 results are the same bits (measured: 22 elementwise primitives, and a CRV cosmic design
+chain with its entry transport, replicas and scores, on a V100 and a Blackwell card). float32 results can differ,
+because the compiler can generate different code for each architecture. Two float32 cases were measured (JAX 0.11.2).
+None of the XLA flags tried turns off the first; for the second, only disabling all ptxas optimization does:
+- a row reduction with a broadcast consumer, such as `u / norm(u)`: on the Blackwell card XLA fuses it into a Triton
+  kernel, while on the V100 (where XLA did not choose a Triton fusion) its result equals XLA's own loop emitter's.
+  About 10% of float32 rows differ, by up to 4 ulps. `lax.optimization_barrier` on the norm keeps the loop emitter
+  on both;
+- a float32 `x * y + u` in a loop kernel: on the Blackwell card the results match a fused multiply-add on 2 of every
+  4 elements (index mod 4 in {0, 1}), while the V100 rounds both operations on every element. Only ptxas -O0
+  (`--xla_gpu_disable_gpuasm_optimizations=true`) removes it.
+float32 runs on different GPU models are therefore equivalent, not bit for bit. Compare them with a tolerance of a few
+float32 ulps per value. In the CRV cosmic design chain (float32, with `--xla_gpu_deterministic_ops=true`), 24 of ~29k
+muons differed between the two cards, their directions by 1-2 ulps.
+
 XLA reads XLA_FLAGS when JAX creates its first backend, so `apply()` runs when the `hepsimkernels` package is imported;
 every device module of the fast simulation imports it before using JAX. A value the user already put in XLA_FLAGS for
 the same flag is left alone. `state()` (recorded by `precision.provenance()`) says whether the flag is set and whether
