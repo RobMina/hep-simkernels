@@ -10,16 +10,19 @@ same result in every process on one GPU model. It has no effect on CPU backends.
 
 Turning autotuning off is enough for kernels without a floating-point scatter-add. A scatter-add on a GPU sums the
 values that land on one element with atomics, in an order that is not fixed, so its float result may differ in the
-last bits between runs. Two device paths use one, and a third used to:
+last bits between runs. Three device paths use one, and a fourth used to:
 - the CRV waveform synthesis in scatter mode (`mixing.device_crv._synth_scatter`, the W6 default): 24 same-seed pairs
   of W6 runs (240 batches, A100, autotuning off, float32 and float64) gave bit-identical outputs. That is a measured
   repeatability, not a guarantee;
 - the calorimeter waveforms (`calofastsim.device_chain._waveforms`): not yet checked;
+- the device navigator's per-label chord columns (`navigator_jax.DeviceNavigator.columns`, through `_labels`, a
+  scatter-add with labels repeated within a lane): not checked (the step transport does not use it);
 - the step transport's per-track material columns (`world_jax.column_grid` above `StepTransport.GRID_MIN` pieces,
   `world_jax.column` below) are no longer one: they sum in fixed point as int64 (world_jax module docstring), so they
-  are the same bits on every run and every GPU model. As float scatter-adds they made two runs of the same code and
-  seed differ by float rounding (a CRV cosmic design chain's entry transport: 8-15 of 29k muons a few ulps apart on
-  one GPU, more between GPU models; downstream, a range-out point and a muon's miss probability moved).
+  no longer depend on the summation order (measured: the same bits run to run, and on a V100 and a Blackwell card).
+  As float scatter-adds they made two runs of the same code and seed differ by float rounding (a CRV cosmic design
+  chain's entry transport: 8-15 of 29k muons a few ulps apart on one GPU, more between GPU models; downstream, a
+  range-out point and a muon's miss probability moved).
 
 `--xla_gpu_deterministic_ops=true` makes every scatter-add ordered, and so every run on one GPU model bit for bit. It is
 off by default and this module never sets it: validation runs and paired A/B comparisons put it in XLA_FLAGS themselves

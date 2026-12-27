@@ -9,14 +9,17 @@ it; padding planes never cut.
 moments=True also returns int s ds and int s^2 ds over the segment's part in each material (for x/X0 centroids and
 lever arms), as PieceSet.column(..., moments=True).
 
-The per-material sums are exact integer sums: each (segment, piece) term is rounded to a fixed point in units of
-2^-FIX_BITS of the segment's bound (its length, length^2 or length^3, rounded up to a power of two), summed as int64,
-and converted back once. A float scatter-add sums with atomics in an order that changes from run to run and from one
-GPU model to another, and so changes the last bits (and with them, downstream, discrete outcomes such as a range-out
-point); integer addition is associative, so these columns are the same bits on every run and every GPU. The unit
-(at most 2^-55 of the bound, 8-16x below a float64 ulp of a term that size) keeps the sum at least as close to the
-exact one as a float sum; FIX_BITS leaves 2^7 of headroom for pieces that overlap (a sum of more than 128 full-length
-terms would overflow).
+The per-material sums are integer sums: each (segment, piece) term is rounded to fixed point in units of
+2^(e - FIX_BITS), 2^e the segment's bound (its length, length^2 or length^3) rounded up to a power of two, summed as
+int64 and converted back once. A float scatter-add sums with atomics in an order that changes from run to run and
+between GPU models, and so changes the last bits (and with them, downstream, discrete outcomes such as a range-out
+point); integer addition is associative, so a column no longer depends on the summation order: the same bits on every
+run, and on every GPU model whose per-term floats agree (measured: a V100 and a Blackwell card give the same columns).
+Error: at most half a unit per term plus the final rounding. The unit is 8x below the float64 ulp of the bound, so a
+column near its bound keeps float64 precision, while a column much smaller than its bound keeps fewer relative bits
+than a float64 sum would (a 0.3 mm piece on a 1 m step: ~1e-14 mm, about 250 of its float64 ulps; in float32 the
+unit is far below the float sum's own rounding). FIX_BITS leaves 2^7 of headroom for pieces that overlap (more than 128
+full-length terms in one column would overflow). Lengths must be finite.
 """
 from functools import partial
 
@@ -46,9 +49,15 @@ FIX_BITS = 56
 
 
 def _fixed_scale(bound):
-    """Per-lane power-of-two scale [n] that puts a term in [0, bound] on FIX_BITS bits (exact: a power of two)."""
-    _, e = jnp.frexp(bound)                                  # bound = f 2^e, 0.5 <= f < 1 (0 for bound 0)
-    return jnp.ldexp(jnp.ones_like(bound), FIX_BITS - e)
+    """Per-lane scale 2^(FIX_BITS - e) [n], bound <= 2^e, that puts a term in [0, bound] on FIX_BITS bits: built from
+    its exponent bits (exactly a power of two), e clamped so the scale is a finite normal number of bound's float."""
+    dt = bound.dtype
+    fi = jnp.finfo(dt)
+    _, e = jnp.frexp(jnp.where(jnp.isfinite(bound), bound, fi.max))     # bound = f 2^e, 0.5 <= f < 1 (e = 0 for 0)
+    k = jnp.clip(FIX_BITS - e, fi.minexp, fi.maxexp - 1)
+    if dt == jnp.float64:
+        return lax.bitcast_convert_type((k.astype(jnp.int64) + 1023) << 52, jnp.float64)
+    return lax.bitcast_convert_type((k.astype(jnp.int32) + 127) << 23, jnp.float32)
 
 
 def _to_fixed(v, scale):
