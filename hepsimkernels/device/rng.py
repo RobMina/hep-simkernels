@@ -12,11 +12,16 @@ stops updating a lane at that lane's end), so running lanes in chunks, each loop
 gives the same draws. They use JAX private per-algorithm samplers; poisson_parts() / gamma_one() return None when this
 JAX has none (callers then fall back to the public samplers, which give the same draws).
 
-poisson_stable() / poisson_chunks(..., stable=True) / poisson_stable_array(): the same two algorithms with the same keys and float32 uniforms,
-their decisions evaluated in float64 with an exact log-factorial instead of lgamma, so a draw is the same on every
-backend: jax.random.poisson decides in float32 and through lgamma, whose CPU and GPU implementations differ by up to
-~1e5 ulps, so about 4 in 1e6 of its counts differ between the CPU and a GPU. Its draws equal jax.random.poisson's
-except where a float32 decision sits within its rounding of the boundary (about 1e-6 of draws).
+poisson_stable() / poisson_chunks(..., stable=True) / poisson_stable_array(): the same two algorithms with the same
+keys and float32 uniforms, their decisions evaluated in float64 with an exact log-factorial instead of lgamma, so a
+draw is the same on every backend (except a float64 near-tie, within float64 rounding of a decision boundary, where
+one backend's log, sqrt or fused multiply-add rounds otherwise: about 1e-10 of draws or fewer). jax.random.poisson
+decides in float32 and through lgamma, whose CPU and GPU implementations differ by up to ~1e5 ulps, so about 4 in
+1e6 of its counts differ between the CPU and a GPU at small means. The stable draws equal jax.random.poisson's except
+where its float32 decision sits within float32 rounding of the boundary: that rounding grows with the mean (the
+float32 spacing of the mean, and jax's float32 lgamma, near the floor and acceptance tests), about 1e-6 of draws at
+means of tens, roughly 1e-4 at 1e3, 1e-3 at 1e4 and percents at 1e5. The relation to jax.random.poisson holds for
+threefry keys (jax.random.poisson takes no other); the stable samplers draw from any key.
 
 unrolled_threefry_on_cpu(): lower jax.random's Threefry hash on the CPU unrolled, as JAX does on every other platform,
 instead of JAX's CPU default (a rolled five-round loop): the same uint32 arithmetic, so every draw is bit for bit the
