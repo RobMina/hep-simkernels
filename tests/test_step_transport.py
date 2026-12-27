@@ -271,6 +271,40 @@ def test_device_grid_column_is_the_pieceset_column():
     assert (np.asarray(got[0]).sum(1) > 0).mean() > 0.3    # the test world is actually crossed
 
 
+def column_order_check():
+    """world_jax sums each material column exactly (int64 fixed point): the same pieces in another order (another
+    summation order in every column), and the grid in another chunk size, give the same bits. A float sum would not
+    (here, on CPU, it rounds in the order of the pieces)."""
+    from hepsimkernels import world_jax as WJ
+    ps = _crowded_world(7)
+    rng = np.random.default_rng(9)
+    n, cell = 2000, 505.0
+    o = rng.uniform(LO, HI, (n, 3))
+    d = rng.normal(size=(n, 3))
+    d /= np.linalg.norm(d, axis=1)[:, None]
+    t = rng.uniform(0, 500.0, n)
+    data, names = WJ.pack(ps)
+    perm = rng.permutation(len(data[1]))
+    pdata = tuple(np.asarray(x)[perm] for x in data)
+    runs = []
+    for dat in (data, pdata):
+        runs.append(WJ.column(o, d, t, *dat, len(names), moments=True))
+        grid = WJ.pack_grid(dat[2], dat[3], LO, HI, cell)
+        for chunk in (1 << 12, 1 << 18):
+            runs.append(WJ.column_grid(o, d, t, *dat, *grid, len(names), cell, moments=True, chunk=chunk))
+    dense, grids = runs[0::3], runs[1::3] + runs[2::3]
+    for group in (dense, grids):
+        for other in group[1:]:
+            for a, b in zip(group[0], other):
+                np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+    assert (np.asarray(dense[0][0]).sum(1) > 0).mean() > 0.3      # the test world is actually crossed
+
+
+def test_device_columns_are_independent_of_the_piece_order():
+    pytest.importorskip("jax")
+    column_order_check()
+
+
 def test_device_line_material_is_the_numpy_one():
     pytest.importorskip("jax")
     from hepsimkernels import transport_jax as TJ
@@ -505,6 +539,8 @@ data, names = WJ.pack(ps)
 got = np.asarray(WJ.column_grid(o, d, t, *data, *WJ.pack_grid(data[2], data[3], LO, HI, 505.0), len(names), 505.0))
 ref = ps.column(o, d, t)
 assert max(np.abs(got[:, j] - ref[m]).max() for j, m in enumerate(names)) < 0.05
+from test_step_transport import column_order_check
+column_order_check()
 print("ok")
 '''
 

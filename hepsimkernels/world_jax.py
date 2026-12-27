@@ -8,6 +8,18 @@ device. Same convention as the NumPy column: segment o + s d, s in [0, length]; 
 it; padding planes never cut.
 moments=True also returns int s ds and int s^2 ds over the segment's part in each material (for x/X0 centroids and
 lever arms), as PieceSet.column(..., moments=True).
+
+The per-material sums are integer sums: each (segment, piece) term is rounded to fixed point in units of
+2^(e - FIX_BITS), 2^e the segment's bound (its length, length^2 or length^3) rounded up to a power of two, summed as
+int64 and converted back once. A float scatter-add sums with atomics in an order that changes from run to run and
+between GPU models, and so changes the last bits (and with them, downstream, discrete outcomes such as a range-out
+point); integer addition is associative, so a column no longer depends on the summation order: the same bits on every
+run, and on every GPU model whose per-term floats agree (measured: a V100 and a Blackwell card give the same columns).
+Error: at most half a unit per term plus the final rounding. The unit is 8x below the float64 ulp of the bound, so a
+column near its bound keeps float64 precision, while a column much smaller than its bound keeps fewer relative bits
+than a float64 sum would (a 0.3 mm piece on a 1 m step: ~1e-14 mm, about 250 of its float64 ulps; in float32 the
+unit is far below the float sum's own rounding). FIX_BITS leaves 2^7 of headroom for pieces that overlap (more than 128
+full-length terms in one column would overflow). Lengths must be finite.
 """
 from functools import partial
 
@@ -31,6 +43,29 @@ def pack(pieces):
     ps = pieces if isinstance(pieces, world_mod.PieceSet) else world_mod.PieceSet(pieces)
     return (np.asarray(ps.P, float), np.asarray(ps.mat, np.int64), np.asarray(ps.lo, float).reshape(-1, 3),
             np.asarray(ps.hi, float).reshape(-1, 3)), list(ps.mats)
+
+
+FIX_BITS = 56
+
+
+def _fixed_scale(bound):
+    """Per-lane scale 2^(FIX_BITS - e) [n], bound <= 2^e, that puts a term in [0, bound] on FIX_BITS bits: built from
+    its exponent bits (exactly a power of two), e clamped so the scale is a finite normal number of bound's float."""
+    dt = bound.dtype
+    fi = jnp.finfo(dt)
+    _, e = jnp.frexp(jnp.where(jnp.isfinite(bound), bound, fi.max))     # bound = f 2^e, 0.5 <= f < 1 (e = 0 for 0)
+    k = jnp.clip(FIX_BITS - e, fi.minexp, fi.maxexp - 1)
+    if dt == jnp.float64:
+        return lax.bitcast_convert_type((k.astype(jnp.int64) + 1023) << 52, jnp.float64)
+    return lax.bitcast_convert_type((k.astype(jnp.int32) + 127) << 23, jnp.float32)
+
+
+def _to_fixed(v, scale):
+    return jnp.round(v * scale).astype(jnp.int64)
+
+
+def _from_fixed(q, scale, dt):
+    return q.astype(dt) / scale
 
 
 def slab(o, d, lo, hi):
@@ -63,15 +98,19 @@ def column(o, d, length, planes, mat, lo, hi, nmats, moments=False):
     box_hit = jnp.minimum(box_out, length[:, None]) > jnp.maximum(box_in, 0.)
     lengths = jnp.where(outside | ~box_hit, 0., jnp.maximum(leave - enter, 0.))
 
-    def per_mat(x):                                # one segment sum over the pieces, not one masked pass per material
-        return (jax.ops.segment_sum(x.T, mat, num_segments=nmats).T
-                if nmats else jnp.zeros((len(o), 0), dprec.float_of(o)))
+    dt = dprec.float_of(o)
+
+    def per_mat(x, k):                             # one segment sum over the pieces, not one masked pass per material
+        if not nmats:
+            return jnp.zeros((len(o), 0), dt)
+        scale = _fixed_scale(length ** k)[:, None]  # a term of moment k - 1 is at most length^k (exact integer sum)
+        return _from_fixed(jax.ops.segment_sum(_to_fixed(x, scale).T, mat, num_segments=nmats).T, scale, dt)
 
     if not moments:
-        return per_mat(lengths)
+        return per_mat(lengths, 1)
     a = jnp.where(lengths > 0, enter, 0.)          # pairs that miss carry no moments (and no inf - inf)
     e1 = a + lengths
-    return (per_mat(lengths), per_mat(0.5 * (e1 * e1 - a * a)), per_mat((e1 * e1 * e1 - a * a * a) / 3.0))
+    return (per_mat(lengths, 1), per_mat(0.5 * (e1 * e1 - a * a), 2), per_mat((e1 * e1 * e1 - a * a * a) / 3.0, 3))
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -133,8 +172,9 @@ def column_grid(o, d, length, planes, mat, lo, hi, g0, ng, cell_start, cell_item
     total = end[-1] if cnt.shape[0] else jnp.int64(0)
     first = cell_start[cid].reshape(-1)
     cidf, cxf, czf = cid.reshape(-1), cx.reshape(-1), cz.reshape(-1)
-    acc = jnp.zeros((n, max(nmats, 1)), dt)
+    acc = jnp.zeros((n, max(nmats, 1)), jnp.int64)          # exact integer sums (module docstring)
     accs = (acc, acc, acc) if moments else (acc,)
+    scales = tuple(_fixed_scale(length ** k) for k in ((1, 2, 3) if moments else (1,)))
     inv = 1.0 / jnp.where(d == 0., dprec.TINY, d)
 
     def body(state):
@@ -171,9 +211,9 @@ def column_grid(o, d, length, planes, mat, lo, hi, g0, ng, cell_start, cell_item
             vals = (L, 0.5 * (e1 * e1 - a * a), (e1 * e1 * e1 - a * a * a) / 3.0)
         else:
             vals = (L,)
-        accs = tuple(x.at[lane, m].add(v) for x, v in zip(accs, vals))
+        accs = tuple(x.at[lane, m].add(_to_fixed(v, sc[lane])) for x, v, sc in zip(accs, vals, scales))
         return base + chunk, accs
 
     _, accs = lax.while_loop(lambda s: s[0] < total, body, (jnp.int64(0), accs))
-    accs = tuple(x[:, :nmats] for x in accs)
+    accs = tuple(_from_fixed(x[:, :nmats], sc[:, None], dt) for x, sc in zip(accs, scales))
     return accs if moments else accs[0]
