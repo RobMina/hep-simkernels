@@ -34,6 +34,11 @@ identical. That holds only while a lane's float32 products span less than about 
 sums are exact; these templates decay to far smaller values in their tails, and 4-13 % of lane values then differ in
 the last bits (1e-16 of the peak). The row now bounds the difference at float64 rounding.
 
+Later change: with a float64 sum the products are now formed in float64 too (a float32 product rounded once more
+differed between a fused and a separate multiply-add). The float64 records below (XLA and kernel times, max diff /
+peak) were measured with float32 products and may differ now. The unit tests bound the float64 difference at 1e-13 of
+the peak, looser than this record's 1e-14 row.
+
 ## Results
 
 ### Pilot (`record_mig_float64.json`, `record_mig_float32.json`)

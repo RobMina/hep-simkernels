@@ -1,10 +1,9 @@
 """device.pulses: the Pallas pulse-sum kernel (under the interpreter on CPU, as the Triton kernel on a CUDA GPU) equal
-to the XLA form (interpreted on CPU, to float32 product rounding with a float64 sum, since XLA may fuse the float32
-multiply-adds there and the interpreter not; on the GPU to float64 rounding; to float32 rounding with
-a float32 sum), for explicit and lattice queries, a first slot, a validity mask that is not a prefix, any row in
-invalid slots, a sample rate that is not a power of two, mixed input dtypes, empty and single-slot or single-query
-shapes, NaN queries, a first slot outside the slots, a reused layout and its checks; and the implementation
-setting."""
+to the XLA form (to float64 rounding with a float64 sum, products included, on any backend; to float32 rounding with
+a float32 sum), the float64 forms equal to a NumPy float64 reference (explicit queries), for explicit and lattice
+queries, a first slot, a validity mask that is not a prefix, any row in invalid slots, a sample rate that is not a
+power of two, mixed input dtypes, empty and single-slot or single-query shapes, NaN queries, a first slot outside the
+slots, a reused layout and its checks; and the implementation setting."""
 import sys
 from pathlib import Path
 
@@ -43,16 +42,12 @@ def _run(impl, x, rate=RATE, **kw):
                                   x["table"], rate=rate, bins=BINS, lookback=LOOKBACK, impl=impl, **kw))
 
 
-def _check(dtype, a, b, exact=True):
-    """a against the XLA result b. Float64 sum: interpreted on CPU (exact=True) to float32 product rounding (XLA may
-    fuse the float32 multiply-adds on the runner's CPU and the interpreter not), on the GPU to float64 rounding (the
-    sum order differs, and products spanning more than 2^29 are not summed exactly). Float32 sum: float32 rounding."""
+def _check(dtype, a, b):
+    """a against the XLA result b. Float64: float64 rounding (the products are formed in float64, so fused or separate
+    multiply-adds differ only there, and the sum order differs). Float32: float32 rounding."""
     assert a.shape == b.shape and a.dtype == b.dtype
     peak = max(1.0, float(np.abs(b).max())) if b.size else 1.0
-    if dtype == jnp.float64 and exact:
-        np.testing.assert_allclose(a, b, rtol=0, atol=4e-6 * peak)
-    else:
-        np.testing.assert_allclose(a, b, rtol=0, atol=(1e-14 if dtype == jnp.float64 else 1e-4) * peak)
+    np.testing.assert_allclose(a, b, rtol=0, atol=(1e-13 if dtype == jnp.float64 else 1e-4) * peak)
 
 
 def _sentinels(x, rng):
@@ -93,6 +88,27 @@ def test_interpreted_kernel_matches_xla_rate_sentinels(dtype):
     x, rng = _lanes(dtype, prefix=False)
     x = _sentinels(x, rng)
     _check(dtype, _run("interpret", x, rate=0.37), _run("xla", x, rate=0.37))
+
+
+@pytest.mark.parametrize("impl", ["xla", "interpret"])
+def test_float64_products_match_a_float64_reference(impl):
+    """With a float64 sum the products of the float32 table, weights and echo scale are float64 products: a NumPy
+    float64 reference agrees to float64 rounding (float32 products would differ by about 1e-7 of the peak)."""
+    x, _ = _lanes(jnp.float64, prefix=False)
+    n = {k: np.asarray(v) for k, v in x.items()}
+    u = ((n["q"][:, None, :] - n["t"][:, :, None]) * RATE + BINS / 2.).astype(np.float32)
+    ix = np.clip(u, 0, BINS - 1).astype(np.int64)
+    ir = np.clip(u - (n["d"] * RATE).astype(np.float32)[:, :, None], 0, BINS - 1).astype(np.int64)
+    T, k = n["table"].astype(np.float64), n["k"][:, :, None]
+    a, b, sc = (n[c].astype(np.float64)[:, :, None] for c in ("a", "b", "s"))
+    v = a * (T[k, ix] + sc * T[k, ir]) + b * (T[k + 1, ix] + sc * T[k + 1, ir])
+    ok = n["valid"][:, :, None] & (n["t"][:, :, None] - LOOKBACK < n["q"][:, None, :])
+    expected = np.where(ok, v, 0).sum(1) * n["scale"][:, None]
+    _check(jnp.float64, _run(impl, x), expected)
+    T32, a32, b32, s32 = (y.astype(np.float32) for y in (T, a, b, sc))     # float32 products: outside the tolerance
+    v32 = a32 * (T32[k, ix] + s32 * T32[k, ir]) + b32 * (T32[k + 1, ix] + s32 * T32[k + 1, ir])
+    f32 = np.where(ok, v32.astype(np.float64), 0).sum(1) * n["scale"][:, None]
+    assert np.abs(f32 - expected).max() > 1e-11 * np.abs(expected).max()
 
 
 def test_mixed_dtypes():
@@ -173,13 +189,13 @@ def test_triton_kernel_matches_xla(dtype):
     assert P.pallas_available(), P.provenance()
     x, rng = _lanes(dtype, n=3000, cap=37, nq=9, prefix=False)
     x = _sentinels(x, rng)
-    _check(dtype, _run("pallas", x), _run("xla", x), exact=False)
-    _check(dtype, _run("pallas", x, rate=0.37), _run("xla", x, rate=0.37), exact=False)   # bins: no fused rounding
+    _check(dtype, _run("pallas", x), _run("xla", x))
+    _check(dtype, _run("pallas", x, rate=0.37), _run("xla", x, rate=0.37))
     origin = x["q"][:, 0]
     x["q"] = origin[:, None] + jnp.arange(9) * 8 / RATE
     kw = dict(lattice=8, origin=origin, first=jnp.asarray(rng.integers(0, 4, 3000)))
-    _check(dtype, _run("pallas", x, **kw), _run("xla", x, **kw), exact=False)
-    _check(dtype, _run("pallas", x, rate=0.37, **kw), _run("xla", x, rate=0.37, **kw), exact=False)
+    _check(dtype, _run("pallas", x, **kw), _run("xla", x, **kw))
+    _check(dtype, _run("pallas", x, rate=0.37, **kw), _run("xla", x, rate=0.37, **kw))
 
 
 def test_kernel_passes_the_device_audit():
