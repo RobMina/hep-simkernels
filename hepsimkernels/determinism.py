@@ -30,6 +30,20 @@ off by default and this module never sets it: validation runs and paired A/B com
 (float64) slower warm on a V100, and its cold compile 10-13x longer (~4-5 min instead of ~23 s); the CRV SiPM stage,
 with its integer scatters, 3.3x slower (the CRV device-precision doc).
 
+Between GPU models, float64 results are the same bits (measured: 22 elementwise primitives, and a CRV cosmic design
+chain with its entry transport, replicas and scores, on a V100 and a Blackwell card). float32 results are not, because
+the compiler generates different float32 code for each architecture. Two cases were measured (JAX 0.11.2), and no XLA
+flag in that version turns either off:
+- a row reduction with a broadcast consumer, such as `u / norm(u)`: on the Blackwell card XLA fuses it into a Triton
+  kernel, while on the V100 (too old for XLA's Triton fusions) it uses XLA's own loop emitter. 10% of float32 rows
+  differ, by up to 4 ulps. `lax.optimization_barrier` on the norm keeps the loop emitter on both;
+- a float32 `x * y + u` in a loop kernel: on the Blackwell card ptxas contracts 2 of every 4 elements into a fused
+  multiply-add, while the V100 rounds both operations on every element. Only ptxas -O0
+  (`--xla_gpu_disable_gpuasm_optimizations=true`) removes it.
+float32 runs on different GPU models are therefore equivalent, not bit for bit. Compare them with a tolerance of a few
+float32 ulps per value. In the CRV cosmic chain, track directions differed by 1-2 ulps and 24 of 29k muons' miss
+probabilities moved, far below the muon sampling error.
+
 XLA reads XLA_FLAGS when JAX creates its first backend, so `apply()` runs when the `hepsimkernels` package is imported;
 every device module of the fast simulation imports it before using JAX. A value the user already put in XLA_FLAGS for
 the same flag is left alone. `state()` (recorded by `precision.provenance()`) says whether the flag is set and whether
