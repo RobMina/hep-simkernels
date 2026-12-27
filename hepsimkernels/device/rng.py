@@ -12,6 +12,17 @@ stops updating a lane at that lane's end), so running lanes in chunks, each loop
 gives the same draws. They use JAX private per-algorithm samplers; poisson_parts() / gamma_one() return None when this
 JAX has none (callers then fall back to the public samplers, which give the same draws).
 
+poisson_stable() / poisson_chunks(..., stable=True) / poisson_stable_array(): the same two algorithms with the same
+keys and float32 uniforms, their decisions evaluated in float64 with an exact log-factorial instead of lgamma, so a
+draw is the same on every backend (except a float64 near-tie, within float64 rounding of a decision boundary, where
+one backend's log, sqrt or fused multiply-add rounds otherwise: about 1e-10 of draws or fewer). jax.random.poisson
+decides in float32 and through lgamma, whose CPU and GPU implementations differ by up to ~1e5 ulps, so about 4 in
+1e6 of its counts differ between the CPU and a GPU at small means. The stable draws equal jax.random.poisson's except
+where its float32 decision sits within float32 rounding of the boundary: that rounding grows with the mean (the
+float32 spacing of the mean, and jax's float32 lgamma, near the floor and acceptance tests), about 1e-6 of draws at
+means of tens, roughly 1e-4 at 1e3, 1e-3 at 1e4 and percents at 1e5. The relation to jax.random.poisson holds for
+threefry keys (jax.random.poisson takes no other); the stable samplers draw from any key.
+
 unrolled_threefry_on_cpu(): lower jax.random's Threefry hash on the CPU unrolled, as JAX does on every other platform,
 instead of JAX's CPU default (a rolled five-round loop): the same uint32 arithmetic, so every draw is bit for bit the
 same, without one host-driven loop per hash. It uses JAX private lowering rules and returns False (nothing changed)
@@ -153,22 +164,132 @@ def poisson_parts():
     return None if knuth is None or rejection is None else (knuth, rejection)
 
 
+LOGFACT_TABLE = 256   # log(k!) from a host table below this k, from Stirling's series (error < 1e-20) above
+
+
+def _logfact_table():
+    import math
+    return np.array([math.lgamma(k + 1.0) for k in range(LOGFACT_TABLE)])
+
+
+def log_factorial(k):
+    """log(k!) of float64 integer-valued k >= 0 (negative k gives log(0!) = 0): a host-built table below
+    LOGFACT_TABLE and Stirling's series above, from log and the four basic operations only (the same to ulps on every
+    backend, unlike lgamma). Every float array here and in the stable samplers names its dtype: the float32 device
+    mode turns dtype-less creators float32 inside its kernels."""
+    _, jnp, _, _ = _jax()
+    k = jnp.maximum(k, 0.0)
+    small = jnp.asarray(_logfact_table(), jnp.float64)[jnp.clip(k, 0, LOGFACT_TABLE - 1).astype(jnp.int64)]
+    n = jnp.maximum(k + 1.0, float(LOGFACT_TABLE))
+    r = 1.0 / n
+    r2 = r * r
+    big = (n - 0.5) * jnp.log(n) - n + 0.5 * np.log(2 * np.pi) + r * (1 / 12. - r2 * (1 / 360. - r2 / 1260.))
+    return jnp.where(k < LOGFACT_TABLE, small, big)
+
+
+def _knuth_stable(key, lam, shape, dtype, max_iters):
+    """jax.random's Knuth sampler (same keys, float32 uniforms, loop) with its log-product test in float64."""
+    _, jnp, lax, random = _jax()
+    lam = lam.astype(jnp.float64)
+
+    def body(carry):
+        i, k, key, log_prod = carry
+        key, sub = random.split(key)
+        k = lax.select(log_prod > -lam, k + 1, k)
+        u = random.uniform(sub, shape, np.float32)
+        return i + 1, k, key, log_prod + jnp.log(u.astype(jnp.float64))
+
+    def cond(carry):
+        return (carry[3] > -lam).any() & (carry[0] < max_iters)
+
+    k = lax.while_loop(cond, body, (0, jnp.zeros(shape, dtype), key, jnp.zeros(shape, jnp.float64)))[1]
+    return (k - 1).astype(dtype)
+
+
+def _rejection_stable(key, lam, shape, dtype, max_iters):
+    """jax.random's transformed-rejection sampler (Hormann; same keys, float32 uniforms, loop) evaluated in float64
+    with log_factorial for lgamma(k + 1)."""
+    _, jnp, lax, random = _jax()
+    lam = lam.astype(jnp.float64)
+    log_lam = jnp.log(lam)
+    b = 0.931 + 2.53 * jnp.sqrt(lam)
+    a = -0.059 + 0.02483 * b
+    inv_alpha = 1.1239 + 1.1328 / (b - 3.4)
+    v_r = 0.9277 - 3.6224 / (b - 2)
+
+    def body(carry):
+        i, k_out, accepted, key = carry
+        key, sub0, sub1 = random.split(key, 3)
+        u = random.uniform(sub0, shape, np.float32).astype(jnp.float64) - 0.5
+        v = random.uniform(sub1, shape, np.float32).astype(jnp.float64)
+        us = 0.5 - jnp.abs(u)
+        k = jnp.floor((2 * a / us + b) * u + lam + 0.43)
+        s = jnp.log(v * inv_alpha / (a / (us * us) + b))
+        t = -lam + k * log_lam - log_factorial(k)
+        accept1 = (us >= 0.07) & (v <= v_r)
+        reject = (k < 0) | ((us < 0.013) & (v > us))
+        accept = accept1 | (~reject & (s <= t))
+        return i + 1, lax.select(accept, k, k_out), accepted | accept, key
+
+    def cond(carry):
+        return (~carry[2]).any() & (carry[0] < max_iters)
+
+    k = lax.while_loop(cond, body, (0, jnp.full(shape, -1.0, jnp.float64), jnp.zeros(shape, bool), key))[1]
+    return k.astype(dtype)
+
+
+def _lanes(keys, mean):
+    jax, jnp, _, random = _jax()
+    if not jnp.issubdtype(keys.dtype, jax.dtypes.prng_key):
+        keys = random.wrap_key_data(keys)                # raw uint32 keys, wrapped as jax.random.poisson does
+    dtype = np.dtype(np.int64)
+    return keys, mean.astype(jnp.float32), dtype, dtype.type(np.iinfo(dtype).max)   # as jax.random.poisson
+
+
+def poisson_stable(keys, mean):
+    """Poisson counts [n] (int64) of lanes (keys [n], mean [n]) that are the same on every backend: jax.random.poisson's
+    algorithms (Knuth below a mean of 10, transformed rejection from 10) with the same keys and float32 uniforms, their
+    decisions in float64 and log_factorial for lgamma. poisson_chunks(..., stable=True) gives the same draws."""
+    jax, jnp, lax, _ = _jax()
+    keys, lam, dtype, max_iters = _lanes(keys, mean)
+    if lam.shape[0] == 0:
+        return jnp.zeros(0, jnp.int64)
+
+    def one(k, m):
+        use_knuth = jnp.isnan(m) | (m < 10)
+        a = _knuth_stable(k, jnp.where(use_knuth, m, 0.0), (), dtype, max_iters)
+        b = _rejection_stable(k, jnp.where(use_knuth, jnp.float32(1e5), m), (), dtype, max_iters)
+        return jnp.where(m == 0, 0, jnp.where(use_knuth, a, b)).astype(jnp.int64)
+    return jax.vmap(one)(keys, lam)
+
+
+def poisson_stable_array(key, lam, dtype=np.int64):
+    """jax.random.poisson(key, lam, dtype=dtype) (one key, lam of any shape: the same key use and float32 uniforms)
+    with poisson_stable()'s float64 decisions, so the counts are the same on every backend."""
+    jax, jnp, _, random = _jax()
+    if not jnp.issubdtype(jnp.asarray(key).dtype, jax.dtypes.prng_key):
+        key = random.wrap_key_data(key)
+    dtype = np.dtype(dtype)
+    lam = jnp.asarray(lam).astype(jnp.float32)
+    max_iters = dtype.type(np.iinfo(dtype).max)
+    use_knuth = jnp.isnan(lam) | (lam < 10)
+    a = _knuth_stable(key, jnp.where(use_knuth, lam, 0.0), lam.shape, dtype, max_iters)
+    b = _rejection_stable(key, jnp.where(use_knuth, jnp.float32(1e5), lam), lam.shape, dtype, max_iters)
+    return jnp.where(lam == 0, 0, jnp.where(use_knuth, a, b)).astype(dtype)
+
+
 def gamma_one():
     """jax.random's per-element gamma sampler (key, alpha, log_space), or None if this JAX has none."""
     return getattr(_private(), "_gamma_one", None)
 
 
-def poisson_chunks(keys, mean, chunk):
+def poisson_chunks(keys, mean, chunk, stable=False):
     """vmap(random.poisson(k, m, dtype=int64)) over lanes (keys [n], mean [n]), bit for bit, by chunks of `chunk`
     lanes sorted by mean, each chunk running only the algorithm(s) its lanes use (Knuth below 10, rejection above).
-    Needs poisson_parts()."""
+    Needs poisson_parts(). stable: poisson_stable()'s draws instead (no JAX private function needed)."""
     jax, jnp, lax, random = _jax()
-    knuth, rejection = poisson_parts()
-    if not jnp.issubdtype(keys.dtype, jax.dtypes.prng_key):
-        keys = random.wrap_key_data(keys)                # raw uint32 keys, wrapped as jax.random.poisson does
-    dtype = np.dtype(np.int64)
-    max_iters = dtype.type(np.iinfo(dtype).max)          # as jax.random.poisson
-    lam = mean.astype(jnp.float32)                       # jax.random.poisson draws with a float32 mean
+    knuth, rejection = (_knuth_stable, _rejection_stable) if stable else poisson_parts()
+    keys, lam, dtype, max_iters = _lanes(keys, mean)     # jax.random.poisson draws with a float32 mean
     n = lam.shape[0]
     if n == 0:
         return jnp.zeros(0, jnp.int64)
