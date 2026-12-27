@@ -131,10 +131,11 @@ def pulse_sum(t, d, k, a, b, s, valid, q, scale, table, *, rate, bins, lookback,
     forms may differ; any value in invalid slots), a, b, s [lanes, cap]
     (float32), valid [lanes, cap] (bool), q [lanes, Q] (float), scale [lanes], table [rows, bins] (float32); rate,
     bins, lookback: Python numbers. first [lanes] (int) or None; lattice: an integer bin stride or None; origin
-    [lanes] (lattice queries; default q[:, 0]); offset: int (may be traced). dtype: the sum's float type (default
-    t.dtype). impl: None (default_impl()), "xla", "pallas" or "interpret". laid: layout() of these t, d, k, a, b, s,
-    valid and table (unchecked beyond shapes and dtype), reused by the kernel (the XLA form ignores it). The kernel
-    needs table [rows >= 2, bins]."""
+    [lanes] (lattice queries; default q[:, 0]); offset: int (may be traced). dtype: the float type of the products and
+    the sum (default t.dtype; a, b, s and the table are cast to it, so pass them float32). impl: None
+    (default_impl()), "xla", "pallas" or "interpret". laid: layout() of these t, d, k, a, b, s, valid and table
+    (unchecked beyond shapes and dtype), reused by the kernel (the XLA form ignores it). The kernel needs table
+    [rows >= 2, bins]."""
     impl = default_impl() if impl is None else impl
     if impl not in IMPLS:
         raise ValueError(f"pulse_sum impl must be one of {IMPLS}, not {impl!r}")

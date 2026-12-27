@@ -1,9 +1,9 @@
 """device.pulses: the Pallas pulse-sum kernel (under the interpreter on CPU, as the Triton kernel on a CUDA GPU) equal
 to the XLA form (to float64 rounding with a float64 sum, products included, on any backend; to float32 rounding with
-a float32 sum), the float64 form equal to a NumPy float64 reference, for explicit and lattice queries, a first slot,
-a validity mask that is not a prefix, any row in invalid slots, a sample rate that is not a power of two, mixed input
-dtypes, empty and single-slot or single-query shapes, NaN queries, a first slot outside the slots, a reused layout
-and its checks; and the implementation setting."""
+a float32 sum), the float64 forms equal to a NumPy float64 reference (explicit queries), for explicit and lattice
+queries, a first slot, a validity mask that is not a prefix, any row in invalid slots, a sample rate that is not a
+power of two, mixed input dtypes, empty and single-slot or single-query shapes, NaN queries, a first slot outside the
+slots, a reused layout and its checks; and the implementation setting."""
 import sys
 from pathlib import Path
 

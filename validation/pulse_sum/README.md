@@ -35,8 +35,9 @@ sums are exact; these templates decay to far smaller values in their tails, and 
 the last bits (1e-16 of the peak). The row now bounds the difference at float64 rounding.
 
 Later change: with a float64 sum the products are now formed in float64 too (a float32 product rounded once more
-differed between a fused and a separate multiply-add). The records below were measured with float32 products; the
-float64 kernel times may differ now.
+differed between a fused and a separate multiply-add). The float64 records below (XLA and kernel times, max diff /
+peak) were measured with float32 products and may differ now. The unit tests bound the float64 difference at 1e-13 of
+the peak, looser than this record's 1e-14 row.
 
 ## Results
 
