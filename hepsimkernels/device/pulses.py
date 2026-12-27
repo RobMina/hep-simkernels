@@ -19,15 +19,12 @@ Bins are formed as the drift-chamber electronics this comes from forms them:
     lane's origin, x = int32(clip(floor((origin - t) * rate + bins / 2) + m * (j + offset), 0, bins - 1)) and y with
     floor((origin - t) * rate + bins / 2 - d * rate). The validity cut still uses q.
 
-The products are float32 (table, weights and echo scale are float32); the sum is in `dtype` (the float type of t by
-default) and the result in the promoted type of `dtype` and the scale's type, as jnp promotes `sum * scale`; origin
-and queries promote with t as written above. The kernel adds the pulses in slot order and XLA in its own reduction order. With a float64
-sum of float32 products the two agree bit for bit as long as a lane's partial sums stay exact in float64, which holds
-when its products span less than about 2^29 in magnitude; a template whose tail decays further (as the benchmark's
-does) makes them agree to float64 rounding instead. That needs both forms to round each float32 product the same
-way: where one form contracts a float32 multiply-add into a fused operation and the other does not (XLA against the
-Pallas interpreter on some CPUs), the products and so the sums differ by float32 rounding, about 1e-7 of the peak
-per pulse. With a float32 sum they agree to float32 rounding.
+The table, weights and echo scale are float32; the products and the sum are in `dtype` (the float type of t by
+default), and the result in the promoted type of `dtype` and the scale's type, as jnp promotes `sum * scale`; origin
+and queries promote with t as written above. In float64 a product of two float32 values is exact, so a fused
+multiply-add (XLA on a CPU contracts them, a GPU and the Pallas interpreter may not) changes a pulse only at float64
+rounding, and the kernel (pulses in slot order) and XLA (its own reduction order) agree to float64 rounding on every
+backend. In float32 they agree to float32 rounding.
 
 The kernel loops each block of lanes from its smallest `first` to its last valid pulse with t - lookback before the
 lane's largest (non-NaN) query, so it costs the live pulses only, not the padded slots; it needs no ordering of the
@@ -169,7 +166,9 @@ def _xla(t, d, k, a, b, s, valid, q, scale, T, rate, bins, lookback, first, latt
         ix = jnp.clip(jnp.floor(u)[:, :, None] + stride, 0, bins - 1).astype(jnp.int32)
         ir = jnp.clip(jnp.floor(u - d * rate)[:, :, None] + stride, 0, bins - 1).astype(jnp.int32)
     kk = k[:, :, None]
-    v = a[:, :, None] * (T[kk, ix] + s[:, :, None] * T[kk, ir]) + b[:, :, None] * (T[kk + 1, ix] + s[:, :, None] * T[kk + 1, ir])
+    c = lambda x: x.astype(dtype)                    # products in the sum's float (float32 factors: exact in float64)
+    a, b, s = (c(x)[:, :, None] for x in (a, b, s))
+    v = a * (c(T[kk, ix]) + s * c(T[kk, ir])) + b * (c(T[kk + 1, ix]) + s * c(T[kk + 1, ir]))
     ok = valid[:, :, None] & (t[:, :, None] - lookback < q[:, None, :])
     if first is not None:
         ok &= (jnp.arange(t.shape[1])[None, :] >= first[:, None])[:, :, None]
@@ -241,8 +240,8 @@ def _make_kernel(rate, bins, lookback, lattice, qp, dtype, out_dtype):
                 ix = jnp.clip(jnp.floor(u)[None, :] + stride, 0, bins - 1).astype(jnp.int32)
                 ir = jnp.clip(jnp.floor(u - di * rate)[None, :] + stride, 0, bins - 1).astype(jnp.int32)
             row = (k_ref[i, :] * nb)[None, :]
-            si, ai, bi = s_ref[i, :][None, :], a_ref[i, :][None, :], b_ref[i, :][None, :]
-            g = lambda idx: tab_ref[idx]
+            si, ai, bi = (r[i, :][None, :].astype(dtype) for r in (s_ref, a_ref, b_ref))
+            g = lambda idx: tab_ref[idx].astype(dtype)   # products in the sum's float, as the XLA form
             v = ai * (g(row + ix) + si * g(row + ir)) + bi * (g(row + nb + ix) + si * g(row + nb + ir))
             use = (v_ref[i, :] != 0) & (i >= lo) & (i < hi)
             ok = use[None, :] & (ti[None, :] - lookback < q)
