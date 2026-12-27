@@ -590,7 +590,7 @@ class GridNestedNavigator:
     point is chosen per axis by the floor of its position; a point on a grid face, or within push of it (or 1.5 ulps
     of the coordinate) and moving towards it, goes to the cell u leads into (a point is never moved against u; an
     axis along which u is 0 never moves a point across a face). Every step from a point therefore runs at least
-    min(margin - 2 push, distance to a volume boundary), however a grazing lane sits against a grid face, and a caller
+    min(smax, margin - 2 push, distance to a volume boundary), however a grazing lane sits against a grid face, and a caller
     stepping in another frame (coarser float ulps) still crosses the face. The grid's outer faces end no step (e is
     the distance to an inner face, inf where there is none). locate(x) is nav.locate(x) on the cell holding x.
     Derivatives follow the full search's with that step limit (the reach enters through s); the cell choice carries
