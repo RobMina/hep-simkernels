@@ -265,6 +265,37 @@ def test_poisson_stable_array_is_jax_poisson_s_but_a_few():
     assert np.all(np.asarray(rng.poisson_stable_array(key, jnp.zeros(5))) == 0)
 
 
+def test_poisson_stable_is_the_same_in_the_float32_device_mode():
+    """The float32 mode makes dtype-less creators float32 inside its kernels; the stable samplers decide in float64
+    there too, so their draws do not depend on the device float."""
+    import subprocess
+    import sys
+    rng.key_from(np.random.default_rng(0))                      # rng's first use turns x64 on
+    keys = jax.random.key_data(jax.random.split(jax.random.key(21), 3000))
+    mean = np.random.default_rng(22).exponential(15.0, 3000)
+    lanes = np.asarray(rng.poisson_stable(keys, jnp.asarray(mean)))
+    chunks = np.asarray(rng.poisson_chunks(keys, jnp.asarray(mean), 64, stable=True))
+    array = np.asarray(rng.poisson_stable_array(keys[0], jnp.asarray(mean.reshape(30, 100))))
+    code = ("import sys, numpy as np, jax.numpy as jnp; from hepsimkernels import precision as p; "
+            "from hepsimkernels.device import rng; d = np.load(sys.argv[1]); "
+            "k, m = jnp.asarray(d['k']), jnp.asarray(d['m']); "
+            "a = p.jit(rng.poisson_stable)(k, m); b = p.jit(lambda k, m: rng.poisson_chunks(k, m, 64, stable=True))(k, m); "
+            "c = p.jit(rng.poisson_stable_array)(k[0], m.reshape(30, 100)); "
+            "np.savez(sys.argv[2], a=a, b=b, c=c, single=p.SINGLE)")
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        np.savez(f"{tmp}/in.npz", k=np.asarray(keys), m=mean)
+        env = dict(__import__("os").environ, HEPSIMK_DEVICE_FLOAT="float32")
+        out = subprocess.run([sys.executable, "-c", code, f"{tmp}/in.npz", f"{tmp}/out.npz"], env=env,
+                             capture_output=True, text=True, timeout=600)
+        assert out.returncode == 0, out.stderr[-3000:]
+        got = dict(np.load(f"{tmp}/out.npz"))
+    assert bool(got["single"])
+    np.testing.assert_array_equal(got["a"], lanes)
+    np.testing.assert_array_equal(got["b"], chunks)
+    np.testing.assert_array_equal(got["c"], array)
+
+
 def test_poisson_stable_is_the_same_on_cpu_and_gpu():
     rng.key_from(np.random.default_rng(0))                      # rng's first use turns x64 on
     gpus = [d for d in jax.devices() if d.platform == "gpu"] if jax.default_backend() == "gpu" else []

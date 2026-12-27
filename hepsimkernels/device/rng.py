@@ -170,10 +170,11 @@ def _logfact_table():
 def log_factorial(k):
     """log(k!) of float64 integer-valued k >= 0 (negative k gives log(0!) = 0): a host-built table below
     LOGFACT_TABLE and Stirling's series above, from log and the four basic operations only (the same to ulps on every
-    backend, unlike lgamma)."""
+    backend, unlike lgamma). Every float array here and in the stable samplers names its dtype: the float32 device
+    mode turns dtype-less creators float32 inside its kernels."""
     _, jnp, _, _ = _jax()
     k = jnp.maximum(k, 0.0)
-    small = jnp.asarray(_logfact_table())[jnp.clip(k, 0, LOGFACT_TABLE - 1).astype(jnp.int64)]
+    small = jnp.asarray(_logfact_table(), jnp.float64)[jnp.clip(k, 0, LOGFACT_TABLE - 1).astype(jnp.int64)]
     n = jnp.maximum(k + 1.0, float(LOGFACT_TABLE))
     r = 1.0 / n
     r2 = r * r
@@ -228,7 +229,7 @@ def _rejection_stable(key, lam, shape, dtype, max_iters):
     def cond(carry):
         return (~carry[2]).any() & (carry[0] < max_iters)
 
-    k = lax.while_loop(cond, body, (0, jnp.full(shape, -1.0), jnp.zeros(shape, bool), key))[1]
+    k = lax.while_loop(cond, body, (0, jnp.full(shape, -1.0, jnp.float64), jnp.zeros(shape, bool), key))[1]
     return k.astype(dtype)
 
 
