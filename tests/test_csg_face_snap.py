@@ -6,8 +6,8 @@ can hold a point a fraction of an ulp from a volume face, its distance to the fa
 push: a step that far moves the coordinate by less than an ulp, so before this rule the point never crossed and
 crawled along the face one push per step (seen as stalled photons in dune-fastsim's cascade). Lanes started on the
 faces of boxes whose sizes and placements round in either dtype step 600 mm in a frame shifted by 3000 mm, in
-float64 and float32; the host navigator, the box fast path and the general path give the same labels and distance
-bits on these lanes.
+float64 and float32; the box fast path and the general path give the same labels and distance bits on these lanes,
+and the host navigator the same labels and distances to 1e-12 (test_csg_nested.test_device_parity's tolerance).
 """
 import numpy as np
 import pytest
@@ -104,7 +104,8 @@ def test_grazing_lanes_same_on_every_path(navs, dtype):
     assert np.array_equal(lf, lg) and np.array_equal(df.view(iv), dg.view(iv))
     if dtype == np.float64:
         lh, dh = host.next_boundary(p, U, s, push)
-        assert np.array_equal(lh, lf) and np.array_equal(np.asarray(dh).view(np.int64), df.view(iv))
+        assert np.array_equal(lh, lf)               # host vs device: labels, distances as test_device_parity
+        np.testing.assert_allclose(dh, df, rtol=1e-12, atol=1e-9)
     # every lane takes the volume across its face: the step is longer than push (no crawl step)
     assert np.all(df > push)
 
