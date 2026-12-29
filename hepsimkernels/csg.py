@@ -680,8 +680,9 @@ class NestedNavigator(Navigator):
         [N], mm). Surface roots nearer to x than push [mm] (scalar or [N]; default 16 ulps of max(1, |x|_inf)) count
         as at x, and so does the root of a plane (a box or xtru face, a tube's end or phi plane) within push of x along
         its normal, however grazing u, so a step that ends on a boundary does not stall there (a grazing step to a
-        face closer than an ulp of x would not move x across it); a volume thinner than push along u can be
-        stepped over. A step shorter than max(4 push, CLASSIFY_MM) takes the label of a chord that long, so a tiny
+        face closer than an ulp of x would not move x across it). A lane within push of a face is on it: its label is
+        the side u leads into, which along a grazing u can hold for up to min(step, push / |u . n|) while the lane is
+        still within push of the face; a volume thinner than push along u can be stepped over. A step shorter than max(4 push, CLASSIFY_MM) takes the label of a chord that long, so a tiny
         step off a face still goes to the side u leads into. For a stepping loop with transport.material_step:
         material_index[label] is the material."""
         x, u = points(x), points(u)

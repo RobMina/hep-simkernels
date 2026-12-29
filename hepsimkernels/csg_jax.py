@@ -351,9 +351,10 @@ def _box_first(faces, o, d, snap, near=None):
 
     faces: per face (axis, sign, offset, offset + 1e-10 mm) with the solid's normal sign * e_axis, rounded to the
     dtype as chord_intervals rounds them. The face roots are chord_intervals' (n . o and n . d of a unit-axis normal
-    are exact), snapped (near: a face within near of o) and clipped as there; the distinct values are ordered by a sorting network over the six roots
-    in place of the (N, k, k) next-root search, so each interval [start, next larger value] is the same pair of numbers,
-    its midpoint the same number, and the containment test the same comparisons."""
+    are exact), snapped (near: a face within near of o) and clipped as there; the distinct values are ordered by a
+    sorting network over the six roots in place of the (N, k, k) next-root search, so each interval [start, next
+    larger value] is the same pair of numbers, its midpoint the same number, and the containment test the same
+    comparisons."""
     dt = o.dtype
     r = []
     for k, sg, off, _ in faces:
@@ -790,8 +791,9 @@ class GridNestedNavigator:
         r = []
         for f, k in enumerate(self._axis):
             sg = g["_sgn"][..., f]
-            root = _ratio(g["_off"][..., f] - sg * o[..., k], sg * d[..., k])
-            root = jnp.where(root < snap, 0.0, root)
+            gap = g["_off"][..., f] - sg * o[..., k]          # the face's normal distance: _box_first's gap
+            root = _ratio(gap, sg * d[..., k])
+            root = jnp.where((root < snap) | (jnp.abs(gap) <= push[:, None]), 0.0, root)
             root = jnp.clip(root, 0, 1)
             r.append(jnp.where(root == 0, 0.0, root))
         zero, one = jnp.zeros(vid.shape, dt), jnp.ones(vid.shape, dt)

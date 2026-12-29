@@ -107,3 +107,52 @@ def test_grazing_lanes_same_on_every_path(navs, dtype):
         assert np.array_equal(lh, lf) and np.array_equal(np.asarray(dh).view(np.int64), df.view(iv))
     # every lane takes the volume across its face: the step is longer than push (no crawl step)
     assert np.all(df > push)
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+def test_grid_and_box_params_take_the_rule(navs, dtype):
+    """GridNestedNavigator (its own gathered-box loop) gives the full search's labels and distance bits on the grazing
+    lanes (at the grid's step limit), and the general path with box parameters (chord_intervals' box branch) its
+    labels and distances to a few ulps."""
+    _, dev_fast, dev_general = navs
+    g = csg_jax.GridNestedNavigator(dev_fast, 100.0)
+    X, U = _lanes(dtype)
+    p, s, push = X - OFF.astype(dtype), np.full(len(X), 50.0, dtype), _push(X)
+    iv = np.int64 if dtype == np.float64 else np.int32
+
+    def ref(a, b, sm, pu):
+        _, e = g.cell_exit(a, b, pu)
+        lab, d = dev_fast.next_boundary(a, b, jnp.maximum(jnp.minimum(sm, e), pu), pu)
+        return lab, jnp.minimum(jnp.minimum(d, e), sm)
+
+    lg, dg = (np.asarray(a) for a in jax.jit(lambda *a: g.next_boundary(*a))(p, U, s, push))
+    lr, dr = (np.asarray(a) for a in jax.jit(ref)(p, U, s, push))
+    assert np.array_equal(lg, lr) and np.array_equal(dg.view(iv), dr.view(iv))
+    prm = dev_general.box_params()
+    lp, dp = (np.asarray(a) for a in jax.jit(lambda *a: dev_general.next_boundary(*a, params=prm))(p, U, s, push))
+    lq, dq = (np.asarray(a) for a in jax.jit(lambda *a: dev_general.next_boundary(*a))(p, U, s, push))
+    assert np.array_equal(lp, lq)                  # a few ulps apart at most (XLA folds the parameters differently)
+    np.testing.assert_allclose(dp, dq, rtol=0, atol=8 * np.finfo(dtype).eps * 4000)
+
+
+def test_gaps_line_up_with_cuts(tmp_path):
+    """Solid.gaps and csg_jax.gaps have cuts' columns for every solid kind of the test nest (boxes, tubes with and
+    without phi planes, booleans), agree host and device, are inf on curved roots only, and equal the root along the
+    plane's normal (a box face's root along its unit normal is its gap)."""
+    nav = csg.NestedNavigator.from_gdml(T.write(tmp_path / "n.gdml"), ("Hall",))
+    rng = np.random.default_rng(5)
+    o = rng.uniform(-900, 900, (64, 3))
+    for s, *_ in nav.volumes:
+        gh, ch = s.gaps(o), s.cuts(o, rng.normal(size=(64, 3)))
+        assert gh.shape == ch.shape, s.tag
+        gd = np.asarray(csg_jax.gaps(s, jnp.asarray(o)))
+        assert np.allclose(np.where(np.isfinite(gh), gh, 0), np.where(np.isfinite(gd), gd, 0), rtol=0, atol=1e-9)
+        assert np.array_equal(np.isfinite(gh), np.isfinite(gd))
+        if s.tag == "box":
+            q = np.concatenate(s.planes)
+            for j in range(len(q)):
+                root = s.cuts(o, np.broadcast_to(q[j, :3], o.shape))[:, j]
+                assert np.allclose(root, gh[:, j], rtol=1e-12, atol=1e-9)
+        if s.tag == "tube":
+            assert np.all(np.isinf(gh[:, 2:6])) and np.all(np.isfinite(gh[:, :2]))
+            assert np.array_equal(gh[:, 1], s.cuts(o, np.broadcast_to([0.0, 0.0, 1.0], o.shape))[:, 1])
