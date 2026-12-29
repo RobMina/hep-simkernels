@@ -331,6 +331,24 @@ class Solid:
                 cuts.append(_ratio(-o @ n, d @ n))
         return np.stack(cuts, axis=1)
 
+    def gaps(self, o):
+        """Per root of cuts (N, k), aligned with it: the signed distance from o to that root's plane along the plane's
+        unit normal (box, xtru and a tube's end and phi planes; the root's numerator), inf for curved surfaces (a
+        cylinder's two roots share one surface, so a point on it would also move the far one)."""
+        if self.tag in BOOLEANS:
+            ga = self.a.gaps(o) if self.first is None else self.a.gaps((o-self.first[1]) @ self.first[0])
+            return np.concatenate([ga, self.b.gaps((o-self.t) @ self.R)], axis=1)
+        if self.tag in ('box', 'xtru'):
+            q = np.concatenate(self.planes)
+            return q[:, 3]-o @ q[:, :3].T
+        if self.tag == 'torus':              # envelopes only (inside, safety): no planes
+            return np.full_like(self.cuts(o, o), np.inf)
+        g = [-self.extent-o[:, 2], self.extent-o[:, 2]] + [np.full(len(o), np.inf)] * 4
+        if self.width < FULL_PHI:
+            for phi in (self.phi, self.phi+self.width):
+                g.append(-o @ np.array([-np.sin(phi), np.cos(phi), 0]))
+        return np.stack(g, axis=1)
+
 
 def points(x):
     """Finite (N, 3) float positions [mm], else ValueError."""
@@ -528,18 +546,22 @@ def read_gdml_nested(gdml_path, envelopes, void=VOID_MATERIALS, copy=None):
     return found, vacuum, volumes, materials
 
 
-def _intervals(s, R, t, x0, delta, snap=None):
+def _intervals(s, R, t, x0, delta, snap=None, near=None):
     """(candidate [N], cuts [n, k+2], inside [n, k+1]) of the chords x0 + u delta, u in [0, 1], through the placed solid
     (s, R, t): the rows whose chord box meets the solid's box, their sorted surface roots clipped to [0, 1], and whether
     each interval's midpoint is inside (Navigator.columns' arithmetic). snap [N]: surface roots below it are moved to 0
-    (the chord's ends are kept)."""
+    (the chord's ends are kept); near [N] mm: so are the roots of planes within near of x0 (Solid.gaps), however
+    grazing the chord."""
     o, d = (x0-t) @ R, delta @ R
     lo, hi = s.bounds()
     candidate = np.all((np.maximum(o, o+d) >= lo-1e-9) & (np.minimum(o, o+d) <= hi+1e-9), axis=1)
     o, d = o[candidate], d[candidate]
     roots = s.cuts(o, d)
     if snap is not None:                     # surface roots only: the chord's end stays, however short the chord
-        roots = np.where(roots < snap[candidate, None], 0.0, roots)
+        on = roots < snap[candidate, None]
+        if near is not None:                 # a plane within near of x0 (normal distance): crossed at x0
+            on = on | (np.abs(s.gaps(o)) <= near[candidate, None])
+        roots = np.where(on, 0.0, roots)
     cuts = np.sort(np.clip(np.c_[np.zeros(len(o)), roots, np.ones(len(o))], 0, 1), axis=1)
     mid = (cuts[:, 1:]+cuts[:, :-1]) / 2
     p = o[:, None, :]+mid[:, :, None]*d[:, None, :]
@@ -656,7 +678,9 @@ class NestedNavigator(Navigator):
         label of the chord's first stretch, so a point on a boundary goes to the side u leads into) and the distance
         to the first boundary of that volume's own region (its exit or a daughter's entry), at most smax (scalar or
         [N], mm). Surface roots nearer to x than push [mm] (scalar or [N]; default 16 ulps of max(1, |x|_inf)) count
-        as at x, so a step that ends on a boundary does not stall there; a volume thinner than push along u can be
+        as at x, and so does the root of a plane (a box or xtru face, a tube's end or phi plane) within push of x along
+        its normal, however grazing u, so a step that ends on a boundary does not stall there (a grazing step to a
+        face closer than an ulp of x would not move x across it); a volume thinner than push along u can be
         stepped over. A step shorter than max(4 push, CLASSIFY_MM) takes the label of a chord that long, so a tiny
         step off a face still goes to the side u leads into. For a stepping loop with transport.material_step:
         material_index[label] is the material."""
@@ -677,7 +701,7 @@ class NestedNavigator(Navigator):
         inside = np.zeros((n, V), bool)
         enter, leave = np.full((n, V), np.inf), np.zeros((n, V))
         for i, (s, R, t, _, parent, _) in enumerate(self.volumes):
-            candidate, cuts, mask = _intervals(s, R, t, x, delta, snap)
+            candidate, cuts, mask = _intervals(s, R, t, x, delta, snap, push)
             a, valid = cuts[:, :-1], np.diff(cuts, axis=1) > 0
             first_in = np.min(np.where(valid & mask, a, np.inf), axis=1, initial=np.inf)
             first_out = np.min(np.where(valid & ~mask, a, np.inf), axis=1, initial=np.inf)
