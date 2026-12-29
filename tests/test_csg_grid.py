@@ -1,10 +1,11 @@
 """csg_jax.GridNestedNavigator: a uniform grid of candidate lists over a nest of boxes.
 
 Its next_boundary must give the full search's labels and distances bit for bit (float64 and float32) when the full
-search gets the step limit the grid uses (the grid cell's exit, cell_exit), on random chords, on box faces, edges and
-corners, on grid faces, edges and corners (along, against and across them), for rotated boxes, touching siblings and a
-thin foil; locate must give the full locate's labels. A stepping loop through the nest must give the full stepping's
-path length per label (the grid only adds stops) and never stall. Derivatives follow the full search's.
+search gets the step limit the grid uses (max(cell exit, margin - 2 push), reach), on random chords, on box faces, edges
+and corners, on grid faces, edges and corners (along, against and across them), for rotated boxes, touching siblings and
+a thin foil; locate must give the full locate's labels. A stepping loop through the nest must give the full stepping's
+path length per label (the grid only adds stops) and never stall, also when the caller steps in a frame with coarser
+float ulps than the grid's. Derivatives follow the full search's.
 """
 import numpy as np
 import pytest
@@ -45,7 +46,9 @@ def nest(tmp_path_factory):
 @pytest.fixture(scope="module", params=range(len(CELLS) + 1), ids=["c100", "c250", "aniso", "crop"])
 def grid(nest, request):
     if request.param < len(CELLS):
-        return nest[1], csg_jax.GridNestedNavigator(nest[1], CELLS[request.param])
+        # the anisotropic grid with a 12 mm margin: steps up to ~12 mm are never cut at its faces
+        return nest[1], csg_jax.GridNestedNavigator(nest[1], CELLS[request.param], margin=12.0 if request.param == 2
+                                                    else 0.1)
     # a grid over the middle of the nest only: boxes outside it are listed in its boundary cells
     whole = csg_jax.GridNestedNavigator(nest[1], 150.0)
     lo, hi = whole.lo, whole.lo + whole.cell * whole.shape
@@ -68,7 +71,7 @@ def _fns(full, g):
     """Jitted grid and reference next_boundary per grid (smax and push per lane: one compilation per shape)."""
     if id(g) not in _JIT:
         def ref(a, b, s, p):
-            _, e = g.cell_exit(a, b, p)
+            _, e = g.reach(a, b, p)
             lab, d = full.next_boundary(a, b, jnp.maximum(jnp.minimum(s, e), p), p)
             return lab, jnp.minimum(jnp.minimum(d, e), s)
 
@@ -232,7 +235,7 @@ def test_derivatives_follow_the_full_search(nest, dt):
 
     def fd(p, q):
         pu = 16 * jnp.finfo(p.dtype).eps * jnp.maximum(1.0, jnp.max(jnp.abs(p), axis=1))
-        _, e = g.cell_exit(p, q, pu)
+        _, e = g.reach(p, q, pu)
         s = jnp.asarray(300.0, p.dtype)
         d = full.next_boundary(p, q, jnp.maximum(jnp.minimum(s, e), pu), pu)[1]
         return jnp.sum(jnp.minimum(jnp.minimum(d, e), s))
@@ -240,6 +243,47 @@ def test_derivatives_follow_the_full_search(nest, dt):
     tol = dict(rtol=1e-12, atol=1e-12) if dt == np.float64 else dict(rtol=1e-5, atol=1e-5)
     for a, b in zip(jax.jit(jax.grad(gd, argnums=(0, 1)))(x, u), jax.jit(jax.grad(fd, argnums=(0, 1)))(x, u)):
         np.testing.assert_allclose(np.asarray(a), np.asarray(b), **tol)
+
+
+@pytest.mark.parametrize("margin", [0.1, 12.0])
+def test_steps_reach_past_grid_faces_from_a_coarser_frame(nest, margin):
+    """Grazing rays started against grid faces, stepped in float32 in a frame shifted by 3000 mm (coarser ulps than
+    the grid's frame, as a lattice cell's nest under detector coordinates): each step runs at least
+    min(margin - 2 push, the full search's distance), and every lane covers 600 mm in a bounded number of steps."""
+    _, full = nest
+    g = csg_jax.GridNestedNavigator(full, 100.0, margin=margin)
+    rng = np.random.default_rng(61)
+    n, off = 512, np.array([3000.0, -3000.0, 3000.0])
+    k = rng.integers(0, 3, n)
+    x = rng.uniform(-1500.0, 1500.0, (n, 3))
+    face = g.lo[k] + np.round((x[np.arange(n), k] - g.lo[k]) / g.cell[k]) * g.cell[k]
+    x[np.arange(n), k] = face - rng.choice([-1.0, 1.0], n) * rng.uniform(0.0, 3e-4, n)    # within a few ulps
+    u = rng.normal(size=(n, 3))
+    u[np.arange(n), k] = rng.choice([-1.0, 1.0], n) * 10.0 ** rng.uniform(-6, -2, n)        # grazing the face
+    u = (u / np.linalg.norm(u, axis=1, keepdims=True)).astype(np.float32)
+    X = (x + off).astype(np.float32)                                                       # the caller's frame
+
+    def step(a, b, s):
+        p = a - jnp.asarray(off, a.dtype)
+        push = 16 * jnp.finfo(a.dtype).eps * jnp.maximum(1.0, jnp.max(jnp.abs(a), axis=1))  # from the coarse frame
+        lab, d = g.next_boundary(p, b, s, push)
+        _, df = full.next_boundary(p, b, jnp.full(s.shape, 1e4, a.dtype), push)
+        return lab, d, jnp.minimum(margin - 2 * push, df)
+
+    jstep = jax.jit(step)
+    left = np.full(n, 600.0, np.float32)
+    for it in range(4000):
+        if not np.any(left > 0):
+            break
+        _, d, floor = (np.asarray(a) for a in jstep(X, u, np.maximum(left, 0).astype(np.float32)))
+        live = left > 0
+        # the full search ran a 1e4 mm chord: its distances are good to ~1e4 * 4 eps (float32)
+        assert np.all(d[live] >= np.minimum(floor[live], left[live]) - 5e-3), it
+        d = np.where(live, d, 0).astype(np.float32)
+        X = (X + u * d[:, None]).astype(np.float32)
+        left = (left - d).astype(np.float32)
+    assert not np.any(left > 0), (it, int(np.sum(left > 0)))
+    assert it < 400, it
 
 
 def test_rejects_non_boxes(tmp_path):

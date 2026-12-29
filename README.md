@@ -77,9 +77,10 @@ cryostat):
   `navigator`'s exact model (`csg.nested_exact_builder`, device `csg_jax.NestedExactDevice`).
 * `csg_jax.GridNestedNavigator(nav, cell)`: `DeviceNestedNavigator.next_boundary` and `locate` for a nest made only
   of boxes (hundreds of them), through a uniform grid of candidate lists: each lane tests the boxes listed for its
-  grid cell, and its step also ends at the grid cell's faces. With that step limit it gives the full search's labels
-  and distances bit for bit on CPU (finite inputs, push at most margin / 8); the extra stops at grid faces are the
-  price, so pick the cell size from the nest and the step lengths.
+  grid cell, and a step longer than margin - 2 push also ends at the grid cell's faces (a margin above a stepping
+  loop's longest charged step keeps those steps whole). With that step limit it gives the full search's labels and
+  distances bit for bit on CPU (finite inputs, push at most margin / 8); the extra stops at grid faces
+  are the price, so pick the cell size and margin from the nest and the step lengths.
 
 Both read lengths in mm and placements written inline. A GDML in cm or m, or with placements by reference to defined
 positions and rotations, reads after `gdml.in_mm` (`ET.ElementTree(gdml.in_mm(root)).write(path)`). `csg` reads

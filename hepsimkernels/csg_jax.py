@@ -598,8 +598,8 @@ class DeviceNestedNavigator:
 
 class GridNestedNavigator:
     """DeviceNestedNavigator.next_boundary and locate for a nest of boxes, through a uniform grid of candidate lists:
-    each lane tests the K boxes listed for its grid cell instead of every box of the nest, and its step ends at the
-    grid cell's faces too.
+    each lane tests the K boxes listed for its grid cell instead of every box of the nest, and a step longer than
+    margin - 2 push ends at the grid cell's faces too.
 
     ``GridNestedNavigator(nav, cell, lo=None, hi=None, margin=0.1)``: nav a DeviceNestedNavigator whose volumes are all
     single boxes with unit-axis face normals (every box read from GDML; rotated placements are fine), else ValueError.
@@ -610,19 +610,23 @@ class GridNestedNavigator:
     volume that never meets a chord.
 
     next_boundary(x, u, smax, push=None) returns (label, distance) of nav.next_boundary(x, u, s, push) with s =
-    max(min(smax, e), push), e the distance from x along u to the exit of x's grid cell, and the distance then capped at
-    min(e, smax): the same labels and distances bit for bit (finite inputs, push <= margin / 8; tested on CPU, as the
-    box fast path's equality) as the full search with that step limit, since a chord no longer than max(s, 4 push,
-    csg.CLASSIFY_MM) from a point within push of its cell meets only volumes listed there; each listed box is tested
-    with the box fast path's arithmetic on gathered placements (DeviceNestedNavigator, box_fast). The margin must also
-    cover the rounding of the grid faces in the computing dtype (a few ulps of |lo| and |hi|: about 1e-4 mm in float32
-    at 1e3 mm), so keep it well above that in large float32 worlds. The cell of a point is chosen per axis by the
-    floor of its position; a point on a grid face, or within push of it along u (or 1.5 ulps of the coordinate), goes
-    to the cell u leads into (as lattice.BoxLattice does for its cells; unlike BoxLattice, a point is never moved
-    against u); an axis along which u is 0 never moves a point across a face.
-    The grid's outer faces end no step (e is the distance to an inner face, inf where there is none). locate(x) is
-    nav.locate(x) on the cell holding x. Derivatives follow the full search's with that step limit (the cell exit
-    enters through s); the cell choice carries none.
+    max(min(smax, r), push), r = max(e, margin - 2 push) the step's reach (``reach``), e the distance from x along u to
+    the exit of x's grid cell, and the distance then capped at min(r, smax): the same labels and distances bit for bit
+    (finite inputs, push <= margin / 8; tested on CPU, as the box fast path's equality) as the full search with that
+    step limit, since a chord no longer than max(s, 4 push, csg.CLASSIFY_MM) from a point within push of its cell
+    stays within margin of the cell and meets only volumes listed there; each listed box is tested with the box fast
+    path's arithmetic on gathered placements (DeviceNestedNavigator, box_fast). So a step no longer than
+    margin - 2 push never ends on a grid face: give a margin above the longest step that must not be cut (a stepping
+    loop's largest charged step, say), at the price of longer lists. The margin must also cover the rounding of the
+    grid faces in the computing dtype (a few ulps of |lo| and |hi|: about 1e-4 mm in float32 at 1e3 mm). The cell of a
+    point is chosen per axis by the floor of its position; a point on a grid face, or within push of it (or 1.5 ulps
+    of the coordinate) and moving towards it, goes to the cell u leads into (a point is never moved against u; an
+    axis along which u is 0 never moves a point across a face). Every step from a point therefore runs at least
+    min(smax, margin - 2 push, distance to a volume boundary), however a grazing lane sits against a grid face, and a caller
+    stepping in another frame (coarser float ulps) still crosses the face. The grid's outer faces end no step (e is
+    the distance to an inner face, inf where there is none). locate(x) is nav.locate(x) on the cell holding x.
+    Derivatives follow the full search's with that step limit (the reach enters through s); the cell choice carries
+    none.
 
     Cost per lane and call: K boxes, independent of the nest's size; the extra steps at grid faces are the price."""
 
@@ -689,8 +693,8 @@ class GridNestedNavigator:
 
     def _cell(self, x, u=None, push=None):
         """(flat cell index [N], ijk [N, 3]) of the points: per axis by floor, then (with u) a point on a face, or
-        within push of it along u (or 1.5 ulps of the coordinate), goes to the cell u leads into; clipped to the
-        grid."""
+        within push of it (or 1.5 ulps of the coordinate) and moving towards it, goes to the cell u leads into; clipped
+        to the grid."""
         dt = x.dtype
         lo, cell = _c(self.lo, dt), _c(self.cell, dt)
         n = np.asarray(self.shape, np.int64)
@@ -698,7 +702,7 @@ class GridNestedNavigator:
         if u is not None:
             q = x - (lo + ijk * cell)
             ulp = jnp.finfo(dt).eps * jnp.exp2(jnp.floor(jnp.log2(jnp.maximum(jnp.abs(x), 1.0))))
-            reach = jnp.maximum(push[:, None] * jnp.abs(u), 1.5 * ulp)
+            reach = jnp.maximum(push[:, None], 1.5 * ulp)
             up = (u > 0) & (q >= cell - reach)
             down = (u < 0) & (q <= reach)
             ijk = jnp.clip(ijk + up.astype(dt) - down.astype(dt), 0, n - 1)
@@ -719,6 +723,15 @@ class GridNestedNavigator:
         up = jnp.where((u > 0) & (ijk < n - 1), (base + cell - x) / safe, _INF)
         down = jnp.where((u < 0) & (ijk > 0), (base - x) / safe, _INF)
         return flat, jnp.maximum(jnp.min(jnp.minimum(up, down), axis=1), 0.0)
+
+    def reach(self, x, u, push=None):
+        """(flat [N], r [N]): the grid cell of each step from x along u and how far the step may run before the grid
+        ends it, max(cell exit, margin - 2 push) (next_boundary's limit before smax)."""
+        dt = _float(x, u)
+        x, u = jnp.asarray(x, dt), jnp.asarray(u, dt)
+        push = self._push(x, push)
+        flat, e = self.cell_exit(x, u, push)
+        return flat, jnp.maximum(e, jnp.maximum(_c(self.margin, dt) - 2 * push, 0.0))
 
     def _push(self, x, push):
         n = x.shape[0]
@@ -779,7 +792,7 @@ class GridNestedNavigator:
         n = x.shape[0]
         smax = jnp.broadcast_to(jnp.asarray(smax, dt), (n,))
         push = self._push(x, push)
-        flat, e = self.cell_exit(x, u, push)
+        flat, e = self.reach(x, u, push)
         lim = jnp.maximum(jnp.minimum(smax, e), push)
         delta = u * jnp.maximum(lim, jnp.maximum(4 * push, _c(CLASSIFY_MM, dt)))[:, None]
         length = _norm(delta)
