@@ -121,8 +121,10 @@ def test_grid_and_box_params_take_the_rule(navs, dtype):
     p, s, push = X - OFF.astype(dtype), np.full(len(X), 50.0, dtype), _push(X)
     iv = np.int64 if dtype == np.float64 else np.int32
 
+    limit = getattr(g, "reach", g.cell_exit)      # the grid's step limit (reach once #91 is in, else the cell exit)
+
     def ref(a, b, sm, pu):
-        _, e = g.cell_exit(a, b, pu)
+        _, e = limit(a, b, pu)
         lab, d = dev_fast.next_boundary(a, b, jnp.maximum(jnp.minimum(sm, e), pu), pu)
         return lab, jnp.minimum(jnp.minimum(d, e), sm)
 
