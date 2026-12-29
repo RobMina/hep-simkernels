@@ -126,6 +126,27 @@ def cuts(s, o, d):
     return jnp.stack(out, axis=1)
 
 
+def gaps(s, o):
+    """csg.Solid.gaps: per root of cuts, the signed distance from o to its plane (the root's numerator), inf for curved
+    surfaces, (N, k)."""
+    dt = o.dtype
+    if s.tag in BOOLEANS:
+        R = _c(s.R, dt)
+        ga = gaps(s.a, o) if s.first is None else gaps(s.a, _mm(o - _c(s.first[1], dt), _c(s.first[0], dt)))
+        return jnp.concatenate([ga, gaps(s.b, _mm(o - _c(s.t, dt), R))], axis=1)
+    if s.tag in ("box", "xtru"):
+        q = np.concatenate(s.planes)
+        return _c(q[:, 3], dt) - _mm(o, _c(q[:, :3].T, dt))
+    inf = jnp.full((o.shape[0],), _INF, dt)
+    if s.tag == "torus":
+        return jnp.stack([inf] * cuts(s, o, o).shape[1], axis=1)
+    out = [-s.extent - o[:, 2], s.extent - o[:, 2]] + [inf] * 4
+    if s.width < FULL_PHI:
+        for phi in (s.phi, s.phi + s.width):
+            out.append(-_mm(o, _c(np.array([-np.sin(phi), np.cos(phi), 0.0]), dt)))
+    return jnp.stack(out, axis=1)
+
+
 def generic_length(s, o, d, length):
     """Straight-chord length inside one solid (local frame o + s d, s in [0, 1]; length = |d| in the global frame).
     Every surface root splits the chord; each distinct root opens an interval that ends at the next larger root, and
@@ -285,17 +306,22 @@ def _box_cuts(normals, offsets, o, d):
     return _ratio(offsets - _mm(o, n), _mm(d, n))
 
 
-def chord_intervals(s, o, d, snap=None, box=None):
+def chord_intervals(s, o, d, snap=None, box=None, near=None):
     """The intervals of generic_length for the chords o + u d, u in [0, 1], through one solid (local frame): (start
     c [N, k], end nxt [N, k], valid [N, k], inside [N, k]); each distinct root opens an interval that ends at the next
     larger root, classified by its midpoint. snap [N]: surface roots below it are moved to 0, the chord's ends are kept
-    (as csg.NestedNavigator.next_boundary). box: (normals [6, 3], offsets [6]) in place of the box solid s's own
-    planes (DeviceNestedNavigator's box parameters)."""
+    (as csg.NestedNavigator.next_boundary); near [N] mm: so are the roots of planes within near of o (gaps), however
+    grazing the chord. box: (normals [6, 3], offsets [6]) in place of the box solid s's own planes
+    (DeviceNestedNavigator's box parameters)."""
     n = o.shape[0]
     dt = o.dtype
     roots = cuts(s, o, d) if box is None else _box_cuts(*box, o, d)
     if snap is not None:                     # surface roots only: the chord's end stays, however short the chord
-        roots = jnp.where(roots < snap[:, None], 0.0, roots)
+        on = roots < snap[:, None]
+        if near is not None:                 # a plane within near of o (normal distance): crossed at o
+            g = gaps(s, o) if box is None else box[1] - _mm(o, _c(box[0].T, dt))   # _box_cuts' numerator
+            on = on | (jnp.abs(g) <= near[:, None])
+        roots = jnp.where(on, 0.0, roots)
     c = jnp.clip(jnp.concatenate([jnp.zeros((n, 1), dt), roots, jnp.ones((n, 1), dt)], axis=1), 0, 1)
     k = c.shape[1]
     ci, cj = c[:, :, None], c[:, None, :]
@@ -318,23 +344,28 @@ def _sort_net(v):
     return v
 
 
-def _box_first(faces, o, d, snap):
+def _box_first(faces, o, d, snap, near=None):
     """(first_in [N], first_out [N]) of an axis-aligned box: the smallest start of a valid interval of chord_intervals
     (box=None) whose midpoint is inside / outside, as DeviceNestedNavigator.next_boundary reduces them, bit for bit for
     finite positions and directions (a NaN or inf lane is masked by the chord box test in either path).
 
     faces: per face (axis, sign, offset, offset + 1e-10 mm) with the solid's normal sign * e_axis, rounded to the
     dtype as chord_intervals rounds them. The face roots are chord_intervals' (n . o and n . d of a unit-axis normal
-    are exact), snapped and clipped as there; the distinct values are ordered by a sorting network over the six roots
-    in place of the (N, k, k) next-root search, so each interval [start, next larger value] is the same pair of numbers,
-    its midpoint the same number, and the containment test the same comparisons."""
+    are exact), snapped (near: a face within near of o) and clipped as there; the distinct values are ordered by a
+    sorting network over the six roots in place of the (N, k, k) next-root search, so each interval [start, next
+    larger value] is the same pair of numbers, its midpoint the same number, and the containment test the same
+    comparisons."""
     dt = o.dtype
     r = []
     for k, sg, off, _ in faces:
         on, dn = (o[:, k], d[:, k]) if sg > 0 else (-o[:, k], -d[:, k])
-        root = _ratio(_c(off, dt) - on, dn)
+        gap = _c(off, dt) - on
+        root = _ratio(gap, dn)
         if snap is not None:
-            root = jnp.where(root < snap, 0.0, root)
+            hit = root < snap
+            if near is not None:
+                hit = hit | (jnp.abs(gap) <= near)
+            root = jnp.where(hit, 0.0, root)
         root = jnp.clip(root, 0, 1)
         r.append(jnp.where(root == 0, 0.0, root))   # +0 (a -0.0 root, push 0): the general path's zero is c[0] = +0
     zero, one = jnp.zeros(o.shape[0], dt), jnp.ones(o.shape[0], dt)
@@ -528,8 +559,9 @@ class DeviceNestedNavigator:
     def next_boundary(self, x, u, smax, push=None, params=None):
         """(label [N], distance [N]) as csg.NestedNavigator.next_boundary: the volume a step from x along the unit
         directions u enters and the distance to its own region's first boundary, at most smax (mm, scalar or [N]);
-        roots nearer than push (default 16 ulps of max(1, |x|_inf) in the positions' dtype) count as at x, and a
-        step shorter than max(4 push, csg.CLASSIFY_MM) takes the label of a chord that long."""
+        roots nearer than push (default 16 ulps of max(1, |x|_inf) in the positions' dtype) count as at x, and so does
+        the root of a plane within push of x along its normal (csg.NestedNavigator.next_boundary), and a step shorter
+        than max(4 push, csg.CLASSIFY_MM) takes the label of a chord that long."""
         dt = _float(x, u)
         x, u = jnp.asarray(x, dt), jnp.asarray(u, dt)
         n = x.shape[0]
@@ -544,9 +576,9 @@ class DeviceNestedNavigator:
         fast = self._fast if (self.box_fast and params is None) else {}
         for i, ((s, o, d, cand, box), p) in enumerate(zip(self._local(x, delta, params), self.parent)):
             if i in fast:
-                first_in, first_out = _box_first(fast[i], o, d, snap)
+                first_in, first_out = _box_first(fast[i], o, d, snap, push)
             else:
-                c, _, valid, mask = chord_intervals(s, o, d, snap, box)
+                c, _, valid, mask = chord_intervals(s, o, d, snap, box, push)
                 first_in = jnp.min(jnp.where(valid & mask, c, _INF), axis=1)
                 first_out = jnp.min(jnp.where(valid & ~mask, c, _INF), axis=1)
             a = cand & (first_in <= 0)
@@ -759,8 +791,9 @@ class GridNestedNavigator:
         r = []
         for f, k in enumerate(self._axis):
             sg = g["_sgn"][..., f]
-            root = _ratio(g["_off"][..., f] - sg * o[..., k], sg * d[..., k])
-            root = jnp.where(root < snap, 0.0, root)
+            gap = g["_off"][..., f] - sg * o[..., k]          # the face's normal distance: _box_first's gap
+            root = _ratio(gap, sg * d[..., k])
+            root = jnp.where((root < snap) | (jnp.abs(gap) <= push[:, None]), 0.0, root)
             root = jnp.clip(root, 0, 1)
             r.append(jnp.where(root == 0, 0.0, root))
         zero, one = jnp.zeros(vid.shape, dt), jnp.ones(vid.shape, dt)
