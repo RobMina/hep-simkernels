@@ -7,8 +7,9 @@ host_tables builds, per material and charge, the arrays the device functions rea
   gs_lnl0, gs_lsn, gs_q1, gs_g2 (NT,)     ln lambda_0, ln(Sigma_0 / N), mcToQ1, mcToG2PerG1 on eslab_jax's ln T grid;
   gs_dfac ()                              the optimisation's range factor (emsc_gs.distance_factor).
 With lna (ln A), rng (range) and gs_rej / gs_spl (the Mott rejection function) of eslab_jax.Tables. Fixed-shape
-loops: the single-scattering rejection redraws until every lane accepted (at most 1000 rounds, as Geant4), the hard
-collisions of a half step run to the largest Poisson count of the batch. Computes in the dtype of T.
+loops: the single-scattering rejection redraws until every lane accepted (at most 1000 rounds, as Geant4); the hard
+collisions of both half steps share one loop, each lane's Poisson count drawn as the arrivals of a unit-rate process
+before its mean (no separate Poisson sampler loop), run to the largest count of the batch. Computes in the dtype of T.
 """
 from typing import NamedTuple
 
@@ -169,10 +170,19 @@ def sample_single(key, tab, I, T, on):
     return jnp.where(on, u, 0.0)
 
 
-def sample_half_step(key, tab, I, T, s, soft_only, on):
-    """emsc_gs.sample_half_step for lanes `on` (u = 0 elsewhere)."""
+class _Half(NamedTuple):
+    us: jax.Array       # soft deflection u
+    d: jax.Array        # (n, 3) direction after the soft deflection
+    uc: jax.Array       # soft/hard boundary u_c
+    mu: jax.Array       # mean number of hard collisions (0 on lanes off)
+    k_arr: jax.Array    # key of the hard-collision arrivals
+    k_loop: jax.Array   # key of the hard-collision angles and rejections
+
+
+def _soft_half(key, tab, I, T, s, soft_only, on):
+    """The soft part of emsc_gs.sample_half_step and the hard-collision setup of that half step."""
     dt = T.dtype
-    k_soft, k_phi, k_n, k_loop = jax.random.split(key, 4)
+    k_soft, k_phi, k_arr, k_loop = jax.random.split(key, 4)
     hp = jnp.where(s > 0, s / G.HARD_PER_HALF_STEP, jnp.inf)
     uc = jnp.where(soft_only, E.U_MAX, u_cut(tab, T, hp))
     m1 = -jnp.expm1(-s * soft_xsec(tab, T, uc))
@@ -180,20 +190,48 @@ def sample_half_step(key, tab, I, T, s, soft_only, on):
     z = jnp.zeros((T.shape[0], 3), dt).at[:, 2].set(1.0)
     d = _turn(z, us, 2 * jnp.pi * jax.random.uniform(k_phi, T.shape, dt))
     rate = jnp.where(on & (uc < E.U_MAX), hard_xsec(tab, I, T, jnp.minimum(uc, E.U_MAX)), 0.0)
-    k = jax.random.poisson(k_n, rate * s, T.shape).astype(jnp.int32)
+    mu = rate * s
+    return _Half(us, d, uc, jnp.where(jnp.isfinite(mu), mu, 0.0), k_arr, k_loop)   # a non-finite mean never loops
+
+
+def _hard_halves(tab, I, T, halves):
+    """The hard collisions of half steps at the same energies T, in one loop. A lane's collisions are the arrivals of
+    a unit-rate Poisson process before its mean mu (Exp(1) gaps), so their number is Poisson(mu) as in emsc_gs; each
+    one samples screened Rutherford with the Mott rejection. The loop runs to the largest count of all halves plus
+    one (the arrival past mu). Returns per half (direction, accepted collisions)."""
+    dt = T.dtype
     A = jnp.exp(I(tab.lna, T))
+    zero = jnp.zeros(T.shape, dt)
 
-    def body(j, c):
-        d, nacc = c
-        k1, k2, k3 = jax.random.split(jax.random.fold_in(k_loop, j), 3)
-        uh = _rutherford(jax.random.uniform(k1, T.shape, dt), A, uc)
-        hit = (j < k) & (jax.random.uniform(k2, T.shape, dt) <= rejection(tab, T, uh))
-        dh = _turn(d, uh, 2 * jnp.pi * jax.random.uniform(k3, T.shape, dt))
-        return jnp.where(hit[:, None], dh, d), nacc + hit
+    def cond(c):
+        return jnp.any(jnp.stack([jnp.any(cs < h.mu) for h, (_, _, cs) in zip(halves, c[1])]))
 
-    d, nacc = lax.fori_loop(0, jnp.max(k), body, (d, jnp.zeros(T.shape, jnp.int32)))
-    u = _u_of(d)
-    return jnp.where(on & ~((nacc == 0) & (us <= G.U_ZERO)), u, 0.0)
+    def body(c):
+        j, st = c
+        out = []
+        for h, (d, nacc, cs) in zip(halves, st):
+            k1, k2, k3 = jax.random.split(jax.random.fold_in(h.k_loop, j), 3)
+            cs = cs + jax.random.exponential(jax.random.fold_in(h.k_arr, j), T.shape, dt)
+            uh = _rutherford(jax.random.uniform(k1, T.shape, dt), A, h.uc)
+            hit = (cs < h.mu) & (jax.random.uniform(k2, T.shape, dt) <= rejection(tab, T, uh))
+            dh = _turn(d, uh, 2 * jnp.pi * jax.random.uniform(k3, T.shape, dt))
+            out.append((jnp.where(hit[:, None], dh, d), nacc + hit, cs))
+        return j + 1, tuple(out)
+
+    st0 = tuple((h.d, jnp.zeros(T.shape, jnp.int32), zero) for h in halves)
+    _, st = lax.while_loop(cond, body, (jnp.int32(0), st0))
+    return [(d, nacc) for d, nacc, _ in st]
+
+
+def _half_u(h, d, nacc, on):
+    return jnp.where(on & ~((nacc == 0) & (h.us <= G.U_ZERO)), _u_of(d), 0.0)
+
+
+def sample_half_step(key, tab, I, T, s, soft_only, on):
+    """emsc_gs.sample_half_step for lanes `on` (u = 0 elsewhere)."""
+    h = _soft_half(key, tab, I, T, s, soft_only, on)
+    (d, nacc), = _hard_halves(tab, I, T, [h])
+    return _half_u(h, d, nacc, on)
 
 
 class Msc(NamedTuple):
@@ -224,8 +262,10 @@ def sample_msc(key, tab, I, T, t, rng_mm, displace, on):
     iso = 0.5 * qn1 > G.ISOTROPIC_HALF_QN1
     gs = scat & ~iso
     so = ~displace
-    u1 = sample_half_step(ks[0], tab, I, efe, 0.5 * efs, so, gs)
-    u2 = sample_half_step(ks[1], tab, I, efe, 0.5 * efs, so, gs)
+    h1 = _soft_half(ks[0], tab, I, efe, 0.5 * efs, so, gs)
+    h2 = _soft_half(ks[1], tab, I, efe, 0.5 * efs, so, gs)
+    (d1, n1), (d2, n2) = _hard_halves(tab, I, efe, [h1, h2])        # both half steps' hard collisions in one loop
+    u1, u2 = _half_u(h1, d1, n1, gs), _half_u(h2, d2, n2, gs)
     u1 = jnp.where(iso, 2.0 * jax.random.uniform(ks[2], (n,), dt), u1)
     u2 = jnp.where(iso, 2.0 * jax.random.uniform(ks[3], (n,), dt), u2)
     scat = scat & ((u1 > 0) | (u2 > 0))
