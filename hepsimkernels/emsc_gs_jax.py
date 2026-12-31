@@ -9,8 +9,8 @@ host_tables builds, per material and charge, the arrays the device functions rea
 With lna (ln A), rng (range) and gs_rej / gs_spl (the Mott rejection function) of eslab_jax.Tables. Fixed-shape
 loops: the single-scattering rejection redraws until every lane accepted (at most 1000 rounds, as Geant4); the hard
 collisions of both half steps share one loop, each lane's Poisson count drawn as the arrivals of a unit-rate process
-before its mean (no separate Poisson sampler loop), HARD_PER_TRIP arrivals per trip, run to the largest count of the
-batch. Computes in the dtype of T.
+before its mean (no separate Poisson sampler loop), HARD_PER_TRIP arrivals per trip, until every lane of the batch
+has an arrival past its mean. Computes in the dtype of T.
 """
 from typing import NamedTuple
 
@@ -176,7 +176,7 @@ class _Half(NamedTuple):
     us: jax.Array       # soft deflection u
     d: jax.Array        # (n, 3) direction after the soft deflection
     uc: jax.Array       # soft/hard boundary u_c
-    mu: jax.Array       # mean number of hard collisions (0 on lanes off)
+    mu: jax.Array       # mean number of hard collisions (0 on lanes off or soft only, and for a non-finite mean)
     k_arr: jax.Array    # key of the hard-collision arrivals
     k_loop: jax.Array   # key of the hard-collision angles and rejections
 

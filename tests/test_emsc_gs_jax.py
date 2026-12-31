@@ -147,7 +147,8 @@ def test_hard_collisions_are_poisson_thinned_by_mott(mu, dt):
     A = jnp.exp(I(tab.lna, T))
     k1, k2, k3, k4 = jax.random.split(jax.random.key(9), 4)
     uh = GJ._rutherford(jax.random.uniform(k1, (n,), dt), A, uc)
-    p = float(jnp.mean(GJ.rejection(tab, T, uh)))
+    R = np.asarray(GJ.rejection(tab, T, uh), float)
+    p, sp = R.mean(), R.std() / np.sqrt(n)              # p_acc and its sampling error
     z = jnp.zeros((n, 3), dt).at[:, 2].set(1.0)
     zero = jnp.zeros(n, dt)
     halves = [GJ._Half(zero, z, uc, jnp.full(n, m, dt), ka, kl) for m, (ka, kl) in ((mu, (k2, k3)), (0.5 * mu, (k4, k1)))]
@@ -155,7 +156,7 @@ def test_hard_collisions_are_poisson_thinned_by_mott(mu, dt):
         m = float(h.mu[0]) * p
         c = np.asarray(nacc, float)
         assert d.dtype == dt
-        assert c.mean() == pytest.approx(m, abs=5 * np.sqrt(m / n) + 1e-4)
+        assert c.mean() == pytest.approx(m, abs=5 * (np.sqrt(m / n) + float(h.mu[0]) * sp) + 1e-4)
         assert (c == 0).mean() == pytest.approx(np.exp(-m), abs=5 * np.sqrt(np.exp(-m) / n) + 1e-4)
         assert c.var() == pytest.approx(m, rel=0.05)
 
