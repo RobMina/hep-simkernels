@@ -104,10 +104,28 @@ def hard_xsec(tab, I, T, uc):
 
 
 def rejection(tab, T, u):
-    """The material's Mott rejection function R(T, u)."""
-    gi, gw = EJ.gs_node(T)
-    gj = jnp.minimum(gi + 1, E.GS_NUM_EKIN - 1)
-    return EJ.rejection_rows(tab.gs_rej[gi], tab.gs_rej[gj], tab.gs_spl[gi], tab.gs_spl[gj], gw, u)
+    """The material's Mott rejection function R(T, u): emsc_jax.rejection_rows with the same arithmetic, reading the
+    table entries each lane needs (two angle nodes of two energy rows, the spline coefficients) instead of gathering
+    whole rows."""
+    w, (gi, gj) = _rej_node(T)
+    na = E.GS_NUM_ANGLE
+    a = jnp.clip(jnp.sqrt(0.5 * u), 0.0, 1.0)
+    x = a * (na - 1)
+    k = jnp.minimum(jnp.floor(x).astype(jnp.int32), na - 1)
+    kk = jnp.minimum(k, na - 2)
+    R, S = tab.gs_rej, tab.gs_spl
+    lo = R[gi, kk] * (1 - w) + R[gj, kk] * w
+    hi = R[gi, kk + 1] * (1 - w) + R[gj, kk + 1] * w
+    lin = lo + (x - kk) * (hi - lo)
+    s0, s1, s2, s3 = (S[gi, c] * (1 - w) + S[gj, c] * w for c in range(4))
+    d = a - 1.0 + 1.0 / (na - 1)
+    last = s0 + d * (s1 + d * (s2 + d * s3))
+    return jnp.where(k < na - 2, lin, last)
+
+
+def _rej_node(T):
+    gi, w = EJ.gs_node(T)
+    return w, (gi, jnp.minimum(gi + 1, E.GS_NUM_EKIN - 1))
 
 
 def _rutherford(r, A, uc):
