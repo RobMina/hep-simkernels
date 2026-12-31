@@ -12,9 +12,9 @@ modules, where one nest of every module would cost every module's volumes on eve
 - ``centre(ijk)`` and ``to_cell(x, ijk)``: a cell's centre and a position in its frame.
 - ``locate(x)``: (flat, label) of each point, label in ``nav.labels`` (0 outside the lattice).
 - ``next_boundary(x, u, smax, push=None)``: (flat, label, distance) of a step from x along the unit direction u: the
-  cell and volume the step goes into (a point on a cell face, or within push of it along u, goes to the cell u leads
-  into) and the distance to the first boundary of that volume's region or of the cell, at most smax. Outside the
-  lattice: flat -1, label 0, the distance to the lattice box (or smax).
+  cell and volume the step goes into (a point on a cell face, or within push of it along u, or push / 10 across the
+  axis, goes to the cell u leads into) and the distance to the first boundary of that volume's region or of the
+  cell, at most smax. Outside the lattice: flat -1, label 0, the distance to the lattice box (or smax).
 - ``material(label)``: the material index of each label ([N], -1 where there is none: label 0 and volumes without a
   material), from the xp array ``material_table`` (``material_index`` is the same table in NumPy). Mask -1 before
   indexing a material list with it. With it next_boundary drives a stepping loop with transport.material_step across
@@ -88,7 +88,11 @@ class BoxLattice:
             # push along u, across each axis, and at least push / 10 and 1.5 ulps of the coordinate: a grazing step
             # to a face closer than that moves the coordinate, here or in the caller's coarser frame (push is 16 of
             # its ulps by default), by less than an ulp, so the point would never get across. Without the push / 10
-            # floor a float64 lane crawled 1e-13 mm from an array's face, 2.5 m out in the caller's frame.
+            # floor a float64 lane crawled 1e-13 mm from an array's face, 2.5 m out in the caller's frame
+            # (test_lattice's coarser-caller-frame test). A caller passing a push below ~5 ulps of its own coordinates
+            # loses this guarantee. The nests count a face within the full push along its normal as reached; a full
+            # push here moved float32 grazing lanes up to push / |u_n| into the next cell, so between this reach and
+            # push a grazing lane may take the label beyond a face flush with the cell face for that stretch.
             ulp = np.finfo(dt).eps * xp.exp2(xp.floor(xp.log2(xp.maximum(xp.abs(x), 1.0))))
             p = self._push(x, push)[:, None]
             reach = xp.maximum(p * xp.maximum(xp.abs(u), 0.1), 1.5 * ulp)
@@ -172,9 +176,9 @@ class BoxLattice:
         """(flat [N], label [N], distance [N]) of steps from x along the unit directions u, at most smax (scalar or
         [N], mm): the cell (-1: outside the lattice) and the nest label the step goes into, and the distance to the
         first boundary of that label's region or of the cell (outside: to the lattice box). push [mm] (default 16
-        ulps of max(1, |x|_inf), positive): a point on a cell face, or within push of it along u, goes to the cell u
-        leads into (per axis, by the sign of u, so grazing directions too); the nest's own next_boundary gets the same
-        push."""
+        ulps of max(1, |x|_inf), positive): a point on a cell face, or within push of it along u (at least push / 10
+        and 1.5 ulps across the axis), goes to the cell u leads into (per axis, by the sign of u, so grazing directions
+        too); the nest's own next_boundary gets the same push."""
         xp = self.xp
         dt = self._float(x, u)
         x, u = xp.asarray(x, dt), xp.asarray(u, dt)

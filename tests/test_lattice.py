@@ -309,9 +309,9 @@ def test_grazing_lines_cross_faces_in_a_coarser_caller_frame(filled, which, dt):
     """A lattice placed in a caller's frame with coarser ulps (an array inside a module, stepped in a detector frame
     about 5.5 m from its origin, shifted in two parts as frames chain, so the face falls between the caller's ulps),
     with the caller's push: a grazing line just inside a cell face, closer to it along the normal than half an ulp of
-    the caller's coordinate but more than push * |u_x| and 1.5 ulps of the lattice coordinate. A step to the face
-    moves the caller's x by less than half an ulp, so x never changes: without the push / 10 reach the line crawls
-    (as a float64 lane did)."""
+    the caller's coordinate but at least 3 ulps of the lattice coordinate and more than push * |u_x| (the old reach,
+    which with rounding already crosses a 2-ulp gap). A step to the face moves the caller's x by less than half an
+    ulp, so x never changes: without the push / 10 reach the line crawls (as a float64 lane did)."""
     cell, _ = filled
     lat = lattices(cell, which, np.zeros(3), FILL_SHAPE)
     u = np.asarray(T.unit(np.array([[0.005, 1.0, 0.3]])), dt)
@@ -327,7 +327,8 @@ def test_grazing_lines_cross_faces_in_a_coarser_caller_frame(filled, which, dt):
             xd = np.nextafter(xd, dt(-np.inf))
         gap = 500.0 - float(frame(np.array([[xd, 0, 0]], dt), fine)[0, 0])
         push = 16 * float(np.finfo(dt).eps) * float(xd)
-        if max(push * float(u[0, 0]), 1.5 * float(np.spacing(dt(500.0)))) < gap < 0.5 * float(np.spacing(xd)):
+        lo = max(push * float(u[0, 0]), 3 * float(np.spacing(dt(500.0))))
+        if lo <= gap < 0.5 * float(np.spacing(xd)):
             break
     else:
         pytest.fail("no fine shift puts the gap in the window")
