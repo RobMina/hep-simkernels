@@ -23,13 +23,15 @@ modules, where one nest of every module would cost every module's volumes on eve
 A position's cell is first estimated from (x - corner) / pitch, then settled per axis in that cell's frame, where the
 exit distance is computed too: a point past a cell face, by rounding or because the corner and the centres round
 differently, goes to the neighbour cell; a point on a face, or within push of it along u, goes to the cell u leads
-into; an axis along which u is 0 never moves a point across a face. Across each axis the reach is at least 1.5 ulps
-of the coordinate, so a grazing line does not crawl at a face it cannot resolve: a step to the face would move the
-coordinate by less than an ulp. The position in the cell frame is then clipped to the cell box (it moves by at most
-push along u, or by 1.5 ulps, or by rounding), so the nest sees a point inside the cell and a step never stalls on a
-face. Positions are shifted into the cell frame without rotation, so the nest's own placements carry
-any rotation inside the cell. All functions take and return arrays of the xp given; with jax.numpy they are traceable
-(jax.jit) and have no host callbacks.
+into; an axis along which u is 0 never moves a point across a face. Across each axis the reach is at least push / 10
+and 1.5 ulps of the coordinate, so a grazing line does not crawl at a face it cannot resolve, where a step to the
+face would move the coordinate by less than an ulp: here, or in a caller's frame with coarser ulps (an array's host
+stepped in a detector frame), which push carries (its default, 16 ulps of the largest coordinate, makes push / 10 at
+least 1.6 ulps of every coordinate). The position in the cell frame is then clipped to the cell box (it moves by at
+most push along u, or by push / 10, or by 1.5 ulps, or by rounding), so the nest sees a point inside the cell and
+a step never stalls on a face. Positions are shifted into the cell frame without rotation, so the nest's own
+placements carry any rotation inside the cell. All functions take and return arrays of the xp given; with jax.numpy
+they are traceable (jax.jit) and have no host callbacks.
 
 ``nested_arrays(nested, arrays, xp=numpy)`` turns the regular arrays of identical daughters inside a nest (a grid of
 pixel chips on a readout tile, tiles on a plane, sensors along a bar) into box lattices placed in their mothers: a
@@ -83,10 +85,13 @@ class BoxLattice:
         if u is None:
             up, down = q > half, q < -half
         else:
-            # push along u, across each axis, and at least 1.5 ulps of the coordinate: a grazing step to a face
-            # closer than that moves the coordinate by less than an ulp, so the point would never get across
+            # push along u, across each axis, and at least push / 10 and 1.5 ulps of the coordinate: a grazing step
+            # to a face closer than that moves the coordinate, here or in the caller's coarser frame (push is 16 of
+            # its ulps by default), by less than an ulp, so the point would never get across. Without the push / 10
+            # floor a float64 lane crawled 1e-13 mm from an array's face, 2.5 m out in the caller's frame.
             ulp = np.finfo(dt).eps * xp.exp2(xp.floor(xp.log2(xp.maximum(xp.abs(x), 1.0))))
-            reach = xp.maximum(self._push(x, push)[:, None] * xp.abs(u), 1.5 * ulp)
+            p = self._push(x, push)[:, None]
+            reach = xp.maximum(p * xp.maximum(xp.abs(u), 0.1), 1.5 * ulp)
             up = xp.where(u > 0, q >= half - reach, q > half + reach)
             down = xp.where(u < 0, q <= -half + reach, q < -half - reach)
         step = up.astype(dt) - down.astype(dt)
@@ -106,7 +111,8 @@ class BoxLattice:
     def cell(self, x, u=None, push=None):
         """(ijk [N, 3], flat [N] (-1 outside), inside [N]) of the cells holding the points x [N, 3] (on a face between
         two cells: either). With directions u [N, 3] (push [N] mm, default as in next_boundary): a point on a
-        face, or within push of it along u (or 1.5 ulps of the coordinate), goes per axis to the cell u leads into."""
+        face, or within push of it along u (or push / 10, or 1.5 ulps of the coordinate), goes per axis to the cell u
+        leads into."""
         xp = self.xp
         x = xp.asarray(x, self._float(x))
         if u is not None:
@@ -317,10 +323,10 @@ def nested_arrays(nested, arrays, xp=np, tol=1e-6):
     lane: the nest without the arrays, plus per array one element's subtree and a box lattice cell. Steps in a
     lattice box also stop at its cell faces (BoxLattice's rule): the labels and the path per volume of a walked line
     are the flat nest's, the step count is larger. Where two elements touch across a cell face, a point within 1e-10
-    mm of the face (the flat nest's containment margin) or a grazing step within the lattice's 1.5-ulp cross-axis
-    reach of it may take the other element's label than the flat nest gives (the flat nest takes the later placed,
-    the lattice the cell). Raises ValueError when an array breaks a rule above or a name in ``arrays`` places
-    nothing."""
+    mm of the face (the flat nest's containment margin) or a grazing step within the lattice's cross-axis reach of
+    it (at least push / 10 and 1.5 ulps) may take the other element's label than the flat nest gives (the flat
+    nest takes the later placed, the lattice the cell). Raises ValueError when an array breaks a rule above or a
+    name in ``arrays`` places nothing."""
     arrays = set(arrays)
     missing = sorted(arrays - {v[5] for v in nested.volumes})
     if missing:
