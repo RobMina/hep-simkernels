@@ -9,7 +9,8 @@ host_tables builds, per material and charge, the arrays the device functions rea
 With lna (ln A), rng (range) and gs_rej / gs_spl (the Mott rejection function) of eslab_jax.Tables. Fixed-shape
 loops: the single-scattering rejection redraws until every lane accepted (at most 1000 rounds, as Geant4); the hard
 collisions of both half steps share one loop, each lane's Poisson count drawn as the arrivals of a unit-rate process
-before its mean (no separate Poisson sampler loop), run to the largest count of the batch. Computes in the dtype of T.
+before its mean (no separate Poisson sampler loop), HARD_PER_TRIP arrivals per trip, run to the largest count of the
+batch. Computes in the dtype of T.
 """
 from typing import NamedTuple
 
@@ -38,6 +39,7 @@ _LU0, _DLU, _NU = float(E._LNU[0]), float(E._LNU[1] - E._LNU[0]), int(E._LNU.siz
 _UMIN = float(np.exp(E._LNU[0]))
 _LNC1 = float(np.log(E.C1))
 MAX_SS_ROUNDS = 1000
+HARD_PER_TRIP = 4      # hard-collision arrivals per loop trip (a lane's draws do not depend on it)
 
 
 def host_tables(mat, tcut, positron, pcut, T):
@@ -194,11 +196,12 @@ def _soft_half(key, tab, I, T, s, soft_only, on):
     return _Half(us, d, uc, jnp.where(jnp.isfinite(mu), mu, 0.0), k_arr, k_loop)   # a non-finite mean never loops
 
 
-def _hard_halves(tab, I, T, halves):
+def _hard_halves(tab, I, T, halves, per_trip=HARD_PER_TRIP):
     """The hard collisions of half steps at the same energies T, in one loop. A lane's collisions are the arrivals of
     a unit-rate Poisson process before its mean mu (Exp(1) gaps), so their number is Poisson(mu) as in emsc_gs; each
-    one samples screened Rutherford with the Mott rejection. The loop runs to the largest count of all halves plus
-    one (the arrival past mu). Returns per half (direction, accepted collisions)."""
+    one samples screened Rutherford with the Mott rejection. Each trip takes per_trip arrivals, arrival i drawing from
+    keys folded with i, so a lane's draws do not depend on per_trip; the loop runs until every lane of all halves has
+    an arrival past its mu. Returns per half (direction, accepted collisions)."""
     dt = T.dtype
     A = jnp.exp(I(tab.lna, T))
     zero = jnp.zeros(T.shape, dt)
@@ -210,12 +213,15 @@ def _hard_halves(tab, I, T, halves):
         j, st = c
         out = []
         for h, (d, nacc, cs) in zip(halves, st):
-            k1, k2, k3 = jax.random.split(jax.random.fold_in(h.k_loop, j), 3)
-            cs = cs + jax.random.exponential(jax.random.fold_in(h.k_arr, j), T.shape, dt)
-            uh = _rutherford(jax.random.uniform(k1, T.shape, dt), A, h.uc)
-            hit = (cs < h.mu) & (jax.random.uniform(k2, T.shape, dt) <= rejection(tab, T, uh))
-            dh = _turn(d, uh, 2 * jnp.pi * jax.random.uniform(k3, T.shape, dt))
-            out.append((jnp.where(hit[:, None], dh, d), nacc + hit, cs))
+            for u in range(per_trip):
+                i = j * per_trip + u
+                k1, k2, k3 = jax.random.split(jax.random.fold_in(h.k_loop, i), 3)
+                cs = cs + jax.random.exponential(jax.random.fold_in(h.k_arr, i), T.shape, dt)
+                uh = _rutherford(jax.random.uniform(k1, T.shape, dt), A, h.uc)
+                hit = (cs < h.mu) & (jax.random.uniform(k2, T.shape, dt) <= rejection(tab, T, uh))
+                dh = _turn(d, uh, 2 * jnp.pi * jax.random.uniform(k3, T.shape, dt))
+                d, nacc = jnp.where(hit[:, None], dh, d), nacc + hit
+            out.append((d, nacc, cs))
         return j + 1, tuple(out)
 
     st0 = tuple((h.d, jnp.zeros(T.shape, jnp.int32), zero) for h in halves)

@@ -158,3 +158,22 @@ def test_hard_collisions_are_poisson_thinned_by_mott(mu, dt):
         assert c.mean() == pytest.approx(m, abs=5 * np.sqrt(m / n) + 1e-4)
         assert (c == 0).mean() == pytest.approx(np.exp(-m), abs=5 * np.sqrt(np.exp(-m) / n) + 1e-4)
         assert c.var() == pytest.approx(m, rel=0.05)
+
+
+@pytest.mark.parametrize("dt", [np.float64, np.float32])
+def test_hard_collisions_do_not_depend_on_arrivals_per_trip(dt):
+    # arrival i draws from keys folded with i whatever the trip size: same counts; directions equal up to the
+    # rounding of a differently fused loop body
+    n = 4096
+    tab, I = _tab(W, dt=dt)
+    T = jnp.full(n, 2.0, dt)
+    uc = GJ.u_cut(tab, T, jnp.full(n, 0.01, dt))
+    k1, k2, k3 = jax.random.split(jax.random.key(5), 3)
+    mu = 8.0 * jax.random.uniform(k1, (n,), dt)
+    z = jnp.zeros((n, 3), dt).at[:, 2].set(1.0)
+    h = GJ._Half(jnp.zeros(n, dt), z, uc, mu, k2, k3)
+    run = jax.jit(lambda p: GJ._hard_halves(tab, I, T, [h], per_trip=p)[0], static_argnums=0)
+    (d1, n1), (d4, n4) = run(1), run(GJ.HARD_PER_TRIP)
+    assert GJ.HARD_PER_TRIP > 1 and int(n1.max()) > GJ.HARD_PER_TRIP
+    np.testing.assert_array_equal(np.asarray(n1), np.asarray(n4))
+    np.testing.assert_allclose(np.asarray(d4), np.asarray(d1), rtol=0, atol=64 * np.finfo(dt).eps)
