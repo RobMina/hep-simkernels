@@ -133,3 +133,48 @@ def test_half_step_mean_cosine_and_no_scattering(dt):
                                        jnp.zeros(n, bool), on), float)
     p0 = np.exp(-0.5)
     assert (u == 0).mean() == pytest.approx(p0, abs=5 * np.sqrt(p0 * (1 - p0) / n))
+
+
+@pytest.mark.parametrize("dt", [np.float64, np.float32])
+@pytest.mark.parametrize("mu", [0.3, 4.0, 25.0])
+def test_hard_collisions_are_poisson_thinned_by_mott(mu, dt):
+    # the hard collisions of a half step: Poisson(mu) arrivals, each kept by the Mott rejection, so the accepted
+    # count is Poisson(mu p_acc); two halves in one loop keep their own counts
+    n = 100_000
+    tab, I = _tab(W, dt=dt)
+    T = jnp.full(n, 2.0, dt)
+    uc = GJ.u_cut(tab, T, jnp.full(n, 0.01, dt))
+    A = jnp.exp(I(tab.lna, T))
+    k1, k2, k3, k4 = jax.random.split(jax.random.key(9), 4)
+    uh = GJ._rutherford(jax.random.uniform(k1, (n,), dt), A, uc)
+    R = np.asarray(GJ.rejection(tab, T, uh), float)
+    p, sp = R.mean(), R.std() / np.sqrt(n)              # p_acc and its sampling error
+    z = jnp.zeros((n, 3), dt).at[:, 2].set(1.0)
+    zero = jnp.zeros(n, dt)
+    halves = [GJ._Half(zero, z, uc, jnp.full(n, m, dt), ka, kl) for m, (ka, kl) in ((mu, (k2, k3)), (0.5 * mu, (k4, k1)))]
+    for h, (d, nacc) in zip(halves, GJ._hard_halves(tab, I, T, halves)):
+        m = float(h.mu[0]) * p
+        c = np.asarray(nacc, float)
+        assert d.dtype == dt
+        assert c.mean() == pytest.approx(m, abs=5 * (np.sqrt(m / n) + float(h.mu[0]) * sp) + 1e-4)
+        assert (c == 0).mean() == pytest.approx(np.exp(-m), abs=5 * np.sqrt(np.exp(-m) / n) + 1e-4)
+        assert c.var() == pytest.approx(m, rel=0.05)
+
+
+@pytest.mark.parametrize("dt", [np.float64, np.float32])
+def test_hard_collisions_do_not_depend_on_arrivals_per_trip(dt):
+    # arrival i draws from keys folded with i whatever the trip size: same counts; directions equal up to the
+    # rounding of a differently fused loop body
+    n = 4096
+    tab, I = _tab(W, dt=dt)
+    T = jnp.full(n, 2.0, dt)
+    uc = GJ.u_cut(tab, T, jnp.full(n, 0.01, dt))
+    k1, k2, k3 = jax.random.split(jax.random.key(5), 3)
+    mu = 8.0 * jax.random.uniform(k1, (n,), dt)
+    z = jnp.zeros((n, 3), dt).at[:, 2].set(1.0)
+    h = GJ._Half(jnp.zeros(n, dt), z, uc, mu, k2, k3)
+    run = jax.jit(lambda p: GJ._hard_halves(tab, I, T, [h], per_trip=p)[0], static_argnums=0)
+    (d1, n1), (d4, n4) = run(1), run(GJ.HARD_PER_TRIP)
+    assert GJ.HARD_PER_TRIP > 1 and int(n1.max()) > GJ.HARD_PER_TRIP
+    np.testing.assert_array_equal(np.asarray(n1), np.asarray(n4))
+    np.testing.assert_allclose(np.asarray(d4), np.asarray(d1), rtol=0, atol=64 * np.finfo(dt).eps)

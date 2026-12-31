@@ -182,6 +182,7 @@ nightly tests/test_ebrem_rel_jax.py::test_jax_dcs_loss_and_xsec_match_numpy
 nightly tests/test_emsc_gs.py::test_half_step_mean_cosine_is_exp_of_path_over_lambda1
 nightly tests/test_emsc_gs.py::test_slab_lateral_spread_follows_the_msc_depth_relation
 nightly tests/test_emsc_gs_jax.py::test_closed_forms_and_tables_match_numpy
+nightly tests/test_emsc_gs_jax.py::test_hard_collisions_are_poisson_thinned_by_mott
 nightly tests/test_emsc_gs_jax.py::test_sample_msc_matches_numpy
 nightly tests/test_emsc_gs_jax.py::test_single_scattering_matches_numpy
 nightly tests/test_emsc_gs_jax.py::test_step_limit_matches_numpy
@@ -223,3 +224,6 @@ nightly tests/test_variance_reduction.py::test_forced_scheme_quick
 # floor: the straight transport's mean-rule option in both device floats (a subprocess in the other float), as the
 # field transport's test_device_mean_loss_rule_in_both_floats.
 floor tests/test_step_transport.py::test_straight_range_mean_takes_the_range_table_loss
+# The GS hard-collision count check (one loop for both half steps): its float64 mean-4 case runs per PR, the other
+# means and float32 nightly.
+pr tests/test_emsc_gs_jax.py::test_hard_collisions_are_poisson_thinned_by_mott[4.0-float64]
