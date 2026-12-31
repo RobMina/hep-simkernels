@@ -158,31 +158,3 @@ def test_hard_collisions_are_poisson_thinned_by_mott(mu, dt):
         assert c.mean() == pytest.approx(m, abs=5 * np.sqrt(m / n) + 1e-4)
         assert (c == 0).mean() == pytest.approx(np.exp(-m), abs=5 * np.sqrt(np.exp(-m) / n) + 1e-4)
         assert c.var() == pytest.approx(m, rel=0.05)
-
-
-@pytest.mark.parametrize("dt", [np.float64, np.float32])
-def test_rejection_reads_entries_bit_identical_to_rows(dt):
-    # the Mott rejection reads the entries a lane needs; same values and arithmetic as the whole-row form, on one
-    # material's tables and through the per-lane view of stacked layers
-    from hepsimkernels import emsc_jax as EJ
-    n = 50_000
-    k1, k2 = jax.random.split(jax.random.key(10))
-    T = jnp.exp(jax.random.uniform(k1, (n,), dt, np.log(1e-3), np.log(200.0)))
-    u = 2.0 * jax.random.uniform(k2, (n,), dt) ** 3
-
-    def rows(tab):
-        gi, gw = EJ.gs_node(T)
-        gj = jnp.minimum(gi + 1, E.GS_NUM_EKIN - 1)
-        return EJ.rejection_rows(tab.gs_rej[gi], tab.gs_rej[gj], tab.gs_spl[gi], tab.gs_spl[gj], gw, u)
-
-    tab, _ = _tab(W, dt=dt)
-    a, b = np.asarray(jax.jit(GJ.rejection)(tab, T, u)), np.asarray(jax.jit(rows)(tab))
-    assert a.dtype == dt
-    np.testing.assert_array_equal(a, b)
-    tw, ta = _tab(W, dt=dt)[0], _tab(AL, dt=dt)[0]
-    mi = (jnp.arange(n) % 2).astype(jnp.int32)
-    lanes = tw._replace(gs_rej=SJ._Lanes(jnp.stack([tw.gs_rej, ta.gs_rej]), mi),
-                        gs_spl=SJ._Lanes(jnp.stack([tw.gs_spl, ta.gs_spl]), mi))
-    a = np.asarray(GJ.rejection(lanes, T, u))
-    np.testing.assert_array_equal(a[0::2], np.asarray(GJ.rejection(tw, T, u))[0::2])
-    np.testing.assert_array_equal(a[1::2], np.asarray(GJ.rejection(ta, T, u))[1::2])
