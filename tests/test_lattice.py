@@ -305,6 +305,44 @@ def test_grazing_lines_cross_faces_closer_than_an_ulp(filled, which, dt):
 
 
 @pytest.mark.parametrize("which,dt", [("host", np.float64), ("device", np.float64), ("device", np.float32)])
+def test_grazing_lines_cross_faces_in_a_coarser_caller_frame(filled, which, dt):
+    """A lattice placed in a caller's frame with coarser ulps (an array inside a module, stepped in a detector frame
+    about 5.5 m from its origin, shifted in two parts as frames chain, so the face falls between the caller's ulps),
+    with the caller's push: a grazing line just inside a cell face, closer to it along the normal than half an ulp of
+    the caller's coordinate but at least 3 ulps of the lattice coordinate and more than push * |u_x| (the old reach,
+    which with rounding already crosses a 2-ulp gap). A step to the face moves the caller's x by less than half an
+    ulp, so x never changes: without the push / 10 reach the line crawls (as a float64 lane did)."""
+    cell, _ = filled
+    lat = lattices(cell, which, np.zeros(3), FILL_SHAPE)
+    u = np.asarray(T.unit(np.array([[0.005, 1.0, 0.3]])), dt)
+    big = dt(5000.0)
+
+    def frame(x, fine):                                              # caller -> lattice frame, in two shifts
+        return ((x - np.array([[big, 0, 0]], dt)) - np.array([[fine, 0, 0]], dt)).astype(dt)
+
+    for k in range(200):                                             # a fine shift where the gap is in the window
+        fine = dt(0.5 + 0.0123456789 * k)
+        xd = np.nextafter(dt(big + fine + dt(500.0)), dt(np.inf))
+        while frame(np.array([[xd, 0, 0]], dt), fine)[0, 0] >= dt(500.0):
+            xd = np.nextafter(xd, dt(-np.inf))
+        gap = 500.0 - float(frame(np.array([[xd, 0, 0]], dt), fine)[0, 0])
+        push = 16 * float(np.finfo(dt).eps) * float(xd)
+        lo = max(push * float(u[0, 0]), 3 * float(np.spacing(dt(500.0))))
+        if lo <= gap < 0.5 * float(np.spacing(xd)):
+            break
+    else:
+        pytest.fail("no fine shift puts the gap in the window")
+    x = np.array([[xd, dt(-123.25), dt(60.5)]], dt)                  # in cell (0, 0, 0), next to its +x face
+    travel, steps = 0.0, 0
+    while travel < 10.0:
+        assert steps < 20, f"crawling: gap {gap!r}, {steps} steps, {travel!r} mm"
+        _, _, d = (np.asarray(v) for v in lat.next_boundary(frame(x, fine), u, dt(10.0), np.full(1, push, dt)))
+        x = (x + u * d[:, None]).astype(dt)
+        travel += float(d[0])
+        steps += 1
+
+
+@pytest.mark.parametrize("which,dt", [("host", np.float64), ("device", np.float64), ("device", np.float32)])
 def test_filled_cells_random_lines(filled, which, dt):
     cell, full = filled
     lat = lattices(cell, which, FILL_ORIGIN, FILL_SHAPE)
